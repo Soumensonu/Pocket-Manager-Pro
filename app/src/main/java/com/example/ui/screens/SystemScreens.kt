@@ -1,0 +1,1254 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.example.domain.DigitStyle
+import com.example.domain.FormatUtils
+import com.example.ui.components.*
+import com.example.ui.theme.PlusJakartaFontFamily
+import com.example.ui.theme.PocketTheme
+import com.example.ui.theme.SoraFontFamily
+import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.ui.theme.parseHexColor
+import com.example.viewmodel.AppScreen
+import com.example.viewmodel.AppUiState
+import com.example.viewmodel.PocketManagerViewModel
+
+private val CAT_COLORS = listOf(
+    "#0b6b54", "#12866a", "#2f9e7d", "#37d0a0", "#e8a33d", "#b45309",
+    "#e2574c", "#be123c", "#7c3aed", "#0e7490", "#1d4ed8", "#334155"
+)
+private val CAT_ICONS = listOf(
+    "folder", "tag", "party-popper", "shopping-basket", "shopping-bag",
+    "car", "graduation-cap", "heart-pulse", "house", "laptop", "store", "coins", "gift", "utensils"
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CategoriesScreen(
+    state: AppUiState,
+    viewModel: PocketManagerViewModel
+) {
+    val c = PocketTheme.colors
+    var modalOpen by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf("") }
+    var kind by remember { mutableStateOf("expense") }
+    var parentId by remember { mutableStateOf<Int?>(null) }
+    var color by remember { mutableStateOf("#0b6b54") }
+    var icon by remember { mutableStateOf("folder") }
+
+    val expenseTree = state.categories.filter { it.kind == "expense" }
+    val incomeTree = state.categories.filter { it.kind == "income" }
+    val totalSubs = state.categories.sumOf { it.children.size }
+
+    val spendByCat = remember(state.txs) {
+        val map = HashMap<Int, Double>()
+        state.txs.filter { it.type == "expense" && it.categoryId != null }.forEach { t ->
+            val id = t.categoryId!!
+            map[id] = (map[id] ?: 0.0) + t.amount
+        }
+        map
+    }
+
+    val incomeByCat = remember(state.txs) {
+        val map = HashMap<Int, Double>()
+        state.txs.filter { it.type == "income" && it.categoryId != null }.forEach { t ->
+            val id = t.categoryId!!
+            map[id] = (map[id] ?: 0.0) + t.amount
+        }
+        map
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatCard(
+                label = "Main categories",
+                value = FormatUtils.bn(state.categories.size),
+                sub = "Income & expense",
+                modifier = Modifier.weight(1f)
+            )
+            StatCard(
+                label = "Sub-categories",
+                value = FormatUtils.bn(totalSubs),
+                sub = "Bucket level tracking",
+                tone = BadgeTone.GOOD,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PocketBtn(
+                text = "+ Main category",
+                modifier = Modifier.weight(1f),
+                testTag = "add_main_category_button",
+                onClick = {
+                    name = ""; kind = "expense"; parentId = null; color = "#0b6b54"; icon = "folder"
+                    modalOpen = true
+                }
+            )
+            PocketBtn(
+                text = "+ Sub-category",
+                variant = BtnVariant.OUTLINE,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    name = ""; kind = "expense"; parentId = expenseTree.firstOrNull()?.id; color = "#12866a"; icon = "tag"
+                    modalOpen = true
+                }
+            )
+        }
+
+        listOf(
+            Triple("Expense categories", expenseTree, spendByCat),
+            Triple("Income categories", incomeTree, incomeByCat)
+        ).forEach { (sectionTitle, tree, totalsMap) ->
+            Panel {
+                PanelHead(
+                    title = sectionTitle,
+                    sub = "${FormatUtils.bn(tree.size)} main · ${FormatUtils.bn(tree.sumOf { it.children.size })} sub"
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    tree.forEach { main ->
+                        val mainSum = (totalsMap[main.id] ?: 0.0) + main.children.sumOf { totalsMap[it.id] ?: 0.0 }
+                        val catCol = parseHexColor(main.color)
+
+                        WellBox(padding = 12.dp) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(catCol),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    PocketIco(name = main.icon, size = 16.dp, tint = Color.White)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(main.name, fontFamily = SoraFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = c.ink900)
+                                    Text("Total ${FormatUtils.money(mainSum)}", fontFamily = SpaceGroteskFontFamily, fontSize = 11.5.sp, color = c.ink600)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        name = ""; kind = main.kind; parentId = main.id; color = main.color; icon = "tag"
+                                        modalOpen = true
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "Add sub-category", tint = c.brand600, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = { viewModel.deleteCategory(main.id) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete category", tint = c.coral, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                main.children.forEach { sub ->
+                                    val subAmt = totalsMap[sub.id] ?: 0.0
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(c.paper50)
+                                            .border(1.dp, c.ink900.copy(alpha = 0.1f), CircleShape)
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(parseHexColor(sub.color)))
+                                        Text(sub.name, fontFamily = PlusJakartaFontFamily, fontSize = 11.sp, color = c.ink800)
+                                        if (subAmt > 0) {
+                                            Text(
+                                                text = FormatUtils.money(subAmt, compact = true),
+                                                fontFamily = SpaceGroteskFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 10.sp,
+                                                color = c.brand600
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Remove ${sub.name}",
+                                            tint = c.ink600,
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clickable { viewModel.deleteCategory(sub.id) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    PocketModal(
+        open = modalOpen,
+        onClose = { modalOpen = false },
+        title = if (parentId != null) "New sub-category" else "New main category",
+        footer = {
+            PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { modalOpen = false })
+            PocketBtn(
+                text = "Add",
+                onClick = {
+                    viewModel.addCategory(name, kind, parentId, color, icon)
+                    modalOpen = false
+                }
+            )
+        }
+    ) {
+        if (parentId == null) {
+            PocketField(label = "Type") {
+                SegmentedControl(
+                    value = kind,
+                    onChange = { kind = it },
+                    options = listOf(
+                        SegmentOption("expense", "Expense"),
+                        SegmentOption("income", "Income")
+                    )
+                )
+            }
+        }
+        PocketField(label = "Parent category", hint = "Leave as Main to create a top-level category") {
+            PocketSelect(
+                value = parentId,
+                onValueChange = { parentId = it },
+                options = listOf(SelectOption<Int?>(null, "— Main category —")) +
+                    state.categories.map { SelectOption<Int?>(it.id, "${it.kind.uppercase()} · ${it.name}") }
+            )
+        }
+        PocketField(label = "Name") {
+            PocketInput(value = name, onValueChange = { name = it }, placeholder = "e.g. Entertainment")
+        }
+        PocketField(label = "Colour") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CAT_COLORS.forEach { hex ->
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(parseHexColor(hex))
+                            .border(if (color == hex) 2.dp else 0.dp, c.ink900, RoundedCornerShape(8.dp))
+                            .clickable { color = hex }
+                    )
+                }
+            }
+        }
+        PocketField(label = "Icon") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                CAT_ICONS.forEach { ic ->
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (icon == ic) c.brand50 else c.paper200)
+                            .clickable { icon = ic },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        PocketIco(name = ic, size = 15.dp, tint = if (icon == ic) c.brand700 else c.ink600)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// SETTINGS & BACKUP SCREEN
+// ============================================================================
+
+private data class SettingsProfileIconOption(
+    val key: String,
+    val label: String,
+    val vector: androidx.compose.ui.graphics.vector.ImageVector
+)
+
+private val SETTINGS_PROFILE_ICONS = listOf(
+    SettingsProfileIconOption("person", "Personal", Icons.Default.Person),
+    SettingsProfileIconOption("business", "Business", Icons.Default.Work),
+    SettingsProfileIconOption("family", "Family", Icons.Default.Groups),
+    SettingsProfileIconOption("store", "Store", Icons.Default.Storefront),
+    SettingsProfileIconOption("wallet", "Wallet", Icons.Default.AccountBalanceWallet)
+)
+
+private fun resolveSettingsProfileIcon(iconKey: String): androidx.compose.ui.graphics.vector.ImageVector {
+    return SETTINGS_PROFILE_ICONS.find { it.key == iconKey.lowercase().trim() }?.vector
+        ?: Icons.Default.Person
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    state: AppUiState,
+    viewModel: PocketManagerViewModel
+) {
+    val c = PocketTheme.colors
+    val context = LocalContext.current
+    val st = state.settings
+
+    var name by remember(st.profileName) { mutableStateOf(st.profileName) }
+    var email by remember(st.profileEmail) { mutableStateOf(st.profileEmail) }
+    var phone by remember(st.profilePhone) { mutableStateOf(st.profilePhone) }
+
+    // Multi-Profile Modal States
+    var createProfileModalOpen by remember { mutableStateOf(false) }
+    var newProfName by remember { mutableStateOf("") }
+    var newProfIcon by remember { mutableStateOf("business") }
+
+    var editingProfile by remember { mutableStateOf<com.example.data.ProfileMetadata?>(null) }
+    var editProfName by remember { mutableStateOf("") }
+    var editProfIcon by remember { mutableStateOf("person") }
+
+    var pendingDeleteProfile by remember { mutableStateOf<com.example.data.ProfileMetadata?>(null) }
+
+    val createBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.writeBackupToUri(context, uri)
+        }
+    }
+
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreBackupFromUri(context, uri)
+        }
+    }
+
+    var hasNotifPermission by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            } else true
+        )
+    }
+
+    val notifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted
+        viewModel.showToast(if (granted) "Device notifications enabled" else "Notification permission not granted")
+    }
+
+    val initials = remember(st.profileName) {
+        st.profileName.trim().split("\\s+".toRegex()).filter { it.isNotEmpty() }.take(2)
+            .joinToString("") { it.take(1).uppercase() }.ifBlank { "PM" }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // Profiles & Workspaces Management Section
+        Panel {
+            PanelHead(
+                title = "Profiles & Workspaces",
+                sub = "Separate isolated databases for Personal, Business, Family & more",
+                icon = { Icon(Icons.Default.ManageAccounts, contentDescription = null, tint = c.brand600, modifier = Modifier.size(18.dp)) },
+                right = {
+                    PocketBtn(
+                        text = "+ New Profile",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.PRIMARY,
+                        onClick = {
+                            newProfName = ""
+                            newProfIcon = "business"
+                            createProfileModalOpen = true
+                        }
+                    )
+                }
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                state.profiles.forEach { prof ->
+                    val isActive = prof.id == state.activeProfile.id
+                    val canDelete = state.profiles.size > 1
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (isActive) c.brand50 else c.paper200.copy(alpha = 0.55f))
+                            .border(
+                                width = if (isActive) 1.5.dp else 1.dp,
+                                color = if (isActive) c.brand600 else c.ink900.copy(alpha = 0.09f),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable(enabled = !isActive) {
+                                viewModel.switchProfile(prof.id)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (isActive) c.brand600 else c.paper50)
+                                .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(11.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = resolveSettingsProfileIcon(prof.icon),
+                                contentDescription = prof.name,
+                                tint = if (isActive) Color.White else c.brand600,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = prof.name,
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = c.ink900
+                                )
+                                if (isActive) {
+                                    PocketBadge(text = "Active", tone = BadgeTone.GOOD)
+                                }
+                            }
+                            Text(
+                                text = "Created ${FormatUtils.shortDate(prof.createdAt)} · ${prof.dbName}",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 10.5.sp,
+                                color = c.ink600
+                            )
+                        }
+                        if (!isActive) {
+                            PocketBtn(
+                                text = "Switch",
+                                size = BtnSize.SM,
+                                variant = BtnVariant.GHOST,
+                                onClick = { viewModel.switchProfile(prof.id) }
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                editingProfile = prof
+                                editProfName = prof.name
+                                editProfIcon = prof.icon
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Rename ${prof.name}",
+                                tint = c.brand600,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (canDelete) {
+                                    pendingDeleteProfile = prof
+                                }
+                            },
+                            enabled = canDelete,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete ${prof.name}",
+                                tint = if (canDelete) c.coral else c.ink600.copy(alpha = 0.32f),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Create New Profile Modal
+        PocketModal(
+            open = createProfileModalOpen,
+            onClose = { createProfileModalOpen = false },
+            title = "Create New Profile",
+            sub = "Creates an isolated database with default categories and clean starter accounts",
+            footer = {
+                PocketBtn(
+                    text = "Cancel",
+                    variant = BtnVariant.GHOST,
+                    onClick = { createProfileModalOpen = false }
+                )
+                PocketBtn(
+                    text = "Create & Switch",
+                    variant = BtnVariant.PRIMARY,
+                    onClick = {
+                        if (newProfName.isBlank()) {
+                            viewModel.showToast("Enter a profile name", com.example.viewmodel.ToastKind.ERROR)
+                        } else {
+                            viewModel.createProfile(newProfName, newProfIcon)
+                            createProfileModalOpen = false
+                        }
+                    }
+                )
+            }
+        ) {
+            PocketField(label = "Profile name") {
+                PocketInput(
+                    value = newProfName,
+                    onValueChange = { newProfName = it },
+                    placeholder = "e.g. Business, Family, Store"
+                )
+            }
+            PocketField(label = "Icon") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SETTINGS_PROFILE_ICONS.forEach { opt ->
+                        val selected = newProfIcon == opt.key
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (selected) c.brand50 else c.paper200)
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) c.brand600 else c.ink900.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(11.dp)
+                                )
+                                .clickable { newProfIcon = opt.key }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = opt.vector,
+                                contentDescription = opt.label,
+                                tint = if (selected) c.brand700 else c.ink600,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = opt.label,
+                                fontFamily = PlusJakartaFontFamily,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 12.sp,
+                                color = if (selected) c.brand700 else c.ink800
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Rename / Edit Profile Modal
+        PocketModal(
+            open = editingProfile != null,
+            onClose = { editingProfile = null },
+            title = "Edit Profile",
+            sub = "Update the workspace name or icon",
+            footer = {
+                PocketBtn(
+                    text = "Cancel",
+                    variant = BtnVariant.GHOST,
+                    onClick = { editingProfile = null }
+                )
+                PocketBtn(
+                    text = "Save Changes",
+                    variant = BtnVariant.PRIMARY,
+                    onClick = {
+                        val target = editingProfile
+                        if (target != null) {
+                            if (editProfName.isBlank()) {
+                                viewModel.showToast("Enter a profile name", com.example.viewmodel.ToastKind.ERROR)
+                            } else {
+                                viewModel.renameProfile(target.id, editProfName, editProfIcon)
+                                editingProfile = null
+                            }
+                        }
+                    }
+                )
+            }
+        ) {
+            PocketField(label = "Profile name") {
+                PocketInput(
+                    value = editProfName,
+                    onValueChange = { editProfName = it },
+                    placeholder = "e.g. Personal, Business"
+                )
+            }
+            PocketField(label = "Icon") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SETTINGS_PROFILE_ICONS.forEach { opt ->
+                        val selected = editProfIcon == opt.key
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (selected) c.brand50 else c.paper200)
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) c.brand600 else c.ink900.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(11.dp)
+                                )
+                                .clickable { editProfIcon = opt.key }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = opt.vector,
+                                contentDescription = opt.label,
+                                tint = if (selected) c.brand700 else c.ink600,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = opt.label,
+                                fontFamily = PlusJakartaFontFamily,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 12.sp,
+                                color = if (selected) c.brand700 else c.ink800
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Delete Profile Destructive Confirmation Dialog
+        PocketModal(
+            open = pendingDeleteProfile != null,
+            onClose = { pendingDeleteProfile = null },
+            title = "Delete '${pendingDeleteProfile?.name.orEmpty()}' Profile?",
+            sub = "Warning: This permanently deletes the entire SQLite database for this profile",
+            footer = {
+                PocketBtn(
+                    text = "Cancel",
+                    variant = BtnVariant.GHOST,
+                    onClick = { pendingDeleteProfile = null }
+                )
+                PocketBtn(
+                    text = "Yes, Delete Profile",
+                    variant = BtnVariant.DANGER,
+                    onClick = {
+                        val target = pendingDeleteProfile
+                        if (target != null) {
+                            viewModel.deleteProfile(target.id)
+                            pendingDeleteProfile = null
+                        }
+                    }
+                )
+            }
+        ) {
+            val target = pendingDeleteProfile
+            if (target != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.coral.copy(alpha = 0.1f))
+                        .border(1.dp, c.coral.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = "Danger warning",
+                            tint = c.coral,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Permanent Database Erasure",
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = c.coral
+                        )
+                    }
+                    Text(
+                        text = "Deleting '${target.name}' will permanently erase its entire database (${target.dbName}), including all accounts, transactions, budgets, debts, split groups, goals, and notes inside this profile.",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 12.5.sp,
+                        color = c.ink800
+                    )
+                    Text(
+                        text = "This action cannot be undone. Other profiles will remain untouched. If you need a backup of '${target.name}', switch to it and export a JSON backup first.",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.5.sp,
+                        color = c.ink700
+                    )
+                }
+            }
+        }
+
+        // Profile Hero Card
+        Panel(padded = false) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF10312A), Color(0xFF08130F), Color(0xFF14372E))
+                        )
+                    )
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(parseHexColor(st.avatarColor)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initials,
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        color = Color.White
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = st.profileName.ifBlank { "Your workspace" },
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = Color.White
+                    )
+                    Text(
+                        text = st.profileEmail.ifBlank { "Private offline Room SQLite workspace" },
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 11.5.sp,
+                        color = Color.White.copy(alpha = 0.7f)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    PocketBadge(
+                        text = "${FormatUtils.bn(state.txs.size)} transactions · ${FormatUtils.bn(state.accounts.size)} accounts",
+                        tone = BadgeTone.GOOD
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PocketField(label = "Full name") {
+                    PocketInput(
+                        value = name,
+                        onValueChange = {
+                            name = it
+                            viewModel.updateSettings { s -> s.copy(profileName = it) }
+                        },
+                        placeholder = "Your name"
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PocketField(label = "Email", modifier = Modifier.weight(1f)) {
+                        PocketInput(
+                            value = email,
+                            onValueChange = {
+                                email = it
+                                viewModel.updateSettings { s -> s.copy(profileEmail = it) }
+                            },
+                            placeholder = "you@example.com"
+                        )
+                    }
+                    PocketField(label = "Phone", modifier = Modifier.weight(1f)) {
+                        PocketInput(
+                            value = phone,
+                            onValueChange = {
+                                phone = it
+                                viewModel.updateSettings { s -> s.copy(profilePhone = it) }
+                            },
+                            placeholder = "+91..."
+                        )
+                    }
+                }
+                PocketField(label = "Avatar colour") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("#0b6b54", "#b83a55", "#e39a2c", "#3b4cc4", "#7c3aed", "#0e7490").forEach { hex ->
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(parseHexColor(hex))
+                                    .border(if (st.avatarColor == hex) 2.dp else 0.dp, c.ink900, RoundedCornerShape(8.dp))
+                                    .clickable { viewModel.updateSettings { s -> s.copy(avatarColor = hex) } },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (st.avatarColor == hex) {
+                                    Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Appearance
+        Panel {
+            PanelHead(title = "Appearance", sub = "Keep the 3D tactile style; adjust theme and accents")
+            SettingsRow(
+                title = "Dark mode",
+                sub = "Use a dimmer surface in low light",
+                right = {
+                    Switch(
+                        checked = st.theme == "dark",
+                        onCheckedChange = { isDark ->
+                            viewModel.updateSettings { s -> s.copy(theme = if (isDark) "dark" else "light") }
+                        }
+                    )
+                }
+            )
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+            SettingsRow(
+                title = "Accent colour",
+                sub = "Applied to buttons, charts and progress bars",
+                right = {
+                    SegmentedControl(
+                        value = st.accent,
+                        onChange = { acc -> viewModel.updateSettings { s -> s.copy(accent = acc) } },
+                        options = listOf(
+                            SegmentOption("emerald", "Emerald"),
+                            SegmentOption("indigo", "Indigo"),
+                            SegmentOption("rose", "Rose")
+                        )
+                    )
+                }
+            )
+        }
+
+        // Language & Region
+        Panel {
+            PanelHead(title = "Language & region", sub = "English interface with Indian / US currency and script formatting")
+            SettingsRow(
+                title = "Currency",
+                sub = "Used in every balance, entry and report",
+                right = {
+                    SegmentedControl(
+                        value = st.currency,
+                        onChange = { cur -> viewModel.updateSettings { s -> s.copy(currency = cur) } },
+                        options = listOf(
+                            SegmentOption("INR", "₹ INR"),
+                            SegmentOption("USD", "$ USD")
+                        )
+                    )
+                }
+            )
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+            PocketField(label = "Number digits", hint = "Sample: ${FormatUtils.money(1234567.0)}") {
+                PocketSelect(
+                    value = st.digits,
+                    onValueChange = { dig -> viewModel.updateSettings { s -> s.copy(digits = dig) } },
+                    options = listOf(
+                        SelectOption("western", DigitStyle.WESTERN.label),
+                        SelectOption("bengali", DigitStyle.BENGALI.label),
+                        SelectOption("hindi", DigitStyle.HINDI.label),
+                        SelectOption("malayalam", DigitStyle.MALAYALAM.label),
+                        SelectOption("tamil", DigitStyle.TAMIL.label),
+                        SelectOption("telugu", DigitStyle.TELUGU.label),
+                        SelectOption("kannada", DigitStyle.KANNADA.label)
+                    )
+                )
+            }
+        }
+
+        // Alerts & Notifications
+        Panel {
+            PanelHead(title = "Alerts & reminders", sub = "Device notifications and native SMS / WhatsApp reminders")
+            SettingsRow(
+                title = "Device notifications",
+                sub = if (hasNotifPermission) "Permission granted on this device" else "Allow calendar, task and payment alerts",
+                right = {
+                    PocketBtn(
+                        text = if (hasNotifPermission) "Enabled" else "Enable",
+                        size = BtnSize.SM,
+                        variant = if (hasNotifPermission) BtnVariant.NEUTRAL else BtnVariant.PRIMARY,
+                        enabled = !hasNotifPermission,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    )
+                }
+            )
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+            SettingsRow(
+                title = "SMS & WhatsApp reminders",
+                sub = "Dispatches directly through your phone's native SMS or WhatsApp app",
+                right = { PocketBadge(text = "Native Active", tone = BadgeTone.GOOD) }
+            )
+        }
+
+        // Categories & Exports
+        Panel {
+            PanelHead(title = "Categories & exports", sub = "Manage ledger categories and portable CSV / ICS reports")
+            SettingsRow(
+                title = "Category manager",
+                sub = "${FormatUtils.bn(state.categories.size)} main · ${FormatUtils.bn(state.categories.sumOf { it.children.size })} sub-categories",
+                right = {
+                    PocketBtn(
+                        text = "Manage",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.NEUTRAL,
+                        onClick = { viewModel.navigateTo(AppScreen.CATEGORIES) }
+                    )
+                }
+            )
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+            SettingsRow(
+                title = "Transaction CSV",
+                sub = "Export the complete transaction ledger",
+                right = {
+                    PocketBtn(
+                        text = "Export CSV",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.NEUTRAL,
+                        onClick = { viewModel.shareExportFile(context, "transactions") }
+                    )
+                }
+            )
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+            SettingsRow(
+                title = "Debt & Goal CSVs",
+                sub = "Export dues or savings goal history",
+                right = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PocketBtn(
+                            text = "Debts",
+                            size = BtnSize.XS,
+                            variant = BtnVariant.NEUTRAL,
+                            onClick = { viewModel.shareExportFile(context, "debts") }
+                        )
+                        PocketBtn(
+                            text = "Goals",
+                            size = BtnSize.XS,
+                            variant = BtnVariant.NEUTRAL,
+                            onClick = { viewModel.shareExportFile(context, "goals") }
+                        )
+                    }
+                }
+            )
+        }
+
+        // Backup & Restore (JSON)
+        Panel {
+            PanelHead(title = "Backup & restore (JSON)", sub = "Save a complete snapshot to your device or restore from a JSON file")
+            SettingsRow(
+                title = "Save JSON backup to device",
+                sub = "Includes all accounts, transactions, budgets, splits, debts, goals, tasks and notes",
+                right = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PocketBtn(
+                            text = "Save file",
+                            size = BtnSize.SM,
+                            testTag = "save_backup_button",
+                            onClick = {
+                                createBackupLauncher.launch("pocket-manager-backup-${FormatUtils.todayStr()}.json")
+                            }
+                        )
+                        PocketBtn(
+                            text = "Share",
+                            size = BtnSize.SM,
+                            variant = BtnVariant.NEUTRAL,
+                            onClick = { viewModel.shareExportFile(context, "backup") }
+                        )
+                    }
+                }
+            )
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+            SettingsRow(
+                title = "Restore from JSON",
+                sub = "Replaces current local records with a Pocket Manager JSON backup",
+                right = {
+                    PocketBtn(
+                        text = "Choose backup",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.AMBER,
+                        testTag = "restore_backup_button",
+                        onClick = {
+                            restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        }
+                    )
+                }
+            )
+        }
+
+        // Data Management & Clear Data
+        data class ClearModuleSpec(
+            val key: String,
+            val title: String,
+            val subtitle: String,
+            val count: Int
+        )
+
+        val personalCount = state.notes.size + state.todos.size + state.checklists.size + state.reminders.size
+        val clearModules = listOf(
+            ClearModuleSpec(
+                key = "transactions",
+                title = "Transactions (${FormatUtils.bn(state.txs.size)})",
+                subtitle = "Clears all income, expense and transfer entries",
+                count = state.txs.size
+            ),
+            ClearModuleSpec(
+                key = "budgets",
+                title = "Budgets (${FormatUtils.bn(state.budgets.size)})",
+                subtitle = "Clears all budget plans and sub-category allocations",
+                count = state.budgets.size
+            ),
+            ClearModuleSpec(
+                key = "debts",
+                title = "Debts & Payments (${FormatUtils.bn(state.debts.size)})",
+                subtitle = "Clears all receivables, payables, payment history and SMS logs",
+                count = state.debts.size
+            ),
+            ClearModuleSpec(
+                key = "groups",
+                title = "Split Groups & Settlements (${FormatUtils.bn(state.groups.size)})",
+                subtitle = "Clears all shared groups, members, group expenses and settlements",
+                count = state.groups.size
+            ),
+            ClearModuleSpec(
+                key = "goals",
+                title = "Savings Goals (${FormatUtils.bn(state.goals.size)})",
+                subtitle = "Clears all savings goals and deposit / withdrawal history",
+                count = state.goals.size
+            ),
+            ClearModuleSpec(
+                key = "recurring",
+                title = "Recurring Payments (${FormatUtils.bn(state.recurringPayments.size)})",
+                subtitle = "Clears all subscriptions, EMIs and recurring bill schedules",
+                count = state.recurringPayments.size
+            ),
+            ClearModuleSpec(
+                key = "personal",
+                title = "Personal Tools (${FormatUtils.bn(personalCount)})",
+                subtitle = "Clears all notes, to-do tasks, checklists and reminders",
+                count = personalCount
+            ),
+            ClearModuleSpec(
+                key = "detected",
+                title = "Detected Payments (${FormatUtils.bn(state.detectedPayments.size)})",
+                subtitle = "Clears pending auto-detected SMS / UPI payment alerts",
+                count = state.detectedPayments.size
+            ),
+            ClearModuleSpec(
+                key = "people",
+                title = "People / Contacts (${FormatUtils.bn(state.people.size)})",
+                subtitle = "Clears saved contacts while keeping existing ledger entries",
+                count = state.people.size
+            )
+        )
+
+        var pendingClearSpec by remember { mutableStateOf<ClearModuleSpec?>(null) }
+        var confirmClearAllOpen by remember { mutableStateOf(false) }
+
+        Panel {
+            PanelHead(
+                title = "Clear specific data",
+                sub = "Selectively clear individual modules while keeping your Accounts, Categories and Settings intact"
+            )
+            clearModules.forEachIndexed { index, item ->
+                if (index > 0) {
+                    HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+                }
+                SettingsRow(
+                    title = item.title,
+                    sub = item.subtitle,
+                    right = {
+                        PocketBtn(
+                            text = if (item.count > 0) "Clear" else "Empty",
+                            size = BtnSize.SM,
+                            variant = if (item.count > 0) BtnVariant.OUTLINE else BtnVariant.NEUTRAL,
+                            enabled = item.count > 0,
+                            testTag = "clear_module_${item.key}_button",
+                            onClick = { pendingClearSpec = item }
+                        )
+                    }
+                )
+            }
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.12f))
+            Spacer(modifier = Modifier.height(6.dp))
+            WellBox(padding = 12.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            text = "Full factory data reset",
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = c.coral
+                        )
+                        Text(
+                            text = "Wipes all transactions, modules and custom records, and restores clean default categories & starter accounts",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.5.sp,
+                            color = c.ink700
+                        )
+                    }
+                    PocketBtn(
+                        text = "Clear All App Data (Reset)",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.DANGER,
+                        testTag = "clear_all_data_button",
+                        onClick = { confirmClearAllOpen = true }
+                    )
+                }
+            }
+        }
+
+        // Destructive Confirmation Modal for Individual Module Clear
+        PocketModal(
+            open = pendingClearSpec != null,
+            onClose = { pendingClearSpec = null },
+            title = pendingClearSpec?.let { "Clear ${it.title}?" } ?: "Clear data?",
+            sub = "This action is permanent and cannot be undone",
+            footer = {
+                PocketBtn(
+                    text = "Cancel",
+                    variant = BtnVariant.GHOST,
+                    onClick = { pendingClearSpec = null }
+                )
+                PocketBtn(
+                    text = "Yes, clear data",
+                    variant = BtnVariant.DANGER,
+                    onClick = {
+                        val target = pendingClearSpec ?: return@PocketBtn
+                        viewModel.clearSpecificDataModule(target.key)
+                        pendingClearSpec = null
+                    }
+                )
+            }
+        ) {
+            val target = pendingClearSpec
+            if (target != null) {
+                WellBox(padding = 12.dp) {
+                    Text(
+                        text = "Warning: You are about to permanently delete ${FormatUtils.bn(target.count)} record(s) from ${target.title.substringBefore(" (")}.",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.5.sp,
+                        color = c.coral
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Your Accounts, Categories and App Settings will not be deleted. We strongly recommend saving a JSON backup before proceeding.",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 11.5.sp,
+                        color = c.ink700
+                    )
+                }
+            }
+        }
+
+        // Destructive Confirmation Modal for Clear All App Data (Reset)
+        PocketModal(
+            open = confirmClearAllOpen,
+            onClose = { confirmClearAllOpen = false },
+            title = "Clear All App Data (Reset)?",
+            sub = "Permanent factory reset of your local database",
+            footer = {
+                PocketBtn(
+                    text = "Cancel",
+                    variant = BtnVariant.GHOST,
+                    onClick = { confirmClearAllOpen = false }
+                )
+                PocketBtn(
+                    text = "Reset everything",
+                    variant = BtnVariant.DANGER,
+                    onClick = {
+                        viewModel.clearAllAppData(reseedDefaults = true)
+                        confirmClearAllOpen = false
+                    }
+                )
+            }
+        ) {
+            WellBox(padding = 12.dp) {
+                Text(
+                    text = "Warning: This will permanently erase all your transactions, budgets, debts, split groups, savings goals, recurring schedules, contacts, notes, tasks, checklists and custom accounts.",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.5.sp,
+                    color = c.coral
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "This action cannot be undone. Please export a JSON backup first if you may need to restore your records later.",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 11.5.sp,
+                    color = c.ink700
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    title: String,
+    sub: String,
+    right: @Composable () -> Unit
+) {
+    val c = PocketTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, fontFamily = PlusJakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, color = c.ink900)
+            Text(sub, fontFamily = PlusJakartaFontFamily, fontSize = 11.5.sp, color = c.ink600)
+        }
+        right()
+    }
+}

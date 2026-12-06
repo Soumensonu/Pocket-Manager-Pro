@@ -1,0 +1,820 @@
+package com.example.ui.components
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.domain.FormatUtils
+import com.example.ui.theme.PlusJakartaFontFamily
+import com.example.ui.theme.PocketTheme
+import com.example.ui.theme.SoraFontFamily
+import com.example.ui.theme.SpaceGroteskFontFamily
+
+@Composable
+fun Panel(
+    modifier: Modifier = Modifier,
+    padded: Boolean = true,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val c = PocketTheme.colors
+    val shape = RoundedCornerShape(20.dp)
+    val baseMod = modifier
+        .shadow(
+            elevation = if (c.isDark) 6.dp else 4.dp,
+            shape = shape,
+            ambientColor = c.ink950.copy(alpha = 0.25f),
+            spotColor = c.ink950.copy(alpha = 0.28f)
+        )
+        .clip(shape)
+        .background(
+            brush = Brush.verticalGradient(
+                colors = listOf(c.paper50, c.paper50.copy(alpha = 0.92f))
+            )
+        )
+        .border(1.dp, c.ink900.copy(alpha = if (c.isDark) 0.14f else 0.09f), shape)
+        .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+        .let { if (padded) it.padding(16.dp) else it }
+
+    Column(modifier = baseMod, content = content)
+}
+
+@Composable
+fun PanelHead(
+    title: String,
+    sub: String? = null,
+    icon: (@Composable () -> Unit)? = null,
+    right: (@Composable () -> Unit)? = null
+) {
+    val c = PocketTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (icon != null) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            Brush.verticalGradient(listOf(c.paper50, c.paper200))
+                        )
+                        .border(1.dp, c.ink900.copy(alpha = 0.1f), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    icon()
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    color = c.ink900
+                )
+                if (!sub.isNullOrBlank()) {
+                    Text(
+                        text = sub,
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 11.5.sp,
+                        color = c.ink600
+                    )
+                }
+            }
+        }
+        if (right != null) {
+            Spacer(modifier = Modifier.width(8.dp))
+            right()
+        }
+    }
+}
+
+@Composable
+fun SectionLabel(
+    text: String,
+    icon: (@Composable () -> Unit)? = null
+) {
+    val c = PocketTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp, top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (icon != null) {
+            icon()
+        }
+        Text(
+            text = text.uppercase(),
+            fontFamily = PlusJakartaFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.5.sp,
+            letterSpacing = 1.4.sp,
+            color = c.ink600
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(c.ink900.copy(alpha = 0.14f), Color.Transparent)
+                    )
+                )
+        )
+    }
+}
+
+@Composable
+fun WellBox(
+    modifier: Modifier = Modifier,
+    padding: Dp = 12.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val c = PocketTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(if (c.isDark) c.ink950.copy(alpha = 0.55f) else c.paper200.copy(alpha = 0.72f))
+            .border(1.dp, c.ink900.copy(alpha = 0.07f), shape)
+            .padding(padding),
+        content = content
+    )
+}
+
+enum class BtnVariant { PRIMARY, NEUTRAL, OUTLINE, AMBER, DANGER, INK, GHOST }
+enum class BtnSize { XS, SM, MD, LG }
+
+@Composable
+fun PocketBtn(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    variant: BtnVariant = BtnVariant.PRIMARY,
+    size: BtnSize = BtnSize.MD,
+    enabled: Boolean = true,
+    block: Boolean = false,
+    icon: (@Composable () -> Unit)? = null,
+    testTag: String? = null
+) {
+    val c = PocketTheme.colors
+    val height = when (size) {
+        BtnSize.XS -> 30.dp
+        BtnSize.SM -> 36.dp
+        BtnSize.MD -> 44.dp
+        BtnSize.LG -> 48.dp
+    }
+    val hPad = when (size) {
+        BtnSize.XS -> 10.dp
+        BtnSize.SM -> 12.dp
+        BtnSize.MD -> 16.dp
+        BtnSize.LG -> 20.dp
+    }
+    val fontSize = when (size) {
+        BtnSize.XS -> 11.sp
+        BtnSize.SM -> 12.5.sp
+        BtnSize.MD -> 13.5.sp
+        BtnSize.LG -> 14.5.sp
+    }
+    val shape = RoundedCornerShape(if (size == BtnSize.XS) 9.dp else 12.dp)
+
+    val (topColor, bottomColor, borderColor, textColor) = when (variant) {
+        BtnVariant.PRIMARY -> QuadColor(c.brand500, c.brand700, c.brand800, Color.White)
+        BtnVariant.NEUTRAL -> QuadColor(c.paper50, c.paper200, c.paper300, c.ink800)
+        BtnVariant.OUTLINE -> QuadColor(c.paper50, c.paper200, c.ink900.copy(alpha = 0.16f), c.ink800)
+        BtnVariant.AMBER -> QuadColor(Color(0xFFF3B64F), Color(0xFFD4891A), Color(0xFFA86A10), Color(0xFF231401))
+        BtnVariant.DANGER -> QuadColor(Color(0xFFEF6F61), Color(0xFFC93F33), Color(0xFF9C2D24), Color.White)
+        BtnVariant.INK -> QuadColor(c.ink800, c.ink950, Color.Black, c.paper50)
+        BtnVariant.GHOST -> QuadColor(Color.Transparent, Color.Transparent, Color.Transparent, c.ink700)
+    }
+
+    val finalMod = modifier
+        .let { if (block) it.fillMaxWidth() else it }
+        .let { if (testTag != null) it.testTag(testTag) else it }
+        .heightIn(min = height)
+        .clip(shape)
+        .background(
+            brush = Brush.verticalGradient(
+                listOf(
+                    if (enabled) topColor else topColor.copy(alpha = 0.45f),
+                    if (enabled) bottomColor else bottomColor.copy(alpha = 0.45f)
+                )
+            )
+        )
+        .border(
+            width = if (variant == BtnVariant.GHOST) 0.dp else 1.dp,
+            color = if (enabled) borderColor else borderColor.copy(alpha = 0.35f),
+            shape = shape
+        )
+        .clickable(enabled = enabled, onClick = onClick)
+        .padding(horizontal = hPad, vertical = 6.dp)
+
+    Row(
+        modifier = finalMod,
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) {
+            CompositionLocalProvider(LocalContentColor provides textColor) {
+                icon()
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        Text(
+            text = text,
+            color = if (enabled) textColor else textColor.copy(alpha = 0.55f),
+            fontFamily = PlusJakartaFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = fontSize,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private data class QuadColor(val a: Color, val b: Color, val c: Color, val d: Color)
+
+enum class BadgeTone { NEUTRAL, GOOD, BAD, WARN, BRAND, DARK }
+
+@Composable
+fun PocketBadge(
+    text: String,
+    tone: BadgeTone = BadgeTone.NEUTRAL,
+    modifier: Modifier = Modifier
+) {
+    val c = PocketTheme.colors
+    val (bg, fg, ring) = when (tone) {
+        BadgeTone.NEUTRAL -> Triple(c.ink900.copy(alpha = 0.08f), c.ink700, c.ink900.copy(alpha = 0.12f))
+        BadgeTone.GOOD -> Triple(c.brand50, c.brand700, c.brand200)
+        BadgeTone.BAD -> Triple(c.coralSoft, c.coral, c.coral.copy(alpha = 0.25f))
+        BadgeTone.WARN -> Triple(c.amberGlow.copy(alpha = 0.16f), Color(0xFFB4791B), c.amberGlow.copy(alpha = 0.32f))
+        BadgeTone.BRAND -> Triple(c.brand600, Color.White, Color.Transparent)
+        BadgeTone.DARK -> Triple(c.ink900, c.paper50, Color.Transparent)
+    }
+
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.dp, ring, CircleShape)
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = fg,
+            fontFamily = PlusJakartaFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.5.sp,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun PocketBar(
+    value: Double,
+    modifier: Modifier = Modifier,
+    color: Color? = null,
+    height: Dp = 8.dp
+) {
+    val c = PocketTheme.colors
+    val barColor = if (value > 100.0) c.coral else (color ?: c.brand500)
+    val clamped = value.coerceIn(0.0, 100.0).toFloat() / 100f
+    val animatedFraction by animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = tween(durationMillis = 650),
+        label = "barProgress"
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(CircleShape)
+            .background(if (c.isDark) c.ink950 else c.paper200)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(animatedFraction)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(barColor.copy(alpha = 0.9f), barColor)
+                    )
+                )
+        )
+    }
+}
+
+@Composable
+fun PocketRing(
+    value: Double,
+    modifier: Modifier = Modifier,
+    size: Dp = 84.dp,
+    stroke: Dp = 8.dp,
+    color: Color = Color(0xFFE39A2C),
+    trackColor: Color = Color.White.copy(alpha = 0.14f),
+    centerContent: @Composable () -> Unit
+) {
+    val clamped = value.coerceIn(0.0, 100.0).toFloat()
+    val animatedSweep by animateFloatAsState(
+        targetValue = (clamped / 100f) * 360f,
+        animationSpec = tween(durationMillis = 750),
+        label = "ringSweep"
+    )
+
+    Box(
+        modifier = modifier.size(size),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(stroke / 2)) {
+            val strokePx = stroke.toPx()
+            drawArc(
+                color = trackColor,
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            )
+            if (animatedSweep > 0.5f) {
+                drawArc(
+                    color = color,
+                    startAngle = -90f,
+                    sweepAngle = animatedSweep,
+                    useCenter = false,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+            }
+        }
+        centerContent()
+    }
+}
+
+data class SegmentOption<T>(val value: T, val label: String)
+
+@Composable
+fun <T> SegmentedControl(
+    value: T,
+    onChange: (T) -> Unit,
+    options: List<SegmentOption<T>>,
+    modifier: Modifier = Modifier
+) {
+    val c = PocketTheme.colors
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(13.dp))
+            .background(if (c.isDark) c.ink950.copy(alpha = 0.65f) else c.paper200)
+            .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(13.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        options.forEach { opt ->
+            val active = opt.value == value
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(if (active) c.paper50 else Color.Transparent)
+                    .clickable { onChange(opt.value) }
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = opt.label,
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                    color = if (active) c.ink900 else c.ink600,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun StatCard(
+    label: String,
+    value: String,
+    sub: String? = null,
+    tone: BadgeTone = BadgeTone.NEUTRAL,
+    icon: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val c = PocketTheme.colors
+    val toneColor = when (tone) {
+        BadgeTone.GOOD -> c.brand600
+        BadgeTone.BAD -> c.coral
+        BadgeTone.WARN -> Color(0xFFB4791B)
+        else -> c.ink900
+    }
+    Panel(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label.uppercase(),
+                fontFamily = PlusJakartaFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.sp,
+                letterSpacing = 1.sp,
+                color = c.ink600,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (icon != null) {
+                CompositionLocalProvider(LocalContentColor provides toneColor) {
+                    icon()
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = value,
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 21.sp,
+            color = toneColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (!sub.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = sub,
+                fontFamily = PlusJakartaFontFamily,
+                fontSize = 11.sp,
+                color = c.ink600,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun EmptyStateBox(
+    title: String,
+    sub: String? = null,
+    iconName: String = "wallet",
+    modifier: Modifier = Modifier
+) {
+    val c = PocketTheme.colors
+    WellBox(
+        modifier = modifier.fillMaxWidth(),
+        padding = 24.dp
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            PocketIco(name = iconName, size = 28.dp, tint = c.ink600.copy(alpha = 0.6f))
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = title,
+                fontFamily = SoraFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = c.ink800,
+                textAlign = TextAlign.Center
+            )
+            if (!sub.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = sub,
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 11.5.sp,
+                    color = c.ink600,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun PocketField(
+    label: String,
+    hint: String? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val c = PocketTheme.colors
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (label.isNotBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Text(
+                    text = label,
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                    color = c.ink700
+                )
+                if (!hint.isNullOrBlank()) {
+                    Text(
+                        text = hint,
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 10.5.sp,
+                        color = c.ink600
+                    )
+                }
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+fun PocketInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String = "",
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = true,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    leadingText: String? = null,
+    autoCapitalize: Boolean = true
+) {
+    val c = PocketTheme.colors
+    val shouldCap = autoCapitalize && (keyboardType == KeyboardType.Text || keyboardType == KeyboardType.Ascii) &&
+        !placeholder.contains("@") && !placeholder.startsWith("YYYY")
+
+    OutlinedTextField(
+        value = value,
+        onValueChange = { raw ->
+            val formatted = if (shouldCap && raw.isNotEmpty() && raw.first().isLowerCase()) {
+                raw.replaceFirstChar { it.uppercase() }
+            } else {
+                raw
+            }
+            onValueChange(formatted)
+        },
+        placeholder = {
+            Text(
+                text = placeholder,
+                fontFamily = PlusJakartaFontFamily,
+                fontSize = 13.sp,
+                color = c.ink600.copy(alpha = 0.5f)
+            )
+        },
+        prefix = if (leadingText != null) {
+            {
+                Text(
+                    text = "$leadingText ",
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    color = c.ink600
+                )
+            }
+        } else null,
+        singleLine = singleLine,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = keyboardType,
+            capitalization = if (shouldCap) androidx.compose.ui.text.input.KeyboardCapitalization.Sentences
+            else androidx.compose.ui.text.input.KeyboardCapitalization.None
+        ),
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = c.paper50,
+            unfocusedContainerColor = c.paper50,
+            focusedBorderColor = c.brand400,
+            unfocusedBorderColor = c.ink900.copy(alpha = 0.14f),
+            focusedTextColor = c.ink900,
+            unfocusedTextColor = c.ink900
+        ),
+        textStyle = LocalTextStyle.current.copy(
+            fontFamily = if (keyboardType == KeyboardType.Number || keyboardType == KeyboardType.Decimal) SpaceGroteskFontFamily else PlusJakartaFontFamily,
+            fontSize = 13.5.sp
+        ),
+        modifier = modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+fun PocketMoneyInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String = "0",
+    modifier: Modifier = Modifier
+) {
+    PocketInput(
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = placeholder,
+        keyboardType = KeyboardType.Decimal,
+        leadingText = FormatUtils.currencySymbol(),
+        modifier = modifier
+    )
+}
+
+data class SelectOption<out T>(val value: T, val label: String)
+
+@Composable
+fun <T> PocketSelect(
+    value: T,
+    onValueChange: (T) -> Unit,
+    options: List<SelectOption<T>>,
+    modifier: Modifier = Modifier,
+    placeholder: String = "Select"
+) {
+    val c = PocketTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = options.find { it.value == value }?.label ?: placeholder
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(c.paper50)
+                .border(1.dp, c.ink900.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                .clickable { expanded = true }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = selectedLabel,
+                fontFamily = PlusJakartaFontFamily,
+                fontSize = 13.5.sp,
+                color = c.ink900,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = "Select option",
+                tint = c.ink600
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier
+                .background(c.paper50)
+                .heightIn(max = 320.dp)
+        ) {
+            options.forEach { opt ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = opt.label,
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 13.sp,
+                            color = c.ink900,
+                            fontWeight = if (opt.value == value) FontWeight.Bold else FontWeight.Normal
+                        )
+                    },
+                    onClick = {
+                        onValueChange(opt.value)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun PocketModal(
+    open: Boolean,
+    onClose: () -> Unit,
+    title: String,
+    sub: String? = null,
+    footer: (@Composable RowScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    if (!open) return
+    val c = PocketTheme.colors
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Panel(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp),
+                padded = false
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            color = c.ink900
+                        )
+                        if (!sub.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = sub,
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 11.5.sp,
+                                color = c.ink600
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onClose,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close modal",
+                            tint = c.ink600
+                        )
+                    }
+                }
+                HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content
+                )
+                if (footer != null) {
+                    HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                        content = footer
+                    )
+                }
+            }
+        }
+    }
+}

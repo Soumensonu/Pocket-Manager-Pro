@@ -1,0 +1,2191 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.*
+import com.example.domain.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.URLEncoder
+import kotlin.math.max
+
+enum class ToastKind { SUCCESS, ERROR, INFO, WARN }
+
+data class ToastMessage(
+    val id: Long = System.currentTimeMillis() + (Math.random() * 10000).toLong(),
+    val text: String,
+    val kind: ToastKind = ToastKind.SUCCESS
+)
+
+enum class AppScreen(val route: String, val label: String, val hint: String, val group: String) {
+    DASHBOARD("dashboard", "Dashboard", "Everything at a glance", "Overview"),
+    INSIGHTS("insights", "Insights", "Deep summary & charts", "Overview"),
+    REPORTS("reports", "Reports & PDF", "Module reports, PDF & CSV", "Overview"),
+    ACCOUNTS("accounts", "Accounts", "Balances", "Money"),
+    TRANSACTIONS("transactions", "Transactions", "Income, expense, transfer", "Money"),
+    PEOPLE("people", "People", "Contact profiles & history", "Money"),
+    DEBTS("debts", "Debts & Dues", "Lending, borrowing, alerts", "Money"),
+    SPLIT("split", "Split & Shares", "Group settlements", "Money"),
+    RECURRING("recurring", "Recurring Payments", "Subscriptions, EMIs, premiums", "Plan & Save"),
+    BUDGETS("budgets", "Budgets", "Event & monthly plans", "Plan & Save"),
+    GOALS("goals", "Goals", "Deposit, withdraw, spend", "Plan & Save"),
+    REMINDERS("reminders", "Reminders", "Calendar & alerts", "Personal"),
+    CHECKLISTS("checklists", "Checklists", "Bazar, study & custom lists", "Personal"),
+    TASKS("tasks", "To-do list", "Prioritised action list", "Personal"),
+    NOTES("notes", "Notes", "Quick capture & tags", "Personal"),
+    CATEGORIES("categories", "Categories", "Main & sub categories", "System"),
+    SETTINGS("settings", "Settings", "Profile, locale, backup", "System")
+}
+
+enum class QuickMode { EXPENSE, INCOME, TRANSFER, GOAL }
+
+data class AppUiState(
+    val loading: Boolean = true,
+    val profiles: List<ProfileMetadata> = emptyList(),
+    val activeProfile: ProfileMetadata = ProfileMetadata.DEFAULT,
+    val dash: DashboardData? = null,
+    val accounts: List<AccountBalance> = emptyList(),
+    val categories: List<CategoryNode> = emptyList(),
+    val allCategoriesFlat: List<CategoryEntity> = emptyList(),
+    val txs: List<TxRow> = emptyList(),
+    val people: List<PersonRow> = emptyList(),
+    val budgets: List<BudgetDetail> = emptyList(),
+    val groups: List<GroupDetail> = emptyList(),
+    val debts: List<DebtDetail> = emptyList(),
+    val goals: List<GoalDetail> = emptyList(),
+    val recurringPayments: List<RecurringPaymentDetail> = emptyList(),
+    val reminders: List<ReminderEntity> = emptyList(),
+    val todos: List<TodoEntity> = emptyList(),
+    val notes: List<NoteEntity> = emptyList(),
+    val checklists: List<ChecklistDetail> = emptyList(),
+    val detectedPayments: List<DetectedPaymentEntity> = emptyList(),
+    val unifiedAlerts: List<UnifiedAlertItem> = emptyList(),
+    val settings: AppSettingsModel = AppSettingsModel(),
+    val toasts: List<ToastMessage> = emptyList()
+)
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class PocketManagerViewModel(application: Application) : AndroidViewModel(application) {
+    private val profileManager = ProfileManager.getInstance(application)
+    private val _profiles = MutableStateFlow(profileManager.getProfiles())
+    private val _activeProfile = MutableStateFlow(profileManager.getActiveProfile())
+
+    private val dao: PocketDao
+        get() = PocketDatabase.getDatabase(getApplication(), _activeProfile.value.dbName).pocketDao()
+
+    private val _toasts = MutableStateFlow<List<ToastMessage>>(emptyList())
+    private val _currentScreen = MutableStateFlow(AppScreen.DASHBOARD)
+    val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
+
+    private val _screenBackstack = MutableStateFlow<List<AppScreen>>(emptyList())
+    val canNavigateBack: StateFlow<Boolean> = _screenBackstack.map { it.isNotEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    private val _quickAddOpen = MutableStateFlow(false)
+    val quickAddOpen: StateFlow<Boolean> = _quickAddOpen.asStateFlow()
+
+    private val _quickAddMode = MutableStateFlow(QuickMode.EXPENSE)
+    val quickAddMode: StateFlow<QuickMode> = _quickAddMode.asStateFlow()
+
+    private val _quickAddPrefillPersonId = MutableStateFlow<Int?>(null)
+    val quickAddPrefillPersonId: StateFlow<Int?> = _quickAddPrefillPersonId.asStateFlow()
+
+    private val _globalSearchOpen = MutableStateFlow(false)
+    val globalSearchOpen: StateFlow<Boolean> = _globalSearchOpen.asStateFlow()
+
+    private val _notificationCenterOpen = MutableStateFlow(false)
+    val notificationCenterOpen: StateFlow<Boolean> = _notificationCenterOpen.asStateFlow()
+
+    // ---------------- Multi-Profile Actions ----------------
+    fun createProfile(name: String, icon: String = "person") {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) {
+            showToast("Enter a profile name", ToastKind.ERROR)
+            return
+        }
+        val created = profileManager.createProfile(capFirst(cleanName), icon)
+        _profiles.value = profileManager.getProfiles()
+        _activeProfile.value = created
+        showToast("Created & switched to ${created.name} profile")
+    }
+
+    fun renameProfile(id: String, newName: String, newIcon: String) {
+        val cleanName = newName.trim()
+        if (cleanName.isBlank()) {
+            showToast("Enter a profile name", ToastKind.ERROR)
+            return
+        }
+        val updated = profileManager.renameProfile(id, capFirst(cleanName), newIcon)
+        if (updated != null) {
+            _profiles.value = profileManager.getProfiles()
+            if (_activeProfile.value.id == id) {
+                _activeProfile.value = updated
+            }
+            showToast("Profile updated to ${updated.name}")
+        }
+    }
+
+    fun switchProfile(id: String) {
+        if (_activeProfile.value.id == id) return
+        val switched = profileManager.switchProfile(id)
+        if (switched != null) {
+            _profiles.value = profileManager.getProfiles()
+            _activeProfile.value = switched
+            showToast("Switched to ${switched.name} profile")
+        }
+    }
+
+    fun deleteProfile(id: String) {
+        val all = profileManager.getProfiles()
+        if (all.size <= 1) {
+            showToast("Cannot delete the last remaining profile", ToastKind.ERROR)
+            return
+        }
+        val targetName = all.find { it.id == id }?.name ?: "Profile"
+        val deleted = profileManager.deleteProfile(id)
+        if (deleted) {
+            _profiles.value = profileManager.getProfiles()
+            _activeProfile.value = profileManager.getActiveProfile()
+            showToast("$targetName deleted")
+        }
+    }
+
+    fun navigateTo(screen: AppScreen) {
+        val current = _currentScreen.value
+        if (current != screen) {
+            _screenBackstack.value = (_screenBackstack.value + current).takeLast(14)
+            _currentScreen.value = screen
+        }
+    }
+
+    fun navigateBack(): Boolean {
+        val stack = _screenBackstack.value
+        return if (stack.isNotEmpty()) {
+            val prev = stack.last()
+            _screenBackstack.value = stack.dropLast(1)
+            _currentScreen.value = prev
+            true
+        } else if (_currentScreen.value != AppScreen.DASHBOARD) {
+            _currentScreen.value = AppScreen.DASHBOARD
+            true
+        } else {
+            false
+        }
+    }
+
+    fun openQuickAdd(mode: QuickMode = QuickMode.EXPENSE, prefillPersonId: Int? = null) {
+        _quickAddMode.value = mode
+        _quickAddPrefillPersonId.value = prefillPersonId
+        _quickAddOpen.value = true
+    }
+
+    fun closeQuickAdd() {
+        _quickAddOpen.value = false
+        _quickAddPrefillPersonId.value = null
+    }
+
+    fun openGlobalSearch() {
+        _globalSearchOpen.value = true
+    }
+
+    fun closeGlobalSearch() {
+        _globalSearchOpen.value = false
+    }
+
+    fun openNotificationCenter() {
+        _notificationCenterOpen.value = true
+    }
+
+    fun closeNotificationCenter() {
+        _notificationCenterOpen.value = false
+    }
+
+    fun showToast(text: String, kind: ToastKind = ToastKind.SUCCESS) {
+        val msg = ToastMessage(text = text, kind = kind)
+        _toasts.value = (_toasts.value + msg).takeLast(4)
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(4000)
+            dismissToast(msg.id)
+        }
+    }
+
+    fun dismissToast(id: Long) {
+        _toasts.value = _toasts.value.filterNot { it.id == id }
+    }
+
+    private fun capFirst(s: String): String =
+        s.trim().replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+
+    private data class LedgerCore(
+        val accounts: List<AccountEntity>,
+        val categories: List<CategoryEntity>,
+        val txs: List<TransactionEntity>,
+        val people: List<PersonEntity>,
+        val recurring: List<RecurringPaymentEntity>
+    )
+
+    private data class PlansCore(
+        val budgets: List<BudgetEntity>,
+        val budgetItems: List<BudgetItemEntity>,
+        val goals: List<GoalEntity>,
+        val goalTxns: List<GoalTransactionEntity>
+    )
+
+    private data class SocialCore(
+        val groups: List<SplitGroupEntity>,
+        val groupParts: List<GroupParticipantEntity>,
+        val groupExps: List<GroupExpenseEntity>,
+        val settlements: List<SettlementEntity>,
+        val debts: List<DebtEntity>,
+        val debtPays: List<DebtPaymentEntity>,
+        val smsLogs: List<SmsLogEntity>
+    )
+
+    private data class PersonalCore(
+        val reminders: List<ReminderEntity>,
+        val todos: List<TodoEntity>,
+        val notes: List<NoteEntity>,
+        val checklists: List<ChecklistEntity>,
+        val checklistItems: List<ChecklistItemEntity>,
+        val detectedPayments: List<DetectedPaymentEntity>,
+        val settingEntity: AppSettingEntity?
+    )
+
+    private val ledgerFlow = _activeProfile.flatMapLatest { profile ->
+        val activeDao = PocketDatabase.getDatabase(getApplication(), profile.dbName).pocketDao()
+        combine(
+            activeDao.observeAccounts(),
+            activeDao.observeCategories(),
+            activeDao.observeTransactions(),
+            activeDao.observePeople(),
+            activeDao.observeRecurringPayments()
+        ) { a, c, t, p, r -> LedgerCore(a, c, t, p, r) }
+    }
+
+    private val plansFlow = _activeProfile.flatMapLatest { profile ->
+        val activeDao = PocketDatabase.getDatabase(getApplication(), profile.dbName).pocketDao()
+        combine(
+            activeDao.observeBudgets(),
+            activeDao.observeBudgetItems(),
+            activeDao.observeGoals(),
+            activeDao.observeGoalTransactions()
+        ) { b, bi, g, gt -> PlansCore(b, bi, g, gt) }
+    }
+
+    private val socialFlow = _activeProfile.flatMapLatest { profile ->
+        val activeDao = PocketDatabase.getDatabase(getApplication(), profile.dbName).pocketDao()
+        combine(
+            combine(
+                activeDao.observeSplitGroups(),
+                activeDao.observeGroupParticipants(),
+                activeDao.observeGroupExpenses(),
+                activeDao.observeSettlements()
+            ) { g, gp, ge, s -> Quadruple(g, gp, ge, s) },
+            combine(
+                activeDao.observeDebts(),
+                activeDao.observeDebtPayments(),
+                activeDao.observeSmsLogs()
+            ) { d, dp, sl -> Triple(d, dp, sl) }
+        ) { q, t ->
+            SocialCore(q.first, q.second, q.third, q.fourth, t.first, t.second, t.third)
+        }
+    }
+
+    private val personalFlow = _activeProfile.flatMapLatest { profile ->
+        val activeDao = PocketDatabase.getDatabase(getApplication(), profile.dbName).pocketDao()
+        combine(
+            combine(
+                activeDao.observeReminders(),
+                activeDao.observeTodos(),
+                activeDao.observeNotes(),
+                activeDao.observeSettings()
+            ) { rem, td, nt, st -> Quadruple(rem, td, nt, st) },
+            combine(
+                activeDao.observeChecklists(),
+                activeDao.observeChecklistItems(),
+                activeDao.observePendingDetectedPayments()
+            ) { cl, ci, dp -> Triple(cl, ci, dp) }
+        ) { q, t ->
+            PersonalCore(q.first, q.second, q.third, t.first, t.second, t.third, q.fourth)
+        }
+    }
+
+    private val uiMetaFlow = combine(_toasts, _profiles, _activeProfile) { toasts, profiles, active ->
+        Triple(toasts, profiles, active)
+    }
+
+    val uiState: StateFlow<AppUiState> = combine(
+        ledgerFlow,
+        plansFlow,
+        socialFlow,
+        personalFlow,
+        uiMetaFlow
+    ) { ledger, plans, social, personal, meta ->
+        val (toasts, profilesList, activeProf) = meta
+        val settingsModel = ExportBackupManager.parseSettingsJson(personal.settingEntity?.value)
+        FormatUtils.setConfig(settingsModel.currency, settingsModel.digits)
+
+        val accountBalances = FinanceEngine.computeAccounts(
+            accts = ledger.accounts,
+            txs = ledger.txs,
+            goalTxns = plans.goalTxns,
+            debtPays = social.debtPays,
+            debts = social.debts,
+            stls = social.settlements,
+            gexps = social.groupExps
+        )
+        val catTree = FinanceEngine.buildCategoryTree(ledger.categories)
+        val txRows = FinanceEngine.computeTransactions(
+            txs = ledger.txs,
+            accts = ledger.accounts,
+            cats = ledger.categories,
+            people = ledger.people
+        )
+        val goalsDetail = FinanceEngine.computeGoals(
+            goals = plans.goals,
+            txns = plans.goalTxns,
+            accts = ledger.accounts,
+            cats = ledger.categories
+        )
+        val debtsDetail = FinanceEngine.computeDebts(
+            debts = social.debts,
+            pays = social.debtPays,
+            logs = social.smsLogs,
+            accts = ledger.accounts
+        )
+        val budgetsDetail = FinanceEngine.computeBudgets(
+            budgets = plans.budgets,
+            items = plans.budgetItems,
+            txs = ledger.txs,
+            cats = ledger.categories,
+            gexps = social.groupExps
+        )
+        val groupsDetail = FinanceEngine.computeGroups(
+            groups = social.groups,
+            parts = social.groupParts,
+            exps = social.groupExps,
+            stls = social.settlements,
+            accts = ledger.accounts,
+            cats = ledger.categories
+        )
+        val peopleRows = FinanceEngine.computePeople(
+            people = ledger.people,
+            txs = ledger.txs,
+            debts = debtsDetail
+        )
+        val recurringDetail = FinanceEngine.computeRecurring(
+            rows = ledger.recurring,
+            accts = ledger.accounts,
+            cats = ledger.categories,
+            people = ledger.people
+        )
+        val checklistsDetail = FinanceEngine.computeChecklists(
+            checklists = personal.checklists,
+            items = personal.checklistItems
+        )
+        val unifiedAlerts = FinanceEngine.computeUnifiedAlerts(
+            reminders = personal.reminders,
+            recurring = recurringDetail,
+            budgets = budgetsDetail,
+            debts = debtsDetail,
+            todos = personal.todos,
+            detectedPayments = personal.detectedPayments
+        )
+        val dashData = FinanceEngine.computeDashboard(
+            accts = accountBalances,
+            txs = ledger.txs,
+            txRows = txRows,
+            goals = goalsDetail,
+            debts = debtsDetail,
+            budgets = budgetsDetail,
+            groups = groupsDetail,
+            cats = ledger.categories,
+            gexps = social.groupExps
+        )
+
+        AppUiState(
+            loading = false,
+            profiles = profilesList,
+            activeProfile = activeProf,
+            dash = dashData,
+            accounts = accountBalances,
+            categories = catTree,
+            allCategoriesFlat = ledger.categories,
+            txs = txRows,
+            people = peopleRows,
+            budgets = budgetsDetail,
+            groups = groupsDetail,
+            debts = debtsDetail,
+            goals = goalsDetail,
+            recurringPayments = recurringDetail,
+            reminders = personal.reminders,
+            todos = personal.todos,
+            notes = personal.notes,
+            checklists = checklistsDetail,
+            detectedPayments = personal.detectedPayments,
+            unifiedAlerts = unifiedAlerts,
+            settings = settingsModel,
+            toasts = toasts
+        )
+    }.flowOn(Dispatchers.Default).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = AppUiState(
+            loading = true,
+            profiles = _profiles.value,
+            activeProfile = _activeProfile.value
+        )
+    )
+
+    // ---------------- Accounts Mutations ----------------
+    fun saveAccount(
+        editId: Int?,
+        name: String,
+        type: String,
+        institution: String,
+        openingBalance: Double,
+        color: String,
+        icon: String
+    ) {
+        if (name.isBlank()) {
+            showToast("Enter the account name", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            if (editId != null) {
+                dao.updateAccount(
+                    AccountEntity(
+                        id = editId,
+                        name = capFirst(name),
+                        type = type,
+                        institution = institution.trim().ifBlank { null }?.let { capFirst(it) },
+                        openingBalance = openingBalance,
+                        color = color,
+                        icon = icon
+                    )
+                )
+                showToast("Account updated")
+            } else {
+                dao.insertAccount(
+                    AccountEntity(
+                        name = capFirst(name),
+                        type = type,
+                        institution = institution.trim().ifBlank { null }?.let { capFirst(it) },
+                        openingBalance = openingBalance,
+                        color = color,
+                        icon = icon
+                    )
+                )
+                showToast("New account added")
+            }
+        }
+    }
+
+    fun deleteAccount(id: Int) {
+        viewModelScope.launch {
+            dao.deleteTransactionsByAccount(id)
+            dao.clearDebtAccountRefs(id)
+            dao.clearDebtPaymentAccountRefs(id)
+            dao.clearGoalTxnFromAccountRefs(id)
+            dao.clearGoalTxnToAccountRefs(id)
+            dao.clearGoalAccountRefs(id)
+            dao.clearSettlementAccountRefs(id)
+            dao.clearGroupExpenseAccountRefs(id)
+            dao.clearRecurringAccountRefs(id)
+            dao.deleteAccount(id)
+            showToast("Account deleted")
+        }
+    }
+
+    // ---------------- Transactions & Split-Expense Mutations ----------------
+    fun addTransaction(
+        type: String,
+        amount: Double,
+        accountId: Int?,
+        toAccountId: Int? = null,
+        categoryId: Int? = null,
+        personId: Int? = null,
+        party: String = "",
+        note: String = "",
+        date: String = FormatUtils.todayStr(),
+        splitGroupId: Int? = null,
+        splitPaidByParticipantId: Int? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (amount <= 0) {
+            showToast("Enter a valid amount", ToastKind.ERROR)
+            return
+        }
+        if (accountId == null || accountId <= 0) {
+            showToast("Pick an account", ToastKind.ERROR)
+            return
+        }
+        if (type == "transfer" && (toAccountId == null || toAccountId == accountId)) {
+            showToast("Choose a different destination account", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            val cleanDate = date.ifBlank { FormatUtils.todayStr() }
+            val cleanParty = party.trim().ifBlank { null }?.let { capFirst(it) }
+            val cleanNote = note.trim().ifBlank { null }?.let { capFirst(it) }
+
+            if (type == "expense" && splitGroupId != null && splitGroupId > 0) {
+                // Record as Group Expense (FinanceEngine automatically deducts from accountId & updates member shares!)
+                val catName = uiState.value.allCategoriesFlat.find { it.id == categoryId }?.name
+                val exTitle = cleanParty ?: cleanNote ?: catName ?: "Shared Expense"
+                dao.insertGroupExpense(
+                    GroupExpenseEntity(
+                        groupId = splitGroupId,
+                        title = exTitle,
+                        amount = amount,
+                        paidByParticipantId = splitPaidByParticipantId,
+                        accountId = accountId,
+                        categoryId = categoryId,
+                        date = cleanDate,
+                        note = cleanNote
+                    )
+                )
+                showToast("${FormatUtils.money(amount)} split across group & deducted from account")
+            } else {
+                dao.insertTransaction(
+                    TransactionEntity(
+                        type = type,
+                        amount = amount,
+                        accountId = accountId,
+                        toAccountId = if (type == "transfer") toAccountId else null,
+                        categoryId = categoryId,
+                        personId = personId,
+                        party = cleanParty,
+                        note = cleanNote,
+                        date = cleanDate
+                    )
+                )
+
+                // Check if this expense pushes any active budget over 80% or 100%
+                if (type == "expense") {
+                    checkBudgetThresholdAfterSpend(categoryId, amount, cleanDate)
+                } else {
+                    val msg = if (type == "income") {
+                        "${FormatUtils.money(amount)} income recorded"
+                    } else {
+                        "${FormatUtils.money(amount)} transferred between accounts"
+                    }
+                    showToast(msg)
+                }
+            }
+            onSuccess()
+        }
+    }
+
+    private fun checkBudgetThresholdAfterSpend(categoryId: Int?, addedAmount: Double, date: String) {
+        val state = uiState.value
+        val activeBudgets = state.budgets.filter { date in it.startDate..it.endDate }
+        for (b in activeBudgets) {
+            val parentId = state.allCategoriesFlat.find { it.id == categoryId }?.parentId
+            val matchesBudget = b.categoryId == null || b.categoryId == categoryId || b.categoryId == parentId ||
+                b.items.any { it.subCategoryId == categoryId }
+            if (matchesBudget) {
+                val projectedSpent = b.spent + addedAmount
+                val projectedPct = if (b.amount > 0) (projectedSpent / b.amount) * 100.0 else 0.0
+                if (projectedPct > 100.0) {
+                    showToast(
+                        "⚠️ Over Budget Alert: \"${b.name}\" exceeded by ${FormatUtils.money(projectedSpent - b.amount)}!",
+                        ToastKind.WARN
+                    )
+                    return
+                } else if (projectedPct >= 80.0) {
+                    showToast(
+                        "Budget Warning: \"${b.name}\" is now ${FormatUtils.pct(projectedPct)} used",
+                        ToastKind.WARN
+                    )
+                    return
+                }
+            }
+        }
+        showToast("${FormatUtils.money(addedAmount)} expense recorded")
+    }
+
+    fun deleteTransaction(id: Int) {
+        viewModelScope.launch {
+            val tx = dao.getTransactionById(id)
+            if (tx?.recurringPaymentId != null) {
+                val plan = dao.getRecurringPaymentById(tx.recurringPaymentId)
+                if (plan != null) {
+                    val newPaidInstallments = (plan.paidInstallments - 1).coerceAtLeast(0)
+                    val steppedBack = FormatUtils.stepBackDate(plan.nextDueDate, plan.frequency, plan.intervalCount)
+                    val newNextDueDate = when {
+                        newPaidInstallments == 0 && !plan.startDate.isNullOrBlank() && tx.date < plan.nextDueDate -> plan.startDate
+                        tx.date < steppedBack -> tx.date
+                        else -> steppedBack
+                    }
+                    val shouldReactivate = (plan.status == "completed" || !plan.isActive) &&
+                        (plan.totalInstallments == null || newPaidInstallments < plan.totalInstallments)
+                    val newStatus = if (shouldReactivate) "active" else plan.status
+                    val newIsActive = if (shouldReactivate) true else plan.isActive
+                    dao.updateRecurringPayment(
+                        plan.copy(
+                            paidInstallments = newPaidInstallments,
+                            nextDueDate = newNextDueDate,
+                            status = newStatus,
+                            isActive = newIsActive,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+            dao.deleteTransaction(id)
+            showToast("Transaction deleted")
+        }
+    }
+
+    // ---------------- Auto-Detected SMS / Notification Actions ----------------
+    fun confirmDetectedPayment(
+        detected: DetectedPaymentEntity,
+        accountId: Int,
+        categoryId: Int? = null
+    ) {
+        viewModelScope.launch {
+            dao.insertTransaction(
+                TransactionEntity(
+                    type = detected.detectedType,
+                    amount = detected.amount,
+                    accountId = accountId,
+                    categoryId = categoryId,
+                    party = detected.partyOrMerchant,
+                    note = "Auto-imported from ${detected.senderOrApp}",
+                    date = detected.date
+                )
+            )
+            dao.updateDetectedPayment(detected.copy(isImported = true))
+            showToast("${FormatUtils.money(detected.amount)} imported to ledger")
+        }
+    }
+
+    fun dismissDetectedPayment(detected: DetectedPaymentEntity) {
+        viewModelScope.launch {
+            dao.updateDetectedPayment(detected.copy(isDismissed = true))
+            showToast("Detected alert dismissed", ToastKind.INFO)
+        }
+    }
+
+    fun simulateOrParseSmsToQueue(rawSms: String, sender: String = "Bank SMS") {
+        val parsed = SmartSmsParser.parsePaymentText(rawSms, sender)
+        if (parsed == null) {
+            showToast("Could not detect a valid amount and debit/credit keyword in this text", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            dao.insertDetectedPayment(
+                DetectedPaymentEntity(
+                    senderOrApp = sender,
+                    rawMessage = parsed.rawText,
+                    detectedType = parsed.type,
+                    amount = parsed.amount,
+                    partyOrMerchant = parsed.partyOrMerchant,
+                    accountHint = parsed.accountHint,
+                    date = FormatUtils.todayStr()
+                )
+            )
+            showToast("Detected ${FormatUtils.money(parsed.amount)} (${parsed.type.uppercase()}) — added to review queue!")
+        }
+    }
+
+    // ---------------- Checklists Mutations ----------------
+    fun saveChecklist(
+        editId: Int?,
+        title: String,
+        category: String,
+        color: String,
+        icon: String,
+        trackCost: Boolean
+    ) {
+        if (title.isBlank()) {
+            showToast("Enter a checklist title", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            if (editId != null) {
+                val existing = uiState.value.checklists.find { it.id == editId }?.entity
+                dao.updateChecklist(
+                    ChecklistEntity(
+                        id = editId,
+                        title = capFirst(title),
+                        category = category,
+                        color = color,
+                        icon = icon,
+                        trackCost = trackCost,
+                        isArchived = existing?.isArchived ?: false,
+                        createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                showToast("Checklist updated")
+            } else {
+                dao.insertChecklist(
+                    ChecklistEntity(
+                        title = capFirst(title),
+                        category = category,
+                        color = color,
+                        icon = icon,
+                        trackCost = trackCost
+                    )
+                )
+                showToast("New checklist created")
+            }
+        }
+    }
+
+    fun deleteChecklist(id: Int) {
+        viewModelScope.launch {
+            dao.deleteItemsByChecklist(id)
+            dao.deleteChecklist(id)
+            showToast("Checklist deleted")
+        }
+    }
+
+    fun addChecklistItem(
+        checklistId: Int,
+        title: String,
+        quantity: String,
+        estimatedCost: Double
+    ) {
+        if (title.isBlank()) {
+            showToast("Enter an item name", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            dao.insertChecklistItem(
+                ChecklistItemEntity(
+                    checklistId = checklistId,
+                    title = capFirst(title),
+                    quantity = quantity.trim(),
+                    estimatedCost = max(0.0, estimatedCost)
+                )
+            )
+        }
+    }
+
+    fun toggleChecklistItem(item: ChecklistItemEntity) {
+        viewModelScope.launch {
+            dao.updateChecklistItem(item.copy(isChecked = !item.isChecked))
+        }
+    }
+
+    fun deleteChecklistItem(itemId: Int) {
+        viewModelScope.launch {
+            dao.deleteChecklistItem(itemId)
+        }
+    }
+
+    fun convertChecklistToExpense(
+        checklist: ChecklistDetail,
+        accountId: Int,
+        categoryId: Int?
+    ) {
+        val amount = if (checklist.checkedCost > 0) checklist.checkedCost else checklist.totalEstimatedCost
+        if (amount <= 0) {
+            showToast("Add item prices first to record as an expense", ToastKind.WARN)
+            return
+        }
+        addTransaction(
+            type = "expense",
+            amount = amount,
+            accountId = accountId,
+            categoryId = categoryId,
+            party = checklist.title,
+            note = "Checklist items (${checklist.checkedCount}/${checklist.totalCount} checked)"
+        )
+    }
+
+    // ---------------- Categories Mutations ----------------
+    fun addCategory(
+        name: String,
+        kind: String,
+        parentId: Int?,
+        color: String,
+        icon: String
+    ) {
+        if (name.isBlank()) {
+            showToast("Enter a category name", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            dao.insertCategory(
+                CategoryEntity(
+                    name = capFirst(name),
+                    kind = kind,
+                    parentId = parentId,
+                    color = color,
+                    icon = icon
+                )
+            )
+            showToast(if (parentId != null) "Sub-category added" else "Main category added")
+        }
+    }
+
+    fun deleteCategory(id: Int) {
+        viewModelScope.launch {
+            dao.deleteCategoryAndChildren(id)
+            showToast("Category deleted")
+        }
+    }
+
+    // ---------------- People Mutations ----------------
+    fun savePerson(
+        editId: Int?,
+        name: String,
+        kind: String,
+        phone: String,
+        email: String,
+        company: String,
+        notes: String
+    ) {
+        if (name.isBlank()) {
+            showToast("Enter a contact name", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            if (editId != null) {
+                dao.updatePerson(
+                    PersonEntity(
+                        id = editId,
+                        name = capFirst(name),
+                        kind = kind,
+                        phone = phone.trim().ifBlank { null },
+                        email = email.trim().ifBlank { null },
+                        company = company.trim().ifBlank { null }?.let { capFirst(it) },
+                        notes = notes.trim().ifBlank { null }?.let { capFirst(it) },
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                showToast("Contact updated")
+            } else {
+                dao.insertPerson(
+                    PersonEntity(
+                        name = capFirst(name),
+                        kind = kind,
+                        phone = phone.trim().ifBlank { null },
+                        email = email.trim().ifBlank { null },
+                        company = company.trim().ifBlank { null }?.let { capFirst(it) },
+                        notes = notes.trim().ifBlank { null }?.let { capFirst(it) }
+                    )
+                )
+                showToast("Contact created")
+            }
+        }
+    }
+
+    fun deletePerson(id: Int) {
+        viewModelScope.launch {
+            dao.deletePerson(id)
+            showToast("Contact profile deleted")
+        }
+    }
+
+    // ---------------- Budgets Mutations ----------------
+    data class BudgetItemInput(val label: String, val subCategoryId: Int?, val planned: Double)
+
+    fun createBudget(
+        name: String,
+        period: String,
+        categoryId: Int?,
+        amount: Double,
+        startDate: String,
+        endDate: String,
+        note: String,
+        items: List<BudgetItemInput>
+    ) {
+        val itemSum = items.sumOf { it.planned }
+        val finalAmount = if (itemSum > 0 && amount <= 0) itemSum else if (amount > 0) amount else itemSum
+        if (name.isBlank() || finalAmount <= 0) {
+            showToast("Enter a budget name and amount", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            val budgetId = dao.insertBudget(
+                BudgetEntity(
+                    name = capFirst(name),
+                    period = period,
+                    categoryId = categoryId,
+                    amount = finalAmount,
+                    startDate = startDate,
+                    endDate = if (endDate < startDate) startDate else endDate,
+                    note = note.trim().ifBlank { null }?.let { capFirst(it) }
+                )
+            ).toInt()
+
+            val validItems = items.filter { it.label.isNotBlank() }.map {
+                BudgetItemEntity(
+                    budgetId = budgetId,
+                    subCategoryId = it.subCategoryId,
+                    label = capFirst(it.label),
+                    planned = it.planned
+                )
+            }
+            if (validItems.isNotEmpty()) {
+                dao.insertBudgetItems(validItems)
+            }
+            showToast("Budget created")
+        }
+    }
+
+    fun deleteBudget(id: Int) {
+        viewModelScope.launch {
+            dao.deleteBudgetItemsByBudget(id)
+            dao.deleteBudget(id)
+            showToast("Budget deleted")
+        }
+    }
+
+    // ---------------- Goals Mutations ----------------
+    fun createGoal(
+        name: String,
+        targetAmount: Double,
+        deadline: String?,
+        color: String,
+        icon: String,
+        fulfillmentPlan: String,
+        note: String,
+        initialDeposit: Double,
+        fromAccountId: Int?
+    ) {
+        if (name.isBlank() || targetAmount <= 0) {
+            showToast("Enter a goal name and target amount", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            val goalId = dao.insertGoal(
+                GoalEntity(
+                    name = capFirst(name),
+                    targetAmount = targetAmount,
+                    deadline = deadline?.takeIf { it.isNotBlank() },
+                    color = color,
+                    icon = icon,
+                    fulfillmentPlan = fulfillmentPlan,
+                    note = note.trim().ifBlank { null }?.let { capFirst(it) }
+                )
+            ).toInt()
+
+            if (initialDeposit > 0 && fromAccountId != null) {
+                dao.insertGoalTransaction(
+                    GoalTransactionEntity(
+                        goalId = goalId,
+                        type = "deposit",
+                        amount = initialDeposit,
+                        fromAccountId = fromAccountId,
+                        note = note.trim().ifBlank { "Opening deposit for the goal" },
+                        date = FormatUtils.todayStr()
+                    )
+                )
+                recalculateGoalStatus(goalId)
+            }
+            showToast("New goal created")
+        }
+    }
+
+    private suspend fun recalculateGoalStatus(goalId: Int) {
+        val goal = dao.getGoalById(goalId) ?: return
+        val txns = dao.getGoalTransactionsByGoal(goalId)
+        val deposited = txns.filter { it.type == "deposit" }.sumOf { it.amount }
+        val withdrawn = txns.filter { it.type == "withdraw" }.sumOf { it.amount }
+        val spent = txns.filter { it.type == "spend" }.sumOf { it.amount }
+        val saved = FinanceEngine.round2(deposited - withdrawn - spent)
+        val achieved = goal.targetAmount > 0 && saved >= goal.targetAmount
+        val newStatus = when {
+            achieved -> "achieved"
+            goal.status == "achieved" -> "active"
+            else -> goal.status
+        }
+        val newCompleted = achieved
+        if (goal.status != newStatus || goal.isCompleted != newCompleted) {
+            dao.updateGoal(goal.copy(status = newStatus, isCompleted = newCompleted))
+        }
+    }
+
+    fun recordGoalTransaction(
+        goalId: Int,
+        mode: String,
+        amount: Double,
+        accountId: Int?,
+        categoryId: Int?,
+        date: String,
+        note: String,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (amount <= 0) {
+            showToast("Enter a valid amount", ToastKind.ERROR)
+            return
+        }
+        val state = uiState.value
+        val goal = state.goals.find { it.id == goalId } ?: return
+        if (mode == "deposit") {
+            if (accountId == null) {
+                showToast("Choose the account to deposit from", ToastKind.ERROR)
+                return
+            }
+            val acc = state.accounts.find { it.id == accountId }
+            if (acc != null && acc.balance < amount) {
+                showToast("\"${acc.name}\" does not have enough balance (available ${FormatUtils.money(acc.balance)})", ToastKind.ERROR)
+                return
+            }
+        } else if (mode == "withdraw") {
+            if (accountId == null) {
+                showToast("Choose the account to withdraw into", ToastKind.ERROR)
+                return
+            }
+            if (amount > goal.saved) {
+                showToast("Only ${FormatUtils.money(goal.saved)} is saved in this goal", ToastKind.ERROR)
+                return
+            }
+        } else if (mode == "spend") {
+            if (amount > goal.saved) {
+                showToast("Only ${FormatUtils.money(goal.saved)} is saved in this goal", ToastKind.ERROR)
+                return
+            }
+        }
+
+        viewModelScope.launch {
+            dao.insertGoalTransaction(
+                GoalTransactionEntity(
+                    goalId = goalId,
+                    type = mode,
+                    amount = amount,
+                    fromAccountId = if (mode == "deposit") accountId else null,
+                    toAccountId = if (mode == "withdraw") accountId else null,
+                    categoryId = if (mode == "spend") categoryId else null,
+                    note = note.trim().ifBlank {
+                        when (mode) {
+                            "withdraw" -> "Moved back to an account"
+                            "spend" -> "Spent directly on the goal"
+                            else -> null
+                        }
+                    },
+                    date = date.ifBlank { FormatUtils.todayStr() }
+                )
+            )
+            recalculateGoalStatus(goalId)
+            val label = when (mode) {
+                "deposit" -> "deposited into your goal"
+                "withdraw" -> "withdrawn to account"
+                else -> "goal spend recorded"
+            }
+            showToast("${FormatUtils.money(amount)} $label")
+            onSuccess()
+        }
+    }
+
+    fun toggleGoalComplete(goal: GoalDetail) {
+        viewModelScope.launch {
+            val nextCompleted = !goal.isCompleted
+            val nextStatus = if (nextCompleted) "achieved" else "active"
+            dao.updateGoal(goal.entity.copy(isCompleted = nextCompleted, status = nextStatus))
+            showToast(if (goal.isCompleted) "Goal reactivated" else "Marked as complete")
+        }
+    }
+
+    fun deleteGoalTransaction(txId: Int, goalId: Int) {
+        viewModelScope.launch {
+            dao.deleteGoalTransaction(txId)
+            recalculateGoalStatus(goalId)
+            showToast("Goal transaction deleted")
+        }
+    }
+
+    fun deleteGoalTxn(txnId: Int, goalId: Int = 0) {
+        if (goalId > 0) {
+            deleteGoalTransaction(txnId, goalId)
+        } else {
+            viewModelScope.launch {
+                val allGoals = uiState.value.goals
+                val parentGoalId = allGoals.find { g -> g.txns.any { it.id == txnId } }?.id
+                dao.deleteGoalTransaction(txnId)
+                if (parentGoalId != null) {
+                    recalculateGoalStatus(parentGoalId)
+                }
+                showToast("Goal transaction deleted")
+            }
+        }
+    }
+
+    fun deleteGoal(goalId: Int) {
+        viewModelScope.launch {
+            dao.deleteGoalTransactionsByGoal(goalId)
+            dao.deleteGoal(goalId)
+            showToast("Goal deleted")
+        }
+    }
+
+    // ---------------- Debts & Native SMS/WhatsApp Mutations ----------------
+    private suspend fun recalculateDebtStatus(debtId: Int) {
+        val debt = dao.getDebtById(debtId) ?: return
+        val payments = dao.getPaymentsByDebt(debtId)
+        val totalPaid = FinanceEngine.round2(payments.sumOf { it.amount })
+        val newStatus = when {
+            debt.amount > 0 && totalPaid >= debt.amount -> "paid"
+            totalPaid > 0.0 -> "partial"
+            else -> "open"
+        }
+        if (debt.status != newStatus) {
+            dao.updateDebt(debt.copy(status = newStatus))
+        }
+    }
+
+    fun saveDebt(
+        editId: Int?,
+        partyName: String,
+        personId: Int?,
+        phone: String,
+        kind: String,
+        amount: Double,
+        reason: String,
+        dueDate: String?,
+        alertEnabled: Boolean,
+        alertDaysBefore: Int,
+        accountId: Int? = null
+    ) {
+        if (partyName.isBlank() || amount <= 0) {
+            showToast("Enter a party name and amount", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            if (editId != null) {
+                val existing = dao.getDebtById(editId)
+                dao.updateDebt(
+                    DebtEntity(
+                        id = editId,
+                        partyName = capFirst(partyName),
+                        personId = personId,
+                        phone = phone.trim().ifBlank { null },
+                        kind = kind,
+                        amount = amount,
+                        accountId = accountId,
+                        reason = reason.trim().ifBlank { null }?.let { capFirst(it) },
+                        dueDate = dueDate?.takeIf { it.isNotBlank() },
+                        status = existing?.status ?: "open",
+                        alertEnabled = alertEnabled,
+                        alertDaysBefore = alertDaysBefore,
+                        createdAt = existing?.createdAt ?: System.currentTimeMillis()
+                    )
+                )
+                recalculateDebtStatus(editId)
+                showToast("Record updated")
+            } else {
+                dao.insertDebt(
+                    DebtEntity(
+                        partyName = capFirst(partyName),
+                        personId = personId,
+                        phone = phone.trim().ifBlank { null },
+                        kind = kind,
+                        amount = amount,
+                        accountId = accountId,
+                        reason = reason.trim().ifBlank { null }?.let { capFirst(it) },
+                        dueDate = dueDate?.takeIf { it.isNotBlank() },
+                        status = "open",
+                        alertEnabled = alertEnabled,
+                        alertDaysBefore = alertDaysBefore
+                    )
+                )
+                showToast("New debt / receivable added")
+            }
+        }
+    }
+
+    fun toggleDebtAlert(debt: DebtDetail) {
+        viewModelScope.launch {
+            dao.updateDebt(debt.entity.copy(alertEnabled = !debt.alertEnabled))
+            showToast(if (debt.alertEnabled) "SMS Alert turned off" else "SMS Alert turned on")
+        }
+    }
+
+    fun recordDebtPayment(
+        debtId: Int,
+        amount: Double,
+        method: String,
+        accountId: Int?,
+        date: String,
+        note: String = ""
+    ) {
+        if (amount <= 0) {
+            showToast("Enter the payment amount", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            dao.insertDebtPayment(
+                DebtPaymentEntity(
+                    debtId = debtId,
+                    amount = amount,
+                    method = method,
+                    accountId = accountId,
+                    date = date.ifBlank { FormatUtils.todayStr() },
+                    note = note.trim().ifBlank { null }?.let { capFirst(it) }
+                )
+            )
+            recalculateDebtStatus(debtId)
+            showToast("${FormatUtils.money(amount)} payment recorded")
+        }
+    }
+
+    fun deleteDebtPayment(paymentId: Int, debtId: Int) {
+        viewModelScope.launch {
+            dao.deleteDebtPayment(paymentId)
+            recalculateDebtStatus(debtId)
+            showToast("Payment deleted")
+        }
+    }
+
+    fun deleteDebt(debtId: Int) {
+        viewModelScope.launch {
+            dao.deletePaymentsByDebt(debtId)
+            dao.deleteSmsByDebt(debtId)
+            dao.deleteDebt(debtId)
+            showToast("Record deleted")
+        }
+    }
+
+    fun sendNativeReminder(context: Context, debt: DebtDetail, message: String, viaWhatsApp: Boolean) {
+        val phone = debt.phone?.trim().orEmpty()
+        if (phone.isBlank()) {
+            showToast("This record has no mobile number", ToastKind.ERROR)
+            return
+        }
+        val cleanMessage = message.ifBlank { FinanceEngine.smsTemplate(debt) }
+        val providerName = if (viaWhatsApp) "WhatsApp" else "Native SMS"
+
+        try {
+            if (viaWhatsApp) {
+                val digitsOnly = phone.filter { it.isDigit() || it == '+' }.trimStart('+')
+                val encoded = URLEncoder.encode(cleanMessage, "UTF-8")
+                val uri = Uri.parse("https://wa.me/$digitsOnly?text=$encoded")
+                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            } else {
+                val uri = Uri.parse("smsto:$phone")
+                val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
+                    putExtra("sms_body", cleanMessage)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }
+            viewModelScope.launch {
+                dao.insertSmsLog(
+                    SmsLogEntity(
+                        debtId = debt.id,
+                        phone = phone,
+                        message = cleanMessage,
+                        status = "sent",
+                        provider = providerName
+                    )
+                )
+                showToast("$providerName reminder opened for $phone")
+            }
+        } catch (_: Exception) {
+            viewModelScope.launch {
+                dao.insertSmsLog(
+                    SmsLogEntity(
+                        debtId = debt.id,
+                        phone = phone,
+                        message = cleanMessage,
+                        status = "sent",
+                        provider = "$providerName (Logged)"
+                    )
+                )
+                showToast("Reminder logged for $phone", ToastKind.INFO)
+            }
+        }
+    }
+
+    // ---------------- Split Groups Mutations ----------------
+    data class ParticipantInput(
+        val name: String,
+        val phone: String,
+        val sharePercent: Double,
+        val isSelf: Boolean,
+        val id: Int = 0,
+        val initialPaid: Double = 0.0
+    )
+
+    fun saveGroup(
+        editId: Int?,
+        name: String,
+        type: String,
+        eventDate: String,
+        description: String,
+        participants: List<ParticipantInput>
+    ) {
+        val validPeople = participants.filter { it.name.isNotBlank() }
+        if (name.isBlank() || validPeople.size < 2) {
+            showToast("Enter a group name and at least 2 members", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            if (editId != null && editId > 0) {
+                val existingGroup = uiState.value.groups.find { it.id == editId }?.entity
+                dao.updateSplitGroup(
+                    SplitGroupEntity(
+                        id = editId,
+                        name = capFirst(name),
+                        type = type,
+                        description = description.trim().ifBlank { null }?.let { capFirst(it) },
+                        eventDate = eventDate.ifBlank { FormatUtils.todayStr() },
+                        createdAt = existingGroup?.createdAt ?: System.currentTimeMillis()
+                    )
+                )
+
+                val existingParticipants = dao.getParticipantsByGroup(editId)
+                val existingById = existingParticipants.associateBy { it.id }
+                val existingIds = existingById.keys
+                val keptIds = validPeople.mapNotNull { p -> p.id.takeIf { it > 0 && it in existingIds } }.toSet()
+
+                // Remove only participants whose id is no longer present in the updated list
+                for (old in existingParticipants) {
+                    if (old.id !in keptIds) {
+                        dao.clearExpensePaidByParticipant(old.id)
+                        dao.deleteSettlementsByParticipant(old.id)
+                        dao.deleteGroupParticipant(old.id)
+                    }
+                }
+
+                // Update existing participants in place (preserving IDs) and insert newly added members
+                for (p in validPeople) {
+                    val matchedExisting = p.id.takeIf { it > 0 }?.let { existingById[it] }
+                    val entity = GroupParticipantEntity(
+                        id = matchedExisting?.id ?: 0,
+                        groupId = editId,
+                        name = capFirst(p.name),
+                        phone = p.phone.trim().ifBlank { null },
+                        sharePercent = p.sharePercent,
+                        isSelf = p.isSelf,
+                        initialPaid = if (p.initialPaid != 0.0) p.initialPaid else (matchedExisting?.initialPaid ?: 0.0)
+                    )
+                    if (entity.id > 0) {
+                        dao.updateGroupParticipant(entity)
+                    } else {
+                        dao.insertGroupParticipant(entity)
+                    }
+                }
+                showToast("Group updated")
+            } else {
+                val groupId = dao.insertSplitGroup(
+                    SplitGroupEntity(
+                        name = capFirst(name),
+                        type = type,
+                        description = description.trim().ifBlank { null }?.let { capFirst(it) },
+                        eventDate = eventDate.ifBlank { FormatUtils.todayStr() }
+                    )
+                ).toInt()
+
+                for (p in validPeople) {
+                    dao.insertGroupParticipant(
+                        GroupParticipantEntity(
+                            id = 0,
+                            groupId = groupId,
+                            name = capFirst(p.name),
+                            phone = p.phone.trim().ifBlank { null },
+                            sharePercent = p.sharePercent,
+                            isSelf = p.isSelf,
+                            initialPaid = p.initialPaid
+                        )
+                    )
+                }
+                showToast("Group created — next add its expenses")
+            }
+        }
+    }
+
+    fun createSplitGroup(
+        name: String,
+        type: String,
+        eventDate: String,
+        description: String,
+        participants: List<ParticipantInput>,
+        editId: Int? = null
+    ) {
+        saveGroup(
+            editId = editId,
+            name = name,
+            type = type,
+            eventDate = eventDate,
+            description = description,
+            participants = participants
+        )
+    }
+
+    fun addGroupExpense(
+        groupId: Int,
+        title: String,
+        amount: Double,
+        paidByParticipantId: Int?,
+        accountId: Int?,
+        categoryId: Int?,
+        note: String
+    ) {
+        if (title.isBlank() || amount <= 0) {
+            showToast("Enter an expense title and amount", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            dao.insertGroupExpense(
+                GroupExpenseEntity(
+                    groupId = groupId,
+                    title = capFirst(title),
+                    amount = amount,
+                    paidByParticipantId = paidByParticipantId,
+                    accountId = accountId,
+                    categoryId = categoryId,
+                    date = FormatUtils.todayStr(),
+                    note = note.trim().ifBlank { null }?.let { capFirst(it) }
+                )
+            )
+            showToast("${FormatUtils.money(amount)} expense added — member shares updated")
+        }
+    }
+
+    fun deleteGroupExpense(id: Int) {
+        viewModelScope.launch {
+            dao.deleteGroupExpense(id)
+            showToast("Expense deleted")
+        }
+    }
+
+    fun recordGroupSettlement(
+        groupId: Int,
+        participantId: Int,
+        amount: Double,
+        direction: String,
+        method: String,
+        accountId: Int?
+    ) {
+        if (amount <= 0) {
+            showToast("Enter the settlement amount", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            dao.insertSettlement(
+                SettlementEntity(
+                    groupId = groupId,
+                    participantId = participantId,
+                    amount = amount,
+                    direction = direction,
+                    method = method,
+                    accountId = accountId,
+                    date = FormatUtils.todayStr()
+                )
+            )
+            showToast("Settlement recorded")
+        }
+    }
+
+    fun deleteSettlement(id: Int) {
+        viewModelScope.launch {
+            dao.deleteSettlement(id)
+            showToast("Settlement deleted")
+        }
+    }
+
+    fun updateGroupShares(shares: List<Pair<Int, Double>>) {
+        viewModelScope.launch {
+            for ((id, pct) in shares) {
+                dao.updateParticipantShare(id, pct)
+            }
+            showToast("Share percentages updated")
+        }
+    }
+
+    fun addGroupParticipant(
+        groupId: Int,
+        name: String,
+        phone: String,
+        sharePercent: Double,
+        isSelf: Boolean
+    ) {
+        if (name.isBlank()) {
+            showToast("Enter the member name", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            dao.insertGroupParticipant(
+                GroupParticipantEntity(
+                    groupId = groupId,
+                    name = capFirst(name),
+                    phone = phone.trim().ifBlank { null },
+                    sharePercent = sharePercent,
+                    isSelf = isSelf
+                )
+            )
+            showToast("New member added")
+        }
+    }
+
+    fun deleteSplitGroup(groupId: Int) {
+        viewModelScope.launch {
+            dao.deleteSettlementsByGroup(groupId)
+            dao.deleteExpensesByGroup(groupId)
+            dao.deleteParticipantsByGroup(groupId)
+            dao.deleteSplitGroup(groupId)
+            showToast("Group deleted")
+        }
+    }
+
+    // ---------------- Recurring Payments Mutations ----------------
+    fun saveRecurringPayment(
+        editId: Int?,
+        name: String,
+        kind: String,
+        amount: Double,
+        frequency: String,
+        intervalCount: Int,
+        nextDueDate: String,
+        dueTime: String,
+        alertDaysBefore: Int,
+        accountId: Int?,
+        categoryId: Int?,
+        personId: Int?,
+        totalInstallments: Int?,
+        note: String
+    ) {
+        if (name.isBlank() || amount <= 0) {
+            showToast("Enter a name and a valid amount", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            if (editId != null) {
+                val existing = dao.getRecurringById(editId)
+                dao.updateRecurring(
+                    RecurringPaymentEntity(
+                        id = editId,
+                        name = capFirst(name),
+                        kind = kind,
+                        amount = amount,
+                        frequency = frequency,
+                        intervalCount = max(1, intervalCount),
+                        startDate = existing?.startDate ?: nextDueDate.take(10),
+                        nextDueDate = nextDueDate.take(10),
+                        dueTime = dueTime.ifBlank { "09:00" },
+                        alertDaysBefore = max(0, alertDaysBefore),
+                        accountId = accountId,
+                        categoryId = categoryId,
+                        personId = personId,
+                        totalInstallments = totalInstallments?.takeIf { it > 0 },
+                        paidInstallments = existing?.paidInstallments ?: 0,
+                        status = existing?.status ?: "active",
+                        isActive = existing?.isActive ?: true,
+                        note = note.trim().ifBlank { null }?.let { capFirst(it) },
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                showToast("Payment schedule updated")
+            } else {
+                dao.insertRecurring(
+                    RecurringPaymentEntity(
+                        name = capFirst(name),
+                        kind = kind,
+                        amount = amount,
+                        frequency = frequency,
+                        intervalCount = max(1, intervalCount),
+                        startDate = nextDueDate.take(10),
+                        nextDueDate = nextDueDate.take(10),
+                        dueTime = dueTime.ifBlank { "09:00" },
+                        alertDaysBefore = max(0, alertDaysBefore),
+                        accountId = accountId,
+                        categoryId = categoryId,
+                        personId = personId,
+                        totalInstallments = totalInstallments?.takeIf { it > 0 },
+                        status = "active",
+                        isActive = true,
+                        note = note.trim().ifBlank { null }?.let { capFirst(it) }
+                    )
+                )
+                showToast("Recurring payment added")
+            }
+        }
+    }
+
+    fun mutateRecurringSchedule(id: Int, action: String) {
+        viewModelScope.launch {
+            val plan = dao.getRecurringById(id) ?: return@launch
+            when (action) {
+                "pause", "resume" -> {
+                    val active = action == "resume"
+                    val nextStatus = if (active) "active" else "paused"
+                    dao.updateRecurring(plan.copy(isActive = active, status = nextStatus, updatedAt = System.currentTimeMillis()))
+                    showToast(if (action == "pause") "Schedule paused" else "Schedule resumed")
+                }
+                "skip" -> {
+                    val nextDate = FormatUtils.advanceDate(plan.nextDueDate, plan.frequency, plan.intervalCount)
+                    dao.updateRecurring(plan.copy(nextDueDate = nextDate, updatedAt = System.currentTimeMillis()))
+                    showToast("Next due date skipped")
+                }
+            }
+        }
+    }
+
+    fun recordRecurringPayment(id: Int, amount: Double, accountId: Int?, note: String) {
+        if (amount <= 0 || accountId == null) {
+            showToast("Choose an account and enter an amount", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            val plan = dao.getRecurringById(id) ?: return@launch
+            dao.insertTransaction(
+                TransactionEntity(
+                    type = "expense",
+                    amount = amount,
+                    accountId = accountId,
+                    categoryId = plan.categoryId,
+                    personId = plan.personId,
+                    recurringPaymentId = plan.id,
+                    party = plan.name,
+                    note = note.trim().ifBlank { "${plan.name} payment" },
+                    date = FormatUtils.todayStr()
+                )
+            )
+            val paidInstallments = plan.paidInstallments + 1
+            val complete = plan.totalInstallments != null && paidInstallments >= plan.totalInstallments
+            val nextDueDate = FormatUtils.advanceDate(plan.nextDueDate, plan.frequency, plan.intervalCount)
+            dao.updateRecurringPayment(
+                plan.copy(
+                    paidInstallments = paidInstallments,
+                    nextDueDate = nextDueDate,
+                    status = if (complete) "completed" else "active",
+                    isActive = !complete,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            showToast(if (complete) "Final installment recorded — plan complete" else "Payment recorded as an expense")
+        }
+    }
+
+    fun deleteRecurringPayment(id: Int) {
+        viewModelScope.launch {
+            dao.clearTransactionRecurringId(id)
+            dao.deleteRecurringPayment(id)
+            showToast("Payment schedule deleted")
+        }
+    }
+
+    // ---------------- Reminders Mutations ----------------
+    fun saveReminder(
+        editId: Int?,
+        title: String,
+        description: String,
+        remindAt: String,
+        recurrence: String,
+        intervalCount: Int,
+        advanceMinutes: Int
+    ) {
+        if (title.isBlank() || remindAt.isBlank()) {
+            showToast("Enter a title and date/time", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            if (editId != null) {
+                val existing = dao.getReminderById(editId)
+                dao.updateReminder(
+                    ReminderEntity(
+                        id = editId,
+                        title = capFirst(title),
+                        description = description.trim().ifBlank { null }?.let { capFirst(it) },
+                        remindAt = remindAt,
+                        recurrence = recurrence,
+                        intervalCount = max(1, intervalCount),
+                        advanceMinutes = max(0, advanceMinutes),
+                        isDone = existing?.isDone ?: false,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                showToast("Reminder updated")
+            } else {
+                dao.insertReminder(
+                    ReminderEntity(
+                        title = capFirst(title),
+                        description = description.trim().ifBlank { null }?.let { capFirst(it) },
+                        remindAt = remindAt,
+                        recurrence = recurrence,
+                        intervalCount = max(1, intervalCount),
+                        advanceMinutes = max(0, advanceMinutes)
+                    )
+                )
+                showToast("Reminder created")
+            }
+        }
+    }
+
+    fun completeReminder(reminder: ReminderEntity) {
+        viewModelScope.launch {
+            dao.updateReminder(
+                reminder.copy(
+                    isDone = true,
+                    completedAt = FormatUtils.nowDateTimeStr(),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            if (reminder.recurrence != "none") {
+                val nextAt = FormatUtils.advanceReminderDateTime(reminder.remindAt, reminder.recurrence, reminder.intervalCount)
+                dao.insertReminder(
+                    ReminderEntity(
+                        title = reminder.title,
+                        description = reminder.description,
+                        remindAt = nextAt,
+                        recurrence = reminder.recurrence,
+                        intervalCount = reminder.intervalCount,
+                        advanceMinutes = reminder.advanceMinutes,
+                        relatedType = reminder.relatedType,
+                        relatedId = reminder.relatedId
+                    )
+                )
+                showToast("Completed — next occurrence scheduled")
+            } else {
+                showToast("Reminder completed")
+            }
+        }
+    }
+
+    fun snoozeReminder(reminder: ReminderEntity, minutes: Int = 15) {
+        viewModelScope.launch {
+            val nextTime = java.util.Date(System.currentTimeMillis() + minutes * 60_000L)
+            dao.updateReminder(
+                reminder.copy(
+                    remindAt = FormatUtils.nowDateTimeStr(nextTime),
+                    isDone = false,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            showToast("Reminder snoozed for $minutes min")
+        }
+    }
+
+    fun deleteReminder(id: Int) {
+        viewModelScope.launch {
+            dao.deleteReminder(id)
+            showToast("Reminder deleted")
+        }
+    }
+
+    // ---------------- Tasks (To-do) Mutations ----------------
+    fun saveTodo(
+        editId: Int?,
+        title: String,
+        description: String,
+        dueAt: String?,
+        priority: String,
+        reminderEnabled: Boolean
+    ) {
+        if (title.isBlank()) {
+            showToast("Enter a task title", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            if (editId != null) {
+                val existing = uiState.value.todos.find { it.id == editId }
+                dao.updateTodo(
+                    TodoEntity(
+                        id = editId,
+                        title = capFirst(title),
+                        description = description.trim().ifBlank { null }?.let { capFirst(it) },
+                        dueAt = dueAt?.takeIf { it.isNotBlank() },
+                        priority = priority,
+                        reminderEnabled = reminderEnabled,
+                        isDone = existing?.isDone ?: false,
+                        completedAt = existing?.completedAt,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                showToast("Task updated")
+            } else {
+                dao.insertTodo(
+                    TodoEntity(
+                        title = capFirst(title),
+                        description = description.trim().ifBlank { null }?.let { capFirst(it) },
+                        dueAt = dueAt?.takeIf { it.isNotBlank() },
+                        priority = priority,
+                        reminderEnabled = reminderEnabled
+                    )
+                )
+                showToast("Task added")
+            }
+        }
+    }
+
+    fun toggleTodo(todo: TodoEntity) {
+        viewModelScope.launch {
+            val nextDone = !todo.isDone
+            dao.updateTodo(
+                todo.copy(
+                    isDone = nextDone,
+                    completedAt = if (nextDone) FormatUtils.nowDateTimeStr() else null,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            showToast(if (nextDone) "Task completed" else "Task reopened")
+        }
+    }
+
+    fun deleteTodo(id: Int) {
+        viewModelScope.launch {
+            dao.deleteTodo(id)
+            showToast("Task deleted")
+        }
+    }
+
+    // ---------------- Notes Mutations ----------------
+    fun saveNote(
+        editId: Int?,
+        title: String,
+        content: String,
+        tagsInput: String,
+        color: String,
+        isPinned: Boolean
+    ) {
+        val cleanTags = tagsInput.split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(20).joinToString(",")
+        viewModelScope.launch {
+            if (editId != null) {
+                val existing = uiState.value.notes.find { it.id == editId }
+                dao.updateNote(
+                    NoteEntity(
+                        id = editId,
+                        title = title.trim().ifBlank { "Untitled note" }.let { capFirst(it) },
+                        content = content.let { if (it.isNotBlank()) capFirst(it) else it },
+                        tagsCsv = cleanTags,
+                        color = color,
+                        isPinned = isPinned,
+                        isArchived = existing?.isArchived ?: false,
+                        createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                showToast("Note updated")
+            } else {
+                dao.insertNote(
+                    NoteEntity(
+                        title = title.trim().ifBlank { "Untitled note" }.let { capFirst(it) },
+                        content = content.let { if (it.isNotBlank()) capFirst(it) else it },
+                        tagsCsv = cleanTags,
+                        color = color,
+                        isPinned = isPinned
+                    )
+                )
+                showToast("Note saved")
+            }
+        }
+    }
+
+    fun toggleNotePin(note: NoteEntity) {
+        viewModelScope.launch {
+            dao.updateNote(note.copy(isPinned = !note.isPinned, updatedAt = System.currentTimeMillis()))
+            showToast(if (note.isPinned) "Note unpinned" else "Note pinned")
+        }
+    }
+
+    fun toggleNoteArchive(note: NoteEntity) {
+        viewModelScope.launch {
+            dao.updateNote(note.copy(isArchived = !note.isArchived, updatedAt = System.currentTimeMillis()))
+            showToast(if (note.isArchived) "Note restored" else "Note archived")
+        }
+    }
+
+    fun deleteNote(id: Int) {
+        viewModelScope.launch {
+            dao.deleteNote(id)
+            showToast("Note deleted")
+        }
+    }
+
+    // ---------------- Settings & Backup/Export/PDF Mutations ----------------
+    fun updateSettings(transform: (AppSettingsModel) -> AppSettingsModel) {
+        val updated = transform(uiState.value.settings)
+        FormatUtils.setConfig(updated.currency, updated.digits)
+        viewModelScope.launch {
+            dao.insertSetting(
+                AppSettingEntity(
+                    key = "app",
+                    value = ExportBackupManager.serializeSettingsJson(updated),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun shareReportPdf(context: Context, report: GeneratedReportData) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val pdfFile = ReportPdfGenerator.generatePdfFile(context, report)
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    pdfFile
+                )
+                withContext(Dispatchers.Main) {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/pdf"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, pdfFile.name)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(
+                        Intent.createChooser(shareIntent, "Download / Share PDF Report").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                    showToast("PDF report generated: ${pdfFile.name}")
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    showToast(e.message ?: "Could not generate PDF", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
+    fun shareReportCsv(context: Context, report: GeneratedReportData) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val csvContent = ReportPdfGenerator.exportReportCsv(report)
+                val filename = "pocket-manager-${report.module.id}-${FormatUtils.todayStr()}.csv"
+                val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+                val outFile = File(exportDir, filename)
+                outFile.writeText(csvContent, Charsets.UTF_8)
+
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    outFile
+                )
+                withContext(Dispatchers.Main) {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/csv"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, filename)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(
+                        Intent.createChooser(shareIntent, "Export CSV Report").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                    showToast("CSV report ready: $filename")
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    showToast(e.message ?: "CSV export failed", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
+    fun shareExportFile(context: Context, kind: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val state = uiState.value
+                val today = FormatUtils.todayStr()
+                val (filename, mimeType, content) = when (kind) {
+                    "debts" -> Triple(
+                        "pocket-manager-debts-$today.csv",
+                        "text/csv",
+                        ExportBackupManager.exportDebtsCsv(state.debts)
+                    )
+                    "goals" -> Triple(
+                        "pocket-manager-goals-$today.csv",
+                        "text/csv",
+                        ExportBackupManager.exportGoalsCsv(state.goals)
+                    )
+                    "ics" -> Triple(
+                        "pocket-manager-$today.ics",
+                        "text/calendar",
+                        ExportBackupManager.exportCalendarIcs(
+                            reminders = state.reminders,
+                            payments = dao.getRecurringPaymentsList()
+                        )
+                    )
+                    "backup" -> Triple(
+                        "pocket-manager-backup-$today.json",
+                        "application/json",
+                        ExportBackupManager.exportBackupJson(dao)
+                    )
+                    else -> Triple(
+                        "pocket-manager-transactions-$today.csv",
+                        "text/csv",
+                        ExportBackupManager.exportTransactionsCsv(state.txs)
+                    )
+                }
+
+                val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+                val outFile = File(exportDir, filename)
+                outFile.writeText(content, Charsets.UTF_8)
+
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    outFile
+                )
+
+                withContext(Dispatchers.Main) {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = mimeType
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, filename)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(
+                        Intent.createChooser(shareIntent, "Export $filename").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                    showToast("$filename ready to save or share")
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    showToast(e.message ?: "Export failed", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
+    fun writeBackupToUri(context: Context, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val json = ExportBackupManager.exportBackupJson(dao)
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                }
+                withContext(Dispatchers.Main) {
+                    showToast("Backup JSON saved to device")
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    showToast(e.message ?: "Could not save backup", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
+    fun restoreBackupFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val json = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                    it.readText()
+                } ?: throw IllegalArgumentException("Could not read backup file")
+                val importedCount = ExportBackupManager.restoreBackupJson(dao, json)
+                withContext(Dispatchers.Main) {
+                    showToast("Restore complete — ${FormatUtils.bn(importedCount)} records imported")
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    showToast(e.message ?: "Restore failed", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
+    // ---------------- Data Management & Selective / Full Clear ----------------
+    fun clearSpecificDataModule(moduleKey: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            when (moduleKey) {
+                "transactions" -> {
+                    dao.clearTransactions()
+                    withContext(Dispatchers.Main) { showToast("All transactions cleared") }
+                }
+                "budgets" -> {
+                    dao.clearBudgetItems()
+                    dao.clearBudgets()
+                    withContext(Dispatchers.Main) { showToast("All budgets cleared") }
+                }
+                "debts" -> {
+                    dao.clearDebtPayments()
+                    dao.clearSmsLogs()
+                    dao.clearDebts()
+                    withContext(Dispatchers.Main) { showToast("All debts, payments & SMS logs cleared") }
+                }
+                "groups" -> {
+                    dao.clearSettlements()
+                    dao.clearGroupExpenses()
+                    dao.clearGroupParticipants()
+                    dao.clearSplitGroups()
+                    withContext(Dispatchers.Main) { showToast("All split groups, expenses & settlements cleared") }
+                }
+                "goals" -> {
+                    dao.clearGoalTransactions()
+                    dao.clearGoals()
+                    withContext(Dispatchers.Main) { showToast("All savings goals & goal transactions cleared") }
+                }
+                "recurring" -> {
+                    dao.clearAllTransactionRecurringRefs()
+                    dao.clearRecurringPayments()
+                    withContext(Dispatchers.Main) { showToast("All recurring payment schedules cleared") }
+                }
+                "personal" -> {
+                    dao.clearChecklistItems()
+                    dao.clearChecklists()
+                    dao.clearNotes()
+                    dao.clearTodos()
+                    dao.clearReminders()
+                    withContext(Dispatchers.Main) { showToast("All notes, todos, checklists & reminders cleared") }
+                }
+                "detected" -> {
+                    dao.clearDetectedPayments()
+                    withContext(Dispatchers.Main) { showToast("All detected payment alerts cleared") }
+                }
+                "people" -> {
+                    dao.clearTransactionPersonRefs()
+                    dao.clearDebtPersonRefs()
+                    dao.clearRecurringPersonRefs()
+                    dao.clearPeople()
+                    withContext(Dispatchers.Main) { showToast("All contacts / people cleared") }
+                }
+            }
+        }
+    }
+
+    fun clearAllAppData(reseedDefaults: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.clearDetectedPayments()
+            dao.clearChecklistItems()
+            dao.clearChecklists()
+            dao.clearSmsLogs()
+            dao.clearDebtPayments()
+            dao.clearDebts()
+            dao.clearSettlements()
+            dao.clearGroupExpenses()
+            dao.clearGroupParticipants()
+            dao.clearSplitGroups()
+            dao.clearGoalTransactions()
+            dao.clearGoals()
+            dao.clearBudgetItems()
+            dao.clearBudgets()
+            dao.clearTransactions()
+            dao.clearRecurringPayments()
+            dao.clearPeople()
+            dao.clearReminders()
+            dao.clearTodos()
+            dao.clearNotes()
+            dao.clearAccounts()
+            dao.clearCategories()
+
+            if (reseedDefaults) {
+                PocketDatabase.seedInitialDataIfEmpty(dao)
+                // Keep accounts at 0 opening balance on fresh reset while preserving default categories & starter accounts
+                val seededAccounts = dao.getAccountsList()
+                for (acc in seededAccounts) {
+                    dao.updateAccount(acc.copy(openingBalance = 0.0))
+                }
+                dao.clearChecklistItems()
+                dao.clearChecklists()
+            }
+
+            withContext(Dispatchers.Main) {
+                showToast("All app data has been reset")
+            }
+        }
+    }
+}
+
+private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

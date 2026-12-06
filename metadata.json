@@ -1,0 +1,6 @@
+{
+  "name": "Pocket Manager",
+  "description": "Personal Finance OS — Offline-first income and expense tracker, budget planner, group split settlements, debt SMS/WhatsApp reminders, and savings goals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

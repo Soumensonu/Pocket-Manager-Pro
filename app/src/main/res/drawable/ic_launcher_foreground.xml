@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Wallet back flap -->
+    <path
+        android:fillColor="#A9E8D1"
+        android:pathData="M30,36 C30,32.69 32.69,30 36,30 L70,30 C73.31,30 76,32.69 76,36 L76,42 L30,42 Z" />
+    <!-- Main wallet body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M28,40 L76,40 C79.31,40 82,42.69 82,46 L82,72 C82,75.31 79.31,78 76,78 L32,78 C28.69,78 26,75.31 26,72 L26,42 C26,40.9 26.9,40 28,40 Z" />
+    <!-- Clasp strap -->
+    <path
+        android:fillColor="#0B6B54"
+        android:pathData="M62,53 L82,53 L82,65 L62,65 C58.69,65 56,62.31 56,59 C56,55.69 58.69,53 62,53 Z" />
+    <!-- Gold coin clasp button -->
+    <path
+        android:fillColor="#F2B455"
+        android:pathData="M63,59 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
+</vector>
