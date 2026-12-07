@@ -51,15 +51,42 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val authState by viewModel.userAuth.collectAsStateWithLifecycle()
+            val isAppUnlocked by viewModel.isAppUnlocked.collectAsStateWithLifecycle()
+
             PocketManagerTheme(
                 darkTheme = state.settings.theme == "dark",
                 accent = state.settings.accent
             ) {
-                PocketManagerShell(
-                    state = state,
-                    viewModel = viewModel
-                )
+                when {
+                    !authState.isRegistered -> {
+                        WelcomeSetupScreen(
+                            authState = authState,
+                            viewModel = viewModel
+                        )
+                    }
+                    authState.appLockEnabled && !isAppUnlocked -> {
+                        AppLockScreen(
+                            authState = authState,
+                            activeWorkspaceName = state.activeProfile.name,
+                            viewModel = viewModel
+                        )
+                    }
+                    else -> {
+                        PocketManagerShell(
+                            state = state,
+                            viewModel = viewModel
+                        )
+                    }
+                }
             }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            viewModel.lockAppNow()
         }
     }
 }

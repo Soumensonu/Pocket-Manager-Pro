@@ -51,6 +51,7 @@ data class AppUiState(
     val loading: Boolean = true,
     val profiles: List<ProfileMetadata> = emptyList(),
     val activeProfile: ProfileMetadata = ProfileMetadata.DEFAULT,
+    val userAuth: UserAuthState = UserAuthState(),
     val dash: DashboardData? = null,
     val accounts: List<AccountBalance> = emptyList(),
     val categories: List<CategoryNode> = emptyList(),
@@ -78,6 +79,13 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _profiles = MutableStateFlow(profileManager.getProfiles())
     private val _activeProfile = MutableStateFlow(profileManager.getActiveProfile())
 
+    private val userAuthManager = UserAuthManager.getInstance(application)
+    private val _userAuth = MutableStateFlow(userAuthManager.getAuthState())
+    val userAuth: StateFlow<UserAuthState> = _userAuth.asStateFlow()
+
+    private val _isAppUnlocked = MutableStateFlow(!_userAuth.value.appLockEnabled)
+    val isAppUnlocked: StateFlow<Boolean> = _isAppUnlocked.asStateFlow()
+
     private val dao: PocketDao
         get() = PocketDatabase.getDatabase(getApplication(), _activeProfile.value.dbName).pocketDao()
 
@@ -103,6 +111,109 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     private val _notificationCenterOpen = MutableStateFlow(false)
     val notificationCenterOpen: StateFlow<Boolean> = _notificationCenterOpen.asStateFlow()
+
+    // ---------------- User Identity & App Lock Actions ----------------
+    fun completeOnboardingSetup(
+        name: String,
+        mobile: String,
+        backupEmail: String,
+        pin: String,
+        enableAppLock: Boolean,
+        enableBiometric: Boolean
+    ) {
+        val cleanName = capFirst(name.trim())
+        val cleanMobile = mobile.trim()
+        val cleanEmail = backupEmail.trim()
+        val updated = userAuthManager.completeOnboarding(
+            name = cleanName,
+            mobile = cleanMobile,
+            backupEmail = cleanEmail,
+            pin = pin.trim(),
+            enableAppLock = enableAppLock,
+            enableBiometric = enableBiometric
+        )
+        _userAuth.value = updated
+        _isAppUnlocked.value = true
+        updateSettings { s ->
+            s.copy(
+                profileName = cleanName.ifBlank { s.profileName },
+                profilePhone = cleanMobile.ifBlank { s.profilePhone },
+                profileEmail = cleanEmail.ifBlank { s.profileEmail }
+            )
+        }
+        showToast("Welcome to Pocket Manager, ${cleanName.ifBlank { "Friend" }}!")
+    }
+
+    fun skipOnboardingSetup() {
+        _userAuth.value = userAuthManager.skipOnboarding()
+        _isAppUnlocked.value = true
+        showToast("Setup skipped — you can configure Profile & App Lock anytime in Settings", ToastKind.INFO)
+    }
+
+    fun saveUserIdentity(name: String, mobile: String, backupEmail: String) {
+        val cleanName = capFirst(name.trim())
+        val cleanMobile = mobile.trim()
+        val cleanEmail = backupEmail.trim()
+        val updated = userAuthManager.saveUserIdentity(cleanName, cleanMobile, cleanEmail)
+        _userAuth.value = updated
+        updateSettings { s ->
+            s.copy(
+                profileName = cleanName.ifBlank { s.profileName },
+                profilePhone = cleanMobile.ifBlank { s.profilePhone },
+                profileEmail = cleanEmail.ifBlank { s.profileEmail }
+            )
+        }
+        showToast("User profile & backup email updated")
+    }
+
+    fun setAppPin(pin: String, enabled: Boolean, biometric: Boolean) {
+        if (!UserAuthManager.isValidPin(pin)) {
+            showToast("Enter a valid 4-digit numeric PIN", ToastKind.ERROR)
+            return
+        }
+        val updated = userAuthManager.setAppPin(pin, enabled, biometric)
+        _userAuth.value = updated
+        _isAppUnlocked.value = true
+        showToast(if (enabled) "4-Digit PIN App Lock enabled" else "4-Digit PIN saved")
+    }
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        val current = _userAuth.value
+        if (enabled && !current.hasValidPin) {
+            showToast("Set a 4-digit security PIN first", ToastKind.WARN)
+            return
+        }
+        val updated = userAuthManager.setAppLockEnabled(enabled)
+        _userAuth.value = updated
+        if (!enabled) {
+            _isAppUnlocked.value = true
+        }
+        showToast(if (enabled) "App Lock enabled" else "App Lock disabled", ToastKind.INFO)
+    }
+
+    fun setBiometricEnabled(enabled: Boolean) {
+        val updated = userAuthManager.setBiometricEnabled(enabled)
+        _userAuth.value = updated
+        showToast(if (enabled) "Fingerprint / Biometric unlock enabled" else "Fingerprint unlock disabled", ToastKind.INFO)
+    }
+
+    fun verifyPin(inputPin: String): Boolean {
+        val ok = userAuthManager.verifyPin(inputPin)
+        if (ok) {
+            _isAppUnlocked.value = true
+        }
+        return ok
+    }
+
+    fun unlockAppWithBiometric() {
+        _isAppUnlocked.value = true
+    }
+
+    fun lockAppNow() {
+        if (_userAuth.value.appLockEnabled && _userAuth.value.hasValidPin) {
+            _isAppUnlocked.value = false
+        }
+    }
 
     // ---------------- Multi-Profile Actions ----------------
     fun createProfile(name: String, icon: String = "person") {
@@ -318,8 +429,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private val uiMetaFlow = combine(_toasts, _profiles, _activeProfile) { toasts, profiles, active ->
-        Triple(toasts, profiles, active)
+    private val uiMetaFlow = combine(_toasts, _profiles, _activeProfile, _userAuth) { toasts, profiles, active, auth ->
+        Quadruple(toasts, profiles, active, auth)
     }
 
     val uiState: StateFlow<AppUiState> = combine(
@@ -329,7 +440,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         personalFlow,
         uiMetaFlow
     ) { ledger, plans, social, personal, meta ->
-        val (toasts, profilesList, activeProf) = meta
+        val (toasts, profilesList, activeProf, authState) = meta
         val settingsModel = ExportBackupManager.parseSettingsJson(personal.settingEntity?.value)
         FormatUtils.setConfig(settingsModel.currency, settingsModel.digits)
 
@@ -415,6 +526,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             loading = false,
             profiles = profilesList,
             activeProfile = activeProf,
+            userAuth = authState,
             dash = dashData,
             accounts = accountBalances,
             categories = catTree,
@@ -441,7 +553,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         initialValue = AppUiState(
             loading = true,
             profiles = _profiles.value,
-            activeProfile = _activeProfile.value
+            activeProfile = _activeProfile.value,
+            userAuth = _userAuth.value
         )
     )
 

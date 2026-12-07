@@ -322,9 +322,30 @@ fun SettingsScreen(
     val context = LocalContext.current
     val st = state.settings
 
-    var name by remember(st.profileName) { mutableStateOf(st.profileName) }
-    var email by remember(st.profileEmail) { mutableStateOf(st.profileEmail) }
-    var phone by remember(st.profilePhone) { mutableStateOf(st.profilePhone) }
+    val auth = state.userAuth
+    val hasBiometricHw = remember { com.example.data.UserAuthManager.isBiometricHardwareAvailable(context) }
+
+    var name by remember(st.profileName, auth.userName) {
+        mutableStateOf(auth.userName.ifBlank { st.profileName })
+    }
+    var email by remember(st.profileEmail, auth.backupEmail) {
+        mutableStateOf(auth.backupEmail.ifBlank { st.profileEmail })
+    }
+    var phone by remember(st.profilePhone, auth.mobileNumber) {
+        mutableStateOf(auth.mobileNumber.ifBlank { st.profilePhone })
+    }
+
+    // User Identity & App Lock Modal States
+    var editIdentityModalOpen by remember { mutableStateOf(false) }
+    var editUserName by remember { mutableStateOf("") }
+    var editUserMobile by remember { mutableStateOf("") }
+    var editUserEmail by remember { mutableStateOf("") }
+    var identityError by remember { mutableStateOf<String?>(null) }
+
+    var changePinModalOpen by remember { mutableStateOf(false) }
+    var newPinInput by remember { mutableStateOf("") }
+    var confirmPinInput by remember { mutableStateOf("") }
+    var pinModalError by remember { mutableStateOf<String?>(null) }
 
     // Multi-Profile Modal States
     var createProfileModalOpen by remember { mutableStateOf(false) }
@@ -368,8 +389,8 @@ fun SettingsScreen(
         viewModel.showToast(if (granted) "Device notifications enabled" else "Notification permission not granted")
     }
 
-    val initials = remember(st.profileName) {
-        st.profileName.trim().split("\\s+".toRegex()).filter { it.isNotEmpty() }.take(2)
+    val initials = remember(name) {
+        name.trim().split("\\s+".toRegex()).filter { it.isNotEmpty() }.take(2)
             .joinToString("") { it.take(1).uppercase() }.ifBlank { "PM" }
     }
 
@@ -377,6 +398,378 @@ fun SettingsScreen(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // User Profile & App Lock Security Card
+        Panel {
+            PanelHead(
+                title = "User Profile & App Lock",
+                sub = "Registered identity, backup email & 4-digit PIN / Biometric security",
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Security,
+                        contentDescription = null,
+                        tint = c.brand600,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                right = {
+                    PocketBtn(
+                        text = "Edit Identity",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.PRIMARY,
+                        onClick = {
+                            editUserName = auth.userName.ifBlank { st.profileName }
+                            editUserMobile = auth.mobileNumber.ifBlank { st.profilePhone }
+                            editUserEmail = auth.backupEmail.ifBlank { st.profileEmail }
+                            identityError = null
+                            editIdentityModalOpen = true
+                        }
+                    )
+                }
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Identity summary box
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.paper200.copy(alpha = 0.55f))
+                        .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(parseHexColor(st.avatarColor)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = initials,
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = Color.White
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = auth.userName.ifBlank { st.profileName }.ifBlank { "Not configured yet" },
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.5.sp,
+                                    color = c.ink900
+                                )
+                                Text(
+                                    text = "Mobile: ${auth.mobileNumber.ifBlank { st.profilePhone }.ifBlank { "Not set" }}",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 11.5.sp,
+                                    color = c.ink700
+                                )
+                                Text(
+                                    text = "Backup Email: ${auth.backupEmail.ifBlank { st.profileEmail }.ifBlank { "Not set" }}",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 11.5.sp,
+                                    color = c.ink700
+                                )
+                            }
+                        }
+                        PocketBadge(
+                            text = if (auth.appLockEnabled) "PIN Locked" else "Unlocked",
+                            tone = if (auth.appLockEnabled) BadgeTone.GOOD else BadgeTone.NEUTRAL
+                        )
+                    }
+                }
+
+                // 4-Digit PIN App Lock Toggle Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(c.paper50)
+                        .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(13.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = c.brand600,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "4-Digit PIN App Lock",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                color = c.ink900
+                            )
+                            Text(
+                                text = if (auth.hasValidPin) "Require 4-digit PIN on app launch & resume"
+                                else "Set a 4-digit PIN to enable App Lock",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 11.sp,
+                                color = c.ink600
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = auth.appLockEnabled,
+                        onCheckedChange = { wantEnabled ->
+                            if (wantEnabled && !auth.hasValidPin) {
+                                newPinInput = ""
+                                confirmPinInput = ""
+                                pinModalError = null
+                                changePinModalOpen = true
+                            } else {
+                                viewModel.setAppLockEnabled(wantEnabled)
+                            }
+                        }
+                    )
+                }
+
+                // Fingerprint / Biometric Toggle Row
+                if (hasBiometricHw) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(c.paper50)
+                            .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(13.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Fingerprint,
+                                contentDescription = null,
+                                tint = c.brand600,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Fingerprint / Biometric Unlock",
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = c.ink900
+                                )
+                                Text(
+                                    text = "Use device fingerprint sensor alongside 4-digit PIN",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 11.sp,
+                                    color = c.ink600
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = auth.biometricEnabled,
+                            enabled = auth.appLockEnabled || auth.hasValidPin,
+                            onCheckedChange = { viewModel.setBiometricEnabled(it) }
+                        )
+                    }
+                }
+
+                // Change PIN & Lock Now buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    PocketBtn(
+                        text = if (auth.hasValidPin) "Change 4-Digit PIN" else "Set 4-Digit PIN",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.GHOST,
+                        onClick = {
+                            newPinInput = ""
+                            confirmPinInput = ""
+                            pinModalError = null
+                            changePinModalOpen = true
+                        }
+                    )
+                    if (auth.appLockEnabled) {
+                        PocketBtn(
+                            text = "Lock App Now",
+                            size = BtnSize.SM,
+                            variant = BtnVariant.GHOST,
+                            onClick = { viewModel.lockAppNow() }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Edit User Identity Modal
+        PocketModal(
+            open = editIdentityModalOpen,
+            onClose = { editIdentityModalOpen = false },
+            title = "Edit User Profile & Backup Contact",
+            sub = "Update your registered name, 10-digit mobile number, and backup email address",
+            footer = {
+                PocketBtn(
+                    text = "Cancel",
+                    variant = BtnVariant.GHOST,
+                    onClick = { editIdentityModalOpen = false }
+                )
+                PocketBtn(
+                    text = "Save Identity",
+                    variant = BtnVariant.PRIMARY,
+                    onClick = {
+                        val cleanName = editUserName.trim()
+                        val cleanMob = editUserMobile.trim()
+                        val cleanMail = editUserEmail.trim()
+                        when {
+                            cleanName.isBlank() -> {
+                                identityError = "Please enter your full name"
+                            }
+                            !com.example.data.UserAuthManager.isValidMobile(cleanMob) -> {
+                                identityError = "Please enter a valid 10-digit mobile number"
+                            }
+                            !com.example.data.UserAuthManager.isValidEmail(cleanMail) -> {
+                                identityError = "Please enter a valid backup email address"
+                            }
+                            else -> {
+                                viewModel.saveUserIdentity(cleanName, cleanMob, cleanMail)
+                                editIdentityModalOpen = false
+                            }
+                        }
+                    }
+                )
+            }
+        ) {
+            PocketField(label = "Full Name *") {
+                PocketInput(
+                    value = editUserName,
+                    onValueChange = {
+                        editUserName = it
+                        identityError = null
+                    },
+                    placeholder = "Your full name"
+                )
+            }
+            PocketField(label = "Mobile Number *", hint = "10-digit mobile number") {
+                PocketInput(
+                    value = editUserMobile,
+                    onValueChange = {
+                        editUserMobile = it.filter { ch -> ch.isDigit() || ch == '+' || ch == '-' || ch == ' ' }.take(15)
+                        identityError = null
+                    },
+                    placeholder = "e.g. 9876543210",
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone
+                )
+            }
+            PocketField(label = "Backup Email Address *", hint = "Used for backup & recovery") {
+                PocketInput(
+                    value = editUserEmail,
+                    onValueChange = {
+                        editUserEmail = it
+                        identityError = null
+                    },
+                    placeholder = "you@gmail.com",
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Email
+                )
+            }
+            if (!identityError.isNullOrBlank()) {
+                Text(
+                    text = identityError!!,
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    color = c.coral
+                )
+            }
+        }
+
+        // Set / Change 4-Digit Security PIN Modal
+        PocketModal(
+            open = changePinModalOpen,
+            onClose = { changePinModalOpen = false },
+            title = if (auth.hasValidPin) "Change 4-Digit Security PIN" else "Set 4-Digit Security PIN",
+            sub = "Enter a 4-digit numeric PIN to protect your Pocket Manager workspaces",
+            footer = {
+                PocketBtn(
+                    text = "Cancel",
+                    variant = BtnVariant.GHOST,
+                    onClick = { changePinModalOpen = false }
+                )
+                PocketBtn(
+                    text = "Save PIN & Enable Lock",
+                    variant = BtnVariant.PRIMARY,
+                    onClick = {
+                        when {
+                            !com.example.data.UserAuthManager.isValidPin(newPinInput) -> {
+                                pinModalError = "PIN must be exactly 4 numeric digits"
+                            }
+                            newPinInput != confirmPinInput -> {
+                                pinModalError = "Confirmation PIN does not match"
+                            }
+                            else -> {
+                                viewModel.setAppPin(
+                                    pin = newPinInput,
+                                    enabled = true,
+                                    biometric = auth.biometricEnabled
+                                )
+                                changePinModalOpen = false
+                            }
+                        }
+                    }
+                )
+            }
+        ) {
+            PocketField(label = "New 4-Digit PIN") {
+                PocketInput(
+                    value = newPinInput,
+                    onValueChange = {
+                        newPinInput = it.filter { ch -> ch.isDigit() }.take(4)
+                        pinModalError = null
+                    },
+                    placeholder = "••••",
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword
+                )
+            }
+            PocketField(label = "Confirm 4-Digit PIN") {
+                PocketInput(
+                    value = confirmPinInput,
+                    onValueChange = {
+                        confirmPinInput = it.filter { ch -> ch.isDigit() }.take(4)
+                        pinModalError = null
+                    },
+                    placeholder = "••••",
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword
+                )
+            }
+            if (!pinModalError.isNullOrBlank()) {
+                Text(
+                    text = pinModalError!!,
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    color = c.coral
+                )
+            }
+        }
+
         // Profiles & Workspaces Management Section
         Panel {
             PanelHead(
