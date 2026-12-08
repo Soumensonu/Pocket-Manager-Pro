@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -57,6 +60,7 @@ import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.SoraFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.viewmodel.PocketManagerViewModel
+import com.example.viewmodel.ToastKind
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -75,6 +79,7 @@ fun WelcomeSetupScreen(
     var mobileDigits by remember {
         mutableStateOf(authState.mobileNumber.filter { it.isDigit() }.takeLast(10))
     }
+    var step1GoogleError by remember { mutableStateOf<String?>(null) }
 
     // Step 2 state
     var otpCode by remember { mutableStateOf("") }
@@ -88,6 +93,32 @@ fun WelcomeSetupScreen(
     var pinDigits by remember { mutableStateOf("") }
 
     val scope = rememberCoroutineScope()
+
+    val googleSignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val parsed = UserAuthManager.parseGoogleSignInIntent(result.data)
+        parsed.onSuccess { account ->
+            val gName = account.displayName.orEmpty().ifBlank {
+                account.email.orEmpty().substringBefore('@')
+            }
+            val gEmail = account.email.orEmpty()
+            val gPhoto = account.photoUrl?.toString().orEmpty()
+
+            step1GoogleError = null
+            if (fullName.isBlank()) {
+                fullName = gName
+            }
+            backupEmail = gEmail
+            isEmailVerified = true
+            viewModel.onGoogleAccountConnected(gName, gEmail, gPhoto)
+            currentStep = 3
+        }.onFailure { err ->
+            val msg = err.message ?: "Google Sign-In failed"
+            step1GoogleError = msg
+            viewModel.showToast(msg, ToastKind.WARN)
+        }
+    }
 
     BackHandler(enabled = currentStep > 1) {
         currentStep -= 1
@@ -149,6 +180,18 @@ fun WelcomeSetupScreen(
                                     mobileDigits = cleaned
                                     isMobileVerified = false
                                     otpCode = ""
+                                }
+                            },
+                            googleError = step1GoogleError,
+                            onContinueWithGoogle = {
+                                step1GoogleError = null
+                                try {
+                                    val client = UserAuthManager.buildGoogleSignInClient(context)
+                                    googleSignInLauncher.launch(client.signInIntent)
+                                } catch (e: Exception) {
+                                    val msg = e.message ?: "Could not launch Google Sign-In"
+                                    step1GoogleError = msg
+                                    viewModel.showToast(msg, ToastKind.ERROR)
                                 }
                             },
                             onContinue = {
@@ -380,6 +423,8 @@ private fun OnboardingStep1Identity(
     onNameChange: (String) -> Unit,
     mobileDigits: String,
     onMobileChange: (String) -> Unit,
+    googleError: String?,
+    onContinueWithGoogle: () -> Unit,
     onContinue: () -> Unit,
     onSkip: () -> Unit
 ) {
@@ -397,8 +442,8 @@ private fun OnboardingStep1Identity(
                 .clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp))
                 .background(Color(0xFFF8FAF9))
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+                .padding(horizontal = 22.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
@@ -409,10 +454,84 @@ private fun OnboardingStep1Identity(
                     color = Color(0xFF0B1F1A)
                 )
                 Text(
-                    text = "Enter your name and 10-digit mobile number to personalize your workspace.",
+                    text = "Connect your Google account in 1 tap or register with your mobile number.",
                     fontFamily = PlusJakartaFontFamily,
                     fontSize = 12.5.sp,
                     color = Color(0xFF526660)
+                )
+            }
+
+            // Sleek Prominent "Continue with Google" Pill Button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .shadow(3.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(1.2.dp, Color(0xFF0B6B54).copy(alpha = 0.35f), CircleShape)
+                    .clickable { onContinueWithGoogle() }
+                    .padding(horizontal = 18.dp)
+                    .testTag("onboarding_continue_google_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE6F4F0)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "G",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp,
+                        color = Color(0xFF0B6B54)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "Continue with Google",
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.5.sp,
+                    color = Color(0xFF0B1F1A)
+                )
+            }
+
+            if (!googleError.isNullOrBlank()) {
+                Text(
+                    text = googleError,
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                    color = Color(0xFFD9383A)
+                )
+            }
+
+            // Clean "OR" Divider
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                HorizontalDivider(
+                    modifier = Modifier.weight(1f),
+                    color = Color(0xFFD5E0DC)
+                )
+                Text(
+                    text = "OR",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    letterSpacing = 1.sp,
+                    color = Color(0xFF7A8E87)
+                )
+                HorizontalDivider(
+                    modifier = Modifier.weight(1f),
+                    color = Color(0xFFD5E0DC)
                 )
             }
 

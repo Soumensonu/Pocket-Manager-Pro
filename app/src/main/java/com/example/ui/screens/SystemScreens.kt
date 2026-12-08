@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -323,6 +324,8 @@ fun SettingsScreen(
     val st = state.settings
 
     val auth = state.userAuth
+    val isDriveSyncing by viewModel.isDriveSyncing.collectAsState()
+    val pendingDriveRestoreFile by viewModel.pendingDriveRestoreFile.collectAsState()
     val hasBiometricHw = remember { com.example.data.UserAuthManager.isBiometricHardwareAvailable(context) }
 
     var name by remember(st.profileName, auth.userName) {
@@ -371,6 +374,24 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.restoreBackupFromUri(context, uri)
+        }
+    }
+
+    var googleSignInLoading by remember { mutableStateOf(false) }
+    val googleSignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { activityResult ->
+        googleSignInLoading = false
+        val parsed = com.example.data.UserAuthManager.parseGoogleSignInIntent(activityResult.data)
+        parsed.onSuccess { acct ->
+            viewModel.onGoogleAccountConnected(
+                displayName = acct.displayName.orEmpty(),
+                email = acct.email.orEmpty(),
+                photoUrl = acct.photoUrl?.toString().orEmpty()
+            )
+        }.onFailure { err ->
+            val msg = err.message ?: "Google Sign-In could not be completed."
+            viewModel.showToast(msg, com.example.viewmodel.ToastKind.WARN)
         }
     }
 
@@ -488,6 +509,172 @@ fun SettingsScreen(
                             text = if (auth.appLockEnabled) "PIN Locked" else "Unlocked",
                             tone = if (auth.appLockEnabled) BadgeTone.GOOD else BadgeTone.NEUTRAL
                         )
+                    }
+                }
+
+                // Connected Google Account Row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(if (auth.isGoogleConnected) c.brand50.copy(alpha = 0.55f) else c.paper50)
+                        .border(
+                            1.dp,
+                            if (auth.isGoogleConnected) c.brand600.copy(alpha = 0.28f) else c.ink900.copy(alpha = 0.08f),
+                            RoundedCornerShape(13.dp)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White)
+                                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "G",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 16.sp,
+                                color = Color(0xFF4285F4)
+                            )
+                        }
+                        Column(modifier = Modifier.padding(end = 8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (auth.isGoogleConnected) "Connected Google Account" else "Google Account",
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = c.ink900
+                                )
+                                if (auth.isGoogleConnected) {
+                                    PocketBadge(text = "Connected", tone = BadgeTone.GOOD)
+                                }
+                            }
+                            Text(
+                                text = if (auth.isGoogleConnected) {
+                                    val label = auth.googleDisplayName.takeIf { it.isNotBlank() }?.let { "$it · " } ?: ""
+                                    "$label${auth.googleEmail}"
+                                } else {
+                                    "Connect your Google account for auto backup email & cloud sync"
+                                },
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 11.sp,
+                                color = c.ink600
+                            )
+                        }
+                    }
+
+                    if (auth.isGoogleConnected) {
+                        PocketBtn(
+                            text = "Disconnect",
+                            size = BtnSize.SM,
+                            variant = BtnVariant.GHOST,
+                            onClick = { viewModel.disconnectGoogleAccount(context) }
+                        )
+                    } else {
+                        PocketBtn(
+                            text = if (googleSignInLoading) "Connecting..." else "Connect Google Account",
+                            size = BtnSize.SM,
+                            variant = BtnVariant.PRIMARY,
+                            onClick = {
+                                if (!googleSignInLoading) {
+                                    googleSignInLoading = true
+                                    try {
+                                        val signInIntent = com.example.data.UserAuthManager.buildGoogleSignInClient(context).signInIntent
+                                        googleSignInLauncher.launch(signInIntent)
+                                    } catch (e: Exception) {
+                                        googleSignInLoading = false
+                                        viewModel.showToast(
+                                            "Unable to open Google Sign-In: ${e.localizedMessage ?: "Check Google Play Services"}",
+                                            com.example.viewmodel.ToastKind.WARN
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
+
+                // Quick Google Drive Cloud Sync row inside User Profile & App Lock card when connected
+                if (auth.isGoogleConnected) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(c.paper50)
+                            .border(1.dp, c.brand600.copy(alpha = 0.22f), RoundedCornerShape(13.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudDone,
+                                contentDescription = null,
+                                tint = c.brand600,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Column(modifier = Modifier.padding(end = 8.dp)) {
+                                Text(
+                                    text = "Google Drive Cloud Backup (${state.activeProfile.name})",
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    color = c.ink900
+                                )
+                                Text(
+                                    text = if (auth.lastDriveBackupAt.isNotBlank()) {
+                                        "Last Drive backup: ${auth.lastDriveBackupAt}"
+                                    } else {
+                                        "Not backed up to Drive yet"
+                                    },
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 11.sp,
+                                    color = c.ink600
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (isDriveSyncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = c.brand600
+                                )
+                            }
+                            PocketBtn(
+                                text = if (isDriveSyncing) "Syncing..." else "Backup Now",
+                                size = BtnSize.XS,
+                                variant = BtnVariant.PRIMARY,
+                                enabled = !isDriveSyncing,
+                                onClick = {
+                                    viewModel.backupToGoogleDrive(context) { recoveryIntent ->
+                                        googleSignInLauncher.launch(recoveryIntent)
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -1435,6 +1622,218 @@ fun SettingsScreen(
                     }
                 }
             )
+        }
+
+        // Google Drive Cloud Backup Card
+        Panel {
+            PanelHead(
+                title = "Google Drive Cloud Backup",
+                sub = "Private cloud snapshot stored in your hidden Google Drive appDataFolder (pocket_manager_backup_${state.activeProfile.id}.json)",
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.CloudUpload,
+                        contentDescription = null,
+                        tint = c.brand600,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                right = {
+                    PocketBadge(
+                        text = if (auth.isGoogleConnected) "Drive Ready" else "Disconnected",
+                        tone = if (auth.isGoogleConnected) BadgeTone.GOOD else BadgeTone.NEUTRAL
+                    )
+                }
+            )
+
+            if (auth.isGoogleConnected) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(c.brand50.copy(alpha = 0.55f))
+                            .border(1.dp, c.brand600.copy(alpha = 0.25f), RoundedCornerShape(13.dp))
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.brand600),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isDriveSyncing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudDone,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.padding(end = 8.dp)) {
+                                Text(
+                                    text = auth.googleEmail.ifBlank { "Google Account Connected" },
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = c.ink900
+                                )
+                                Text(
+                                    text = if (auth.lastDriveBackupAt.isNotBlank()) {
+                                        "Last Drive backup: ${auth.lastDriveBackupAt}"
+                                    } else {
+                                        "Not backed up to Drive yet"
+                                    },
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 11.5.sp,
+                                    color = c.ink700
+                                )
+                                Text(
+                                    text = "Active Profile: ${state.activeProfile.name} · File: pocket_manager_backup_${state.activeProfile.id}.json",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 10.5.sp,
+                                    color = c.ink600
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PocketBtn(
+                            text = if (isDriveSyncing) "Syncing with Drive..." else "Backup to Drive",
+                            size = BtnSize.SM,
+                            variant = BtnVariant.PRIMARY,
+                            enabled = !isDriveSyncing,
+                            testTag = "backup_to_drive_button",
+                            onClick = {
+                                viewModel.backupToGoogleDrive(context) { recoveryIntent ->
+                                    googleSignInLauncher.launch(recoveryIntent)
+                                }
+                            }
+                        )
+                        PocketBtn(
+                            text = "Restore from Drive",
+                            size = BtnSize.SM,
+                            variant = BtnVariant.AMBER,
+                            enabled = !isDriveSyncing,
+                            testTag = "restore_from_drive_button",
+                            onClick = {
+                                viewModel.restoreFromGoogleDrive(context) { recoveryIntent ->
+                                    googleSignInLauncher.launch(recoveryIntent)
+                                }
+                            }
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(c.paper200.copy(alpha = 0.5f))
+                        .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(13.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Connect your Google Account to automatically back up and restore each profile's database privately in your Google Drive appDataFolder.",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 12.sp,
+                        color = c.ink700
+                    )
+                    PocketBtn(
+                        text = if (googleSignInLoading) "Connecting..." else "Connect Google Account for Cloud Backup",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.PRIMARY,
+                        testTag = "connect_google_for_drive_backup_button",
+                        onClick = {
+                            if (!googleSignInLoading) {
+                                googleSignInLoading = true
+                                try {
+                                    val signInIntent = com.example.data.UserAuthManager.buildGoogleSignInClient(context).signInIntent
+                                    googleSignInLauncher.launch(signInIntent)
+                                } catch (e: Exception) {
+                                    googleSignInLoading = false
+                                    viewModel.showToast(
+                                        "Unable to open Google Sign-In: ${e.localizedMessage ?: "Check Google Play Services"}",
+                                        com.example.viewmodel.ToastKind.WARN
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        // Confirmation Modal for Restore from Google Drive
+        PocketModal(
+            open = pendingDriveRestoreFile != null,
+            onClose = { viewModel.dismissDriveRestoreDialog() },
+            title = "Restore '${state.activeProfile.name}' from Google Drive?",
+            sub = "Warning: This will replace all current records in your active profile",
+            footer = {
+                PocketBtn(
+                    text = "Cancel",
+                    variant = BtnVariant.GHOST,
+                    onClick = { viewModel.dismissDriveRestoreDialog() }
+                )
+                PocketBtn(
+                    text = "Yes, Restore from Drive",
+                    variant = BtnVariant.AMBER,
+                    onClick = {
+                        viewModel.confirmRestoreFromGoogleDrive(context) { recoveryIntent ->
+                            googleSignInLauncher.launch(recoveryIntent)
+                        }
+                    }
+                )
+            }
+        ) {
+            val cloudFile = pendingDriveRestoreFile
+            if (cloudFile != null) {
+                WellBox(padding = 12.dp) {
+                    Text(
+                        text = "Cloud Backup Found: ${cloudFile.name}",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = c.ink900
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Last modified on Drive: ${cloudFile.formattedModifiedTime}",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 11.5.sp,
+                        color = c.ink700
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Restoring this cloud snapshot will overwrite all current accounts, transactions, budgets, debts, split groups, savings goals, notes and tasks in the '${state.activeProfile.name}' profile. Other profiles will not be affected.",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        color = c.coral
+                    )
+                }
+            }
         }
 
         // Backup & Restore (JSON)

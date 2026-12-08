@@ -112,6 +112,12 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _notificationCenterOpen = MutableStateFlow(false)
     val notificationCenterOpen: StateFlow<Boolean> = _notificationCenterOpen.asStateFlow()
 
+    private val _isDriveSyncing = MutableStateFlow(false)
+    val isDriveSyncing: StateFlow<Boolean> = _isDriveSyncing.asStateFlow()
+
+    private val _pendingDriveRestoreFile = MutableStateFlow<DriveBackupFileInfo?>(null)
+    val pendingDriveRestoreFile: StateFlow<DriveBackupFileInfo?> = _pendingDriveRestoreFile.asStateFlow()
+
     // ---------------- User Identity & App Lock Actions ----------------
     fun completeOnboardingSetup(
         name: String,
@@ -164,6 +170,33 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             )
         }
         showToast("User profile & backup email updated")
+    }
+
+    fun onGoogleAccountConnected(displayName: String, email: String, photoUrl: String) {
+        val cleanDisplay = capFirst(displayName.trim())
+        val cleanEmail = email.trim()
+        val updated = userAuthManager.saveGoogleAccount(
+            displayName = cleanDisplay,
+            email = cleanEmail,
+            photoUrl = photoUrl.trim()
+        )
+        _userAuth.value = updated
+        updateSettings { s ->
+            s.copy(
+                profileName = s.profileName.ifBlank { updated.userName },
+                profileEmail = cleanEmail.ifBlank { s.profileEmail }
+            )
+        }
+        showToast("Connected Google Account: $cleanEmail")
+    }
+
+    fun disconnectGoogleAccount(context: Context) {
+        userAuthManager.disconnectGoogleAccount(context) { updated ->
+            _userAuth.value = updated
+            viewModelScope.launch(Dispatchers.Main) {
+                showToast("Google Account disconnected", ToastKind.INFO)
+            }
+        }
     }
 
     fun setAppPin(pin: String, enabled: Boolean, biometric: Boolean) {
@@ -2253,6 +2286,149 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 }
             }
         }
+    }
+
+    // ---------------- Google Drive Cloud Backup & Restore (appDataFolder) ----------------
+    fun backupToGoogleDrive(
+        context: Context,
+        onAuthIntentNeeded: ((Intent) -> Unit)? = null
+    ) {
+        if (_isDriveSyncing.value) return
+        val currentAuth = _userAuth.value
+        if (!currentAuth.isGoogleConnected) {
+            showToast("Please connect your Google Account first", ToastKind.WARN)
+            return
+        }
+
+        val activeProf = _activeProfile.value
+        _isDriveSyncing.value = true
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val jsonContent = ExportBackupManager.exportBackupJson(dao)
+                val uploadedFile = GoogleDriveBackupManager.uploadProfileBackup(
+                    context = context,
+                    profileId = activeProf.id,
+                    jsonContent = jsonContent,
+                    fallbackEmail = currentAuth.googleEmail
+                )
+                val stamp = uploadedFile.formattedModifiedTime.ifBlank {
+                    ExportBackupManager.formatBackupTimestamp()
+                }
+                val updatedAuth = userAuthManager.updateLastDriveBackupAt(stamp)
+
+                withContext(Dispatchers.Main) {
+                    _userAuth.value = updatedAuth
+                    _isDriveSyncing.value = false
+                    showToast("Cloud backup saved to Google Drive (${activeProf.name} profile)")
+                }
+            } catch (e: DriveAuthPermissionException) {
+                withContext(Dispatchers.Main) {
+                    _isDriveSyncing.value = false
+                    showToast(e.message ?: "Google Drive permission required", ToastKind.WARN)
+                    e.recoveryIntent?.let { intent -> onAuthIntentNeeded?.invoke(intent) }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _isDriveSyncing.value = false
+                    showToast(e.message ?: "Google Drive backup failed", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
+    fun restoreFromGoogleDrive(
+        context: Context,
+        onAuthIntentNeeded: ((Intent) -> Unit)? = null
+    ) {
+        if (_isDriveSyncing.value) return
+        val currentAuth = _userAuth.value
+        if (!currentAuth.isGoogleConnected) {
+            showToast("Please connect your Google Account first", ToastKind.WARN)
+            return
+        }
+
+        val activeProf = _activeProfile.value
+        _isDriveSyncing.value = true
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val found = GoogleDriveBackupManager.findProfileBackupFile(
+                    context = context,
+                    profileId = activeProf.id,
+                    fallbackEmail = currentAuth.googleEmail
+                )
+                withContext(Dispatchers.Main) {
+                    _isDriveSyncing.value = false
+                    if (found == null) {
+                        val expectedName = GoogleDriveBackupManager.backupFileName(activeProf.id)
+                        showToast(
+                            "No Google Drive backup found for '${activeProf.name}' profile ($expectedName)",
+                            ToastKind.WARN
+                        )
+                    } else {
+                        _pendingDriveRestoreFile.value = found
+                    }
+                }
+            } catch (e: DriveAuthPermissionException) {
+                withContext(Dispatchers.Main) {
+                    _isDriveSyncing.value = false
+                    showToast(e.message ?: "Google Drive permission required", ToastKind.WARN)
+                    e.recoveryIntent?.let { intent -> onAuthIntentNeeded?.invoke(intent) }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _isDriveSyncing.value = false
+                    showToast(e.message ?: "Could not check Google Drive backup", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
+    fun confirmRestoreFromGoogleDrive(
+        context: Context,
+        onAuthIntentNeeded: ((Intent) -> Unit)? = null
+    ) {
+        val pendingFile = _pendingDriveRestoreFile.value
+        _pendingDriveRestoreFile.value = null
+        if (_isDriveSyncing.value) return
+
+        val currentAuth = _userAuth.value
+        val activeProf = _activeProfile.value
+        _isDriveSyncing.value = true
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val jsonContent = GoogleDriveBackupManager.downloadProfileBackup(
+                    context = context,
+                    profileId = activeProf.id,
+                    knownFileId = pendingFile?.id,
+                    fallbackEmail = currentAuth.googleEmail
+                )
+                val importedCount = ExportBackupManager.restoreBackupJson(dao, jsonContent)
+                withContext(Dispatchers.Main) {
+                    _isDriveSyncing.value = false
+                    showToast(
+                        "Restored ${FormatUtils.bn(importedCount)} records from Google Drive into '${activeProf.name}' profile"
+                    )
+                }
+            } catch (e: DriveAuthPermissionException) {
+                withContext(Dispatchers.Main) {
+                    _isDriveSyncing.value = false
+                    showToast(e.message ?: "Google Drive permission required", ToastKind.WARN)
+                    e.recoveryIntent?.let { intent -> onAuthIntentNeeded?.invoke(intent) }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _isDriveSyncing.value = false
+                    showToast(e.message ?: "Google Drive restore failed", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
+    fun dismissDriveRestoreDialog() {
+        _pendingDriveRestoreFile.value = null
     }
 
     // ---------------- Data Management & Selective / Full Clear ----------------

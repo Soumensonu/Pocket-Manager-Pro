@@ -2,9 +2,16 @@ package com.example.data
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.CancellationSignal
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount
+import com.google.android.gms.auth.api.signin.GoogleSignInClient
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.Scope
 
 data class UserAuthState(
     val isRegistered: Boolean = false,
@@ -14,7 +21,12 @@ data class UserAuthState(
     val appLockEnabled: Boolean = false,
     val securityPin: String = "",
     val biometricEnabled: Boolean = true,
-    val lastBackupSentAt: String = ""
+    val lastBackupSentAt: String = "",
+    val lastDriveBackupAt: String = "",
+    val isGoogleConnected: Boolean = false,
+    val googleDisplayName: String = "",
+    val googleEmail: String = "",
+    val googlePhotoUrl: String = ""
 ) {
     val hasValidPin: Boolean
         get() = securityPin.length == 4 && securityPin.all { it.isDigit() }
@@ -27,6 +39,8 @@ class UserAuthManager private constructor(private val appContext: Context) {
     fun getAuthState(): UserAuthState {
         val pin = prefs.getString(KEY_SECURITY_PIN, "").orEmpty()
         val lockEnabled = prefs.getBoolean(KEY_APP_LOCK_ENABLED, false) && pin.length == 4
+        val gEmail = prefs.getString(KEY_GOOGLE_EMAIL, "").orEmpty()
+        val gConnected = prefs.getBoolean(KEY_IS_GOOGLE_CONNECTED, false) && gEmail.isNotBlank()
         return UserAuthState(
             isRegistered = prefs.getBoolean(KEY_IS_REGISTERED, false),
             userName = prefs.getString(KEY_USER_NAME, "").orEmpty(),
@@ -35,14 +49,77 @@ class UserAuthManager private constructor(private val appContext: Context) {
             appLockEnabled = lockEnabled,
             securityPin = pin,
             biometricEnabled = prefs.getBoolean(KEY_BIOMETRIC_ENABLED, true),
-            lastBackupSentAt = prefs.getString(KEY_LAST_BACKUP_SENT_AT, "").orEmpty()
+            lastBackupSentAt = prefs.getString(KEY_LAST_BACKUP_SENT_AT, "").orEmpty(),
+            lastDriveBackupAt = prefs.getString(KEY_LAST_DRIVE_BACKUP_AT, "").orEmpty(),
+            isGoogleConnected = gConnected,
+            googleDisplayName = prefs.getString(KEY_GOOGLE_DISPLAY_NAME, "").orEmpty(),
+            googleEmail = gEmail,
+            googlePhotoUrl = prefs.getString(KEY_GOOGLE_PHOTO_URL, "").orEmpty()
         )
+    }
+
+    @Synchronized
+    fun saveGoogleAccount(
+        displayName: String,
+        email: String,
+        photoUrl: String
+    ): UserAuthState {
+        val current = getAuthState()
+        val cleanDisplay = displayName.trim()
+        val cleanEmail = email.trim()
+        val effectiveUserName = current.userName.ifBlank {
+            cleanDisplay.ifBlank { cleanEmail.substringBefore('@') }
+        }
+        val effectiveBackupEmail = cleanEmail.ifBlank { current.backupEmail }
+
+        prefs.edit()
+            .putBoolean(KEY_IS_GOOGLE_CONNECTED, cleanEmail.isNotBlank())
+            .putString(KEY_GOOGLE_DISPLAY_NAME, cleanDisplay)
+            .putString(KEY_GOOGLE_EMAIL, cleanEmail)
+            .putString(KEY_GOOGLE_PHOTO_URL, photoUrl.trim())
+            .putString(KEY_USER_NAME, effectiveUserName)
+            .putString(KEY_BACKUP_EMAIL, effectiveBackupEmail)
+            .apply()
+        return getAuthState()
+    }
+
+    @Synchronized
+    fun clearGoogleAccountState(): UserAuthState {
+        prefs.edit()
+            .putBoolean(KEY_IS_GOOGLE_CONNECTED, false)
+            .putString(KEY_GOOGLE_DISPLAY_NAME, "")
+            .putString(KEY_GOOGLE_EMAIL, "")
+            .putString(KEY_GOOGLE_PHOTO_URL, "")
+            .apply()
+        return getAuthState()
+    }
+
+    fun disconnectGoogleAccount(
+        context: Context,
+        onComplete: (UserAuthState) -> Unit = {}
+    ) {
+        val updated = clearGoogleAccountState()
+        try {
+            buildGoogleSignInClient(context).signOut().addOnCompleteListener {
+                onComplete(updated)
+            }
+        } catch (_: Exception) {
+            onComplete(updated)
+        }
     }
 
     @Synchronized
     fun updateLastBackupSentAt(timestamp: String): UserAuthState {
         prefs.edit()
             .putString(KEY_LAST_BACKUP_SENT_AT, timestamp.trim())
+            .apply()
+        return getAuthState()
+    }
+
+    @Synchronized
+    fun updateLastDriveBackupAt(timestamp: String): UserAuthState {
+        prefs.edit()
+            .putString(KEY_LAST_DRIVE_BACKUP_AT, timestamp.trim())
             .apply()
         return getAuthState()
     }
@@ -67,14 +144,18 @@ class UserAuthManager private constructor(private val appContext: Context) {
         enableAppLock: Boolean,
         enableBiometric: Boolean
     ): UserAuthState {
+        val current = getAuthState()
         val cleanPin = pin.trim()
         val hasPin = isValidPin(cleanPin)
         val lockOn = enableAppLock && hasPin
+        val effectiveName = name.trim().ifBlank { current.userName }
+        val effectiveEmail = backupEmail.trim().ifBlank { current.backupEmail }
+
         val editor = prefs.edit()
             .putBoolean(KEY_IS_REGISTERED, true)
-            .putString(KEY_USER_NAME, name.trim())
+            .putString(KEY_USER_NAME, effectiveName)
             .putString(KEY_MOBILE_NUMBER, mobile.trim())
-            .putString(KEY_BACKUP_EMAIL, backupEmail.trim())
+            .putString(KEY_BACKUP_EMAIL, effectiveEmail)
             .putBoolean(KEY_APP_LOCK_ENABLED, lockOn)
             .putBoolean(KEY_BIOMETRIC_ENABLED, enableBiometric)
         if (hasPin) {
@@ -138,12 +219,55 @@ class UserAuthManager private constructor(private val appContext: Context) {
         private const val KEY_SECURITY_PIN = "security_pin"
         private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
         private const val KEY_LAST_BACKUP_SENT_AT = "last_backup_sent_at"
+        private const val KEY_LAST_DRIVE_BACKUP_AT = "last_drive_backup_at"
+        private const val KEY_IS_GOOGLE_CONNECTED = "is_google_connected"
+        private const val KEY_GOOGLE_DISPLAY_NAME = "google_display_name"
+        private const val KEY_GOOGLE_EMAIL = "google_email"
+        private const val KEY_GOOGLE_PHOTO_URL = "google_photo_url"
+
+        const val DRIVE_APPFOLDER_SCOPE = "https://www.googleapis.com/auth/drive.appdata"
 
         private val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
 
+        fun buildGoogleSignInClient(context: Context): GoogleSignInClient {
+            val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestEmail()
+                .requestProfile()
+                .requestScopes(Scope(DRIVE_APPFOLDER_SCOPE))
+                .build()
+            return GoogleSignIn.getClient(context, gso)
+        }
+
+        fun hasDriveAppDataPermission(context: Context): Boolean {
+            val account = GoogleSignIn.getLastSignedInAccount(context) ?: return false
+            return GoogleSignIn.hasPermissions(account, Scope(DRIVE_APPFOLDER_SCOPE))
+        }
+
+        fun parseGoogleSignInIntent(data: Intent?): Result<GoogleSignInAccount> {
+            return try {
+                val task = GoogleSignIn.getSignedInAccountFromIntent(data)
+                val account = task.getResult(ApiException::class.java)
+                if (account != null && !account.email.isNullOrBlank()) {
+                    Result.success(account)
+                } else {
+                    Result.failure(IllegalStateException("Could not retrieve Google email from account"))
+                }
+            } catch (e: ApiException) {
+                val msg = when (e.statusCode) {
+                    12501 -> "Google Sign-In cancelled"
+                    12500 -> "Google Sign-In failed — check OAuth consent screen test users in Google Cloud Console"
+                    10 -> "Google OAuth config mismatch (Code 10) — verify Package Name & SHA-1 in Google Cloud Console"
+                    7 -> "Network error — check your internet connection and try again"
+                    else -> "Google Sign-In error (Code ${e.statusCode})"
+                }
+                Result.failure(IllegalStateException(msg, e))
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
         fun isValidMobile(mobile: String): Boolean {
             val digitsOnly = mobile.filter { it.isDigit() }
-            // Accepts standard 10-digit mobile numbers or 10-14 digits when country code (+91 / +880) is included
             return digitsOnly.length in 10..14
         }
 
