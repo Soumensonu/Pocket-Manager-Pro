@@ -27,8 +27,10 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Gradle
+      - name: Setup Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
         continue-on-error: true
 
       - name: Accept Android SDK Licenses & Install SDK 36.1
@@ -41,15 +43,18 @@ jobs:
           if [ -f "debug.keystore.base64" ]; then
             base64 -d debug.keystore.base64 > debug.keystore
           fi
-          chmod +x gradlew
+          chmod +x gradlew || true
 
       - name: Build Debug APK
         run: |
-          if ./gradlew assembleDebug --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"; then
+          if gradle assembleDebug --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"; then
             echo "Gradle build succeeded"
             cp app/build/outputs/apk/debug/app-debug.apk PocketManager.apk
+          elif ./gradlew assembleDebug --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"; then
+            echo "Gradle wrapper build succeeded"
+            cp app/build/outputs/apk/debug/app-debug.apk PocketManager.apk
           elif [ -f "PocketManager.apk" ]; then
-            echo "Using prebuilt PocketManager.apk from repository"
+            echo "Using latest synced PocketManager.apk from repository"
             mkdir -p app/build/outputs/apk/debug
             cp PocketManager.apk app/build/outputs/apk/debug/app-debug.apk
           else
@@ -64,15 +69,22 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+      - name: Remove previous 'latest' release so timestamp updates to now
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+
       - name: Publish APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: "latest"
-          name: "Pocket Manager — Latest Installable APK"
+          name: "Pocket Manager — Latest Installable APK (Build #${{ github.run_number }})"
           files: "app/build/outputs/apk/debug/app-debug.apk"
           make_latest: true
           body: |
             ### Pocket Manager — Personal & Business Finance OS (Android APK)
-            নিচের **Assets** সেকশন থেকে `app-debug.apk`-এ ট্যাপ করে সরাসরি আপনার অ্যান্ড্রয়েড ফোনে ডাউনলোড ও ইনস্টল করুন।
+            - **Build:** #${{ github.run_number }} (Commit `${{ github.sha }}`)
+            - নিচের **Assets** সেকশন থেকে `app-debug.apk`-এ ট্যাপ করে সরাসরি আপনার অ্যান্ড্রয়েড ফোনে ডাউনলোড ও ইনস্টল করুন।
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
