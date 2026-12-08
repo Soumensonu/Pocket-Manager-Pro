@@ -2,17 +2,15 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ "main", "master" ]
-  pull_request:
-    branches: [ "main", "master" ]
+    branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 concurrency:
   group: build-android-apk-${{ github.ref }}
   cancel-in-progress: true
-
-permissions:
-  contents: write
 
 jobs:
   build-apk:
@@ -29,6 +27,10 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+        continue-on-error: true
+
       - name: Accept Android SDK Licenses & Install SDK 36.1
         run: |
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses || true
@@ -41,10 +43,11 @@ jobs:
           fi
           chmod +x gradlew
 
-      - name: Build Debug APK (with Prebuilt Fallback)
+      - name: Build Debug APK
         run: |
           if ./gradlew assembleDebug --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"; then
             echo "Gradle build succeeded"
+            cp app/build/outputs/apk/debug/app-debug.apk PocketManager.apk
           elif [ -f "PocketManager.apk" ]; then
             echo "Using prebuilt PocketManager.apk from repository"
             mkdir -p app/build/outputs/apk/debug
@@ -60,17 +63,19 @@ jobs:
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             PocketManager.apk
+          overwrite: true
           if-no-files-found: error
 
-      - name: Publish APK to GitHub Releases
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+      - name: Publish / Overwrite Latest GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
           name: "Pocket Manager — Latest Installable APK"
+          make_latest: true
+          prerelease: false
           body: |
-            ### Pocket Manager — Personal Finance OS (Android APK)
-            নিচের **Assets** সেকশন থেকে `PocketManager.apk` অথবা `app-debug.apk`-এ ট্যাপ করে সরাসরি আপনার ফোনে ডাউনলোড ও ইনস্টল করুন।
+            ### Pocket Manager — Personal & Business Finance OS (Android APK)
+            নিচের **Assets** সেকশন থেকে `PocketManager.apk` অথবা `app-debug.apk`-এ ট্যাপ করে সরাসরি আপনার অ্যান্ড্রয়েড ফোনে ডাউনলোড ও ইনস্টল করুন।
           files: |
             PocketManager.apk
             app/build/outputs/apk/debug/app-debug.apk
