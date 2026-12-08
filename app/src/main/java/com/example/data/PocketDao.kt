@@ -62,14 +62,80 @@ interface PocketDao {
     @Query("SELECT * FROM categories ORDER BY sortOrder ASC, id ASC")
     suspend fun getCategoriesList(): List<CategoryEntity>
 
+    @Query("SELECT COUNT(*) FROM categories")
+    suspend fun getCategoryCount(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCategory(category: CategoryEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCategories(categories: List<CategoryEntity>)
 
+    @Update
+    suspend fun updateCategory(category: CategoryEntity)
+
+    @Query("DELETE FROM categories WHERE id = :id")
+    suspend fun deleteCategoryById(id: Int)
+
     @Query("DELETE FROM categories WHERE id = :id OR parentId = :id")
     suspend fun deleteCategoryAndChildren(id: Int)
+
+    @Query("UPDATE categories SET parentId = :newParentId WHERE parentId = :oldParentId")
+    suspend fun repointChildCategories(oldParentId: Int, newParentId: Int)
+
+    @Query("UPDATE transactions SET categoryId = :newCatId WHERE categoryId = :oldCatId")
+    suspend fun repointTransactionCategory(oldCatId: Int, newCatId: Int)
+
+    @Query("UPDATE recurring_payments SET categoryId = :newCatId WHERE categoryId = :oldCatId")
+    suspend fun repointRecurringCategory(oldCatId: Int, newCatId: Int)
+
+    @Query("UPDATE budgets SET categoryId = :newCatId WHERE categoryId = :oldCatId")
+    suspend fun repointBudgetCategory(oldCatId: Int, newCatId: Int)
+
+    @Query("UPDATE budget_items SET subCategoryId = :newCatId WHERE subCategoryId = :oldCatId")
+    suspend fun repointBudgetItemSubCategory(oldCatId: Int, newCatId: Int)
+
+    @Query("UPDATE group_expenses SET categoryId = :newCatId WHERE categoryId = :oldCatId")
+    suspend fun repointGroupExpenseCategory(oldCatId: Int, newCatId: Int)
+
+    @Query("UPDATE goal_transactions SET categoryId = :newCatId WHERE categoryId = :oldCatId")
+    suspend fun repointGoalTransactionCategory(oldCatId: Int, newCatId: Int)
+
+    @Query("UPDATE transactions SET categoryId = NULL WHERE categoryId = :catId")
+    suspend fun clearTransactionCategoryRefs(catId: Int)
+
+    @Query("UPDATE recurring_payments SET categoryId = NULL WHERE categoryId = :catId")
+    suspend fun clearRecurringCategoryRefs(catId: Int)
+
+    @Query("UPDATE budgets SET categoryId = NULL WHERE categoryId = :catId")
+    suspend fun clearBudgetCategoryRefs(catId: Int)
+
+    @Query("UPDATE budget_items SET subCategoryId = NULL WHERE subCategoryId = :catId")
+    suspend fun clearBudgetItemSubCategoryRefs(catId: Int)
+
+    @Query("UPDATE group_expenses SET categoryId = NULL WHERE categoryId = :catId")
+    suspend fun clearGroupExpenseCategoryRefs(catId: Int)
+
+    @Query("UPDATE goal_transactions SET categoryId = NULL WHERE categoryId = :catId")
+    suspend fun clearGoalTransactionCategoryRefs(catId: Int)
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE categoryId = :catId")
+    suspend fun countTransactionsForCategory(catId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM recurring_payments WHERE categoryId = :catId")
+    suspend fun countRecurringForCategory(catId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM budgets WHERE categoryId = :catId")
+    suspend fun countBudgetsForCategory(catId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM budget_items WHERE subCategoryId = :catId")
+    suspend fun countBudgetItemsForSubCategory(catId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM group_expenses WHERE categoryId = :catId")
+    suspend fun countGroupExpensesForCategory(catId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM goal_transactions WHERE categoryId = :catId")
+    suspend fun countGoalTransactionsForCategory(catId: Int): Int
 
     // People
     @Query("SELECT * FROM people ORDER BY name ASC")

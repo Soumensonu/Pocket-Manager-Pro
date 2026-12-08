@@ -959,26 +959,98 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         color: String,
         icon: String
     ) {
-        if (name.isBlank()) {
+        saveCategory(
+            editId = null,
+            name = name,
+            kind = kind,
+            parentId = parentId,
+            color = color,
+            icon = icon
+        )
+    }
+
+    fun saveCategory(
+        editId: Int?,
+        name: String,
+        kind: String,
+        parentId: Int?,
+        color: String,
+        icon: String
+    ) {
+        val cleanName = capFirst(name.trim())
+        if (cleanName.isBlank()) {
             showToast("Enter a category name", ToastKind.ERROR)
             return
         }
         viewModelScope.launch {
-            dao.insertCategory(
-                CategoryEntity(
-                    name = capFirst(name),
-                    kind = kind,
-                    parentId = parentId,
-                    color = color,
-                    icon = icon
+            val existingList = dao.getCategoriesList()
+            val resolvedKind = if (parentId != null) {
+                existingList.firstOrNull { it.id == parentId }?.kind ?: kind
+            } else {
+                kind
+            }
+            val duplicate = existingList.firstOrNull {
+                it.id != editId &&
+                    it.parentId == parentId &&
+                    it.kind.equals(resolvedKind, ignoreCase = true) &&
+                    it.name.trim().equals(cleanName, ignoreCase = true)
+            }
+            if (duplicate != null) {
+                showToast("Category '$cleanName' already exists", ToastKind.WARN)
+                return@launch
+            }
+
+            if (editId != null) {
+                val target = existingList.firstOrNull { it.id == editId }
+                if (target != null) {
+                    val safeParentId = if (parentId == editId) null else parentId
+                    dao.updateCategory(
+                        target.copy(
+                            name = cleanName,
+                            kind = resolvedKind,
+                            parentId = safeParentId,
+                            color = color,
+                            icon = icon
+                        )
+                    )
+                    if (safeParentId == null) {
+                        val children = existingList.filter { it.parentId == editId }
+                        for (child in children) {
+                            dao.updateCategory(
+                                child.copy(
+                                    kind = resolvedKind,
+                                    color = color
+                                )
+                            )
+                        }
+                    }
+                    showToast(if (safeParentId != null) "Sub-category updated" else "Main category updated")
+                }
+            } else {
+                val maxOrder = existingList.maxOfOrNull { it.sortOrder } ?: 0
+                dao.insertCategory(
+                    CategoryEntity(
+                        name = cleanName,
+                        kind = resolvedKind,
+                        parentId = parentId,
+                        color = color,
+                        icon = icon,
+                        sortOrder = maxOrder + 1
+                    )
                 )
-            )
-            showToast(if (parentId != null) "Sub-category added" else "Main category added")
+                showToast(if (parentId != null) "Sub-category added" else "Main category added")
+            }
         }
     }
 
     fun deleteCategory(id: Int) {
         viewModelScope.launch {
+            val all = dao.getCategoriesList()
+            val children = all.filter { it.parentId == id }
+            for (child in children) {
+                PocketDatabase.clearAllCategoryReferences(dao, child.id)
+            }
+            PocketDatabase.clearAllCategoryReferences(dao, id)
             dao.deleteCategoryAndChildren(id)
             showToast("Category deleted")
         }
@@ -2516,7 +2588,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             dao.clearCategories()
 
             if (reseedDefaults) {
-                PocketDatabase.seedInitialDataIfEmpty(dao)
+                PocketDatabase.seedInitialDataIfEmpty(dao, forceReseed = true)
                 // Keep accounts at 0 opening balance on fresh reset while preserving default categories & starter accounts
                 val seededAccounts = dao.getAccountsList()
                 for (acc in seededAccounts) {

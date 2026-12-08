@@ -5,10 +5,13 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
+import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @Database(
     entities = [
@@ -43,7 +46,155 @@ abstract class PocketDatabase : RoomDatabase() {
     abstract fun pocketDao(): PocketDao
 
     companion object {
+        private const val SEED_PREFS_NAME = "pocket_db_seed_prefs"
         private val INSTANCES = mutableMapOf<String, PocketDatabase>()
+        private val initializedDbs = mutableSetOf<String>()
+        private val seedMutex = Mutex()
+
+        data class MainSeed(
+            val name: String,
+            val kind: String,
+            val color: String,
+            val icon: String,
+            val subs: List<Pair<String, String>>
+        )
+
+        val DEFAULT_CATEGORY_SEEDS: List<MainSeed> = listOf(
+            // 8 Expense Main Categories
+            MainSeed(
+                name = "Food & Dining",
+                kind = "expense",
+                color = "#0b6b54",
+                icon = "utensils",
+                subs = listOf(
+                    "Groceries" to "shopping-basket",
+                    "Restaurants & Dining" to "utensils",
+                    "Tea, Coffee & Snacks" to "cup-soda",
+                    "Online Food Order" to "sandwich"
+                )
+            ),
+            MainSeed(
+                name = "Housing & Bills",
+                kind = "expense",
+                color = "#0e7490",
+                icon = "house",
+                subs = listOf(
+                    "House Rent" to "home",
+                    "Electricity & Water" to "zap",
+                    "Gas / LPG" to "flame",
+                    "Mobile & Internet" to "wifi",
+                    "Maintenance & Repairs" to "sofa"
+                )
+            ),
+            MainSeed(
+                name = "Travel & Vehicle",
+                kind = "expense",
+                color = "#1d4ed8",
+                icon = "car",
+                subs = listOf(
+                    "Fuel" to "fuel",
+                    "Bus, Train & Auto" to "bus",
+                    "Cab & Taxi" to "car",
+                    "Vehicle Service & Insurance" to "bike",
+                    "Trips & Hotel" to "bed"
+                )
+            ),
+            MainSeed(
+                name = "Shopping & Personal",
+                kind = "expense",
+                color = "#7c3aed",
+                icon = "shopping-bag",
+                subs = listOf(
+                    "Clothing & Footwear" to "shirt",
+                    "Electronics & Gadgets" to "laptop",
+                    "Personal Care & Salon" to "sparkles",
+                    "Household Items" to "shopping-cart"
+                )
+            ),
+            MainSeed(
+                name = "Health & Medical",
+                kind = "expense",
+                color = "#e2574c",
+                icon = "heart-pulse",
+                subs = listOf(
+                    "Medicines & Pharmacy" to "pill",
+                    "Doctor & Hospital" to "stethoscope",
+                    "Lab Tests & Checkup" to "heart-pulse",
+                    "Fitness & Sports" to "flame"
+                )
+            ),
+            MainSeed(
+                name = "Events & Celebrations",
+                kind = "expense",
+                color = "#e8a33d",
+                icon = "party-popper",
+                subs = listOf(
+                    "Weddings & Ceremonies" to "party-popper",
+                    "Birthday & Anniversary" to "gift",
+                    "Food & Catering" to "utensils",
+                    "Decoration & Venue" to "sparkles",
+                    "Gifts & Invitations" to "gift"
+                )
+            ),
+            MainSeed(
+                name = "Family & Education",
+                kind = "expense",
+                color = "#b45309",
+                icon = "graduation-cap",
+                subs = listOf(
+                    "School & Tuition Fees" to "school",
+                    "Books & Courses" to "book-open",
+                    "Stationery" to "notebook-pen",
+                    "Family & Kids" to "users"
+                )
+            ),
+            MainSeed(
+                name = "EMI, Tax & Others",
+                kind = "expense",
+                color = "#334155",
+                icon = "coins",
+                subs = listOf(
+                    "Loan EMI" to "landmark",
+                    "Insurance Premium" to "award",
+                    "Bank Charges & Tax" to "receipt",
+                    "Miscellaneous" to "tag"
+                )
+            ),
+            // 3 Income Main Categories
+            MainSeed(
+                name = "Salary & Work",
+                kind = "income",
+                color = "#0b6b54",
+                icon = "briefcase",
+                subs = listOf(
+                    "Monthly Salary" to "badge-dollar-sign",
+                    "Overtime & Tips" to "coins",
+                    "Bonus & Incentives" to "award"
+                )
+            ),
+            MainSeed(
+                name = "Business & Freelance",
+                kind = "income",
+                color = "#12866a",
+                icon = "laptop",
+                subs = listOf(
+                    "Sales & Revenue" to "store",
+                    "Client Projects" to "code",
+                    "Commission & Agency" to "briefcase"
+                )
+            ),
+            MainSeed(
+                name = "Other Income",
+                kind = "income",
+                color = "#2f9e7d",
+                icon = "coins",
+                subs = listOf(
+                    "Interest & Dividends" to "coins",
+                    "Cashback & Refunds" to "wallet",
+                    "Gifts Received" to "gift"
+                )
+            )
+        )
 
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -89,7 +240,7 @@ abstract class PocketDatabase : RoomDatabase() {
             val cleanDbName = dbName.trim().ifBlank { ProfileMetadata.DEFAULT_DB_NAME }
             synchronized(this) {
                 val existing = INSTANCES[cleanDbName]
-                if (existing != null && existing.isOpen) {
+                if (existing != null) {
                     return existing
                 }
                 val appCtx = context.applicationContext
@@ -113,11 +264,15 @@ abstract class PocketDatabase : RoomDatabase() {
                     .build()
 
                 INSTANCES[cleanDbName] = instance
-                CoroutineScope(Dispatchers.IO).launch {
-                    seedInitialDataIfEmpty(
-                        dao = instance.pocketDao(),
-                        isNewProfileDb = isBrandNewProfileDb
-                    )
+                if (initializedDbs.add(cleanDbName)) {
+                    CoroutineScope(Dispatchers.IO).launch {
+                        initializeAndCleanupCategories(
+                            context = appCtx,
+                            db = instance,
+                            dbName = cleanDbName,
+                            isNewProfileDb = isBrandNewProfileDb
+                        )
+                    }
                 }
                 return instance
             }
@@ -126,6 +281,7 @@ abstract class PocketDatabase : RoomDatabase() {
         fun closeAndRemoveDatabase(dbName: String) {
             val cleanDbName = dbName.trim()
             synchronized(this) {
+                initializedDbs.remove(cleanDbName)
                 val existing = INSTANCES.remove(cleanDbName)
                 try {
                     existing?.close()
@@ -134,148 +290,88 @@ abstract class PocketDatabase : RoomDatabase() {
             }
         }
 
-        suspend fun seedInitialDataIfEmpty(dao: PocketDao, isNewProfileDb: Boolean = false) {
-            val existingCategories = dao.getCategoriesList()
-            if (existingCategories.isNotEmpty()) return
+        private suspend fun initializeAndCleanupCategories(
+            context: Context,
+            db: PocketDatabase,
+            dbName: String,
+            isNewProfileDb: Boolean
+        ) {
+            val prefs = context.getSharedPreferences(SEED_PREFS_NAME, Context.MODE_PRIVATE)
+            val seededKey = "is_default_seeded_$dbName"
+            val cleanV2Key = "clean_categories_v2_$dbName"
 
-            data class MainSeed(
-                val name: String,
-                val kind: String,
-                val color: String,
-                val icon: String,
-                val subs: List<Pair<String, String>>
-            )
+            seedMutex.withLock {
+                db.withTransaction {
+                    val dao = db.pocketDao()
+                    val catCount = dao.getCategoryCount()
+                    val isAlreadySeeded = prefs.getBoolean(seededKey, false)
 
-            val seeds = listOf(
-                MainSeed(
-                    name = "Food & Dining",
-                    kind = "expense",
-                    color = "#0b6b54",
-                    icon = "utensils",
-                    subs = listOf(
-                        "Groceries" to "shopping-basket",
-                        "Restaurants" to "utensils",
-                        "Drinks & Cafe" to "cup-soda",
-                        "Snacks" to "sandwich"
-                    )
-                ),
-                MainSeed(
-                    name = "Housing & Bills",
-                    kind = "expense",
-                    color = "#0e7490",
-                    icon = "house",
-                    subs = listOf(
-                        "Rent & Maintenance" to "home",
-                        "Electricity & Gas" to "zap",
-                        "Internet & Mobile" to "wifi",
-                        "Household Supplies" to "shopping-cart"
-                    )
-                ),
-                MainSeed(
-                    name = "Travel & Vehicle",
-                    kind = "expense",
-                    color = "#1d4ed8",
-                    icon = "car",
-                    subs = listOf(
-                        "Fuel" to "fuel",
-                        "Public Transit" to "bus",
-                        "Cab & Auto" to "car",
-                        "Vehicle Service" to "bike",
-                        "Hotel & Trips" to "bed"
-                    )
-                ),
-                MainSeed(
-                    name = "Shopping & Lifestyle",
-                    kind = "expense",
-                    color = "#7c3aed",
-                    icon = "shopping-bag",
-                    subs = listOf(
-                        "Clothing" to "shirt",
-                        "Electronics" to "laptop",
-                        "Home & Decor" to "sofa",
-                        "Entertainment" to "music"
-                    )
-                ),
-                MainSeed(
-                    name = "Events & Celebrations",
-                    kind = "expense",
-                    color = "#e8a33d",
-                    icon = "party-popper",
-                    subs = listOf(
-                        "Food & Catering" to "utensils",
-                        "Gifts" to "gift",
-                        "Decoration & Venue" to "sparkles",
-                        "Event Shopping" to "shopping-bag"
-                    )
-                ),
-                MainSeed(
-                    name = "Education & Tuition",
-                    kind = "expense",
-                    color = "#b45309",
-                    icon = "graduation-cap",
-                    subs = listOf(
-                        "Tuition Fees" to "school",
-                        "Books & Courses" to "book-open",
-                        "Stationery" to "notebook-pen"
-                    )
-                ),
-                MainSeed(
-                    name = "Health & Fitness",
-                    kind = "expense",
-                    color = "#e2574c",
-                    icon = "heart-pulse",
-                    subs = listOf(
-                        "Medicine & Pharmacy" to "pill",
-                        "Doctor & Lab" to "stethoscope",
-                        "Fitness & Sports" to "flame"
-                    )
-                ),
-                MainSeed(
-                    name = "Salary & Work",
-                    kind = "income",
-                    color = "#0b6b54",
-                    icon = "briefcase",
-                    subs = listOf(
-                        "Monthly Salary" to "badge-dollar-sign",
-                        "Bonus & Incentives" to "award"
-                    )
-                ),
-                MainSeed(
-                    name = "Freelance & Business",
-                    kind = "income",
-                    color = "#12866a",
-                    icon = "laptop",
-                    subs = listOf(
-                        "Client Projects" to "code",
-                        "Store & Sales" to "store",
-                        "Dividends & Returns" to "coins"
-                    )
-                )
-            )
+                    if (catCount == 0 && !isAlreadySeeded) {
+                        seedInitialDataInternal(dao, isNewProfileDb)
+                        prefs.edit()
+                            .putBoolean(seededKey, true)
+                            .putBoolean(cleanV2Key, true)
+                            .apply()
+                    } else {
+                        // Always deduplicate any duplicate main or sub-categories while preserving all transaction references
+                        deduplicateCategoriesInternal(dao)
 
-            var order = 1
-            for (seed in seeds) {
-                val parentId = dao.insertCategory(
-                    CategoryEntity(
-                        name = seed.name,
-                        kind = seed.kind,
-                        parentId = null,
-                        color = seed.color,
-                        icon = seed.icon,
-                        sortOrder = order++
-                    )
-                ).toInt()
-                for ((subName, subIcon) in seed.subs) {
-                    dao.insertCategory(
+                        // One-time upgrade from legacy category set to the clean 11-category list
+                        if (!prefs.getBoolean(cleanV2Key, false)) {
+                            upgradeLegacyCategoriesToCleanSetInternal(dao)
+                            deduplicateCategoriesInternal(dao)
+                            prefs.edit()
+                                .putBoolean(seededKey, true)
+                                .putBoolean(cleanV2Key, true)
+                                .apply()
+                        } else if (!isAlreadySeeded) {
+                            prefs.edit().putBoolean(seededKey, true).apply()
+                        }
+                    }
+                }
+            }
+        }
+
+        suspend fun seedInitialDataIfEmpty(
+            dao: PocketDao,
+            isNewProfileDb: Boolean = false,
+            forceReseed: Boolean = false
+        ) {
+            seedMutex.withLock {
+                if (!forceReseed && dao.getCategoryCount() > 0) {
+                    deduplicateCategoriesInternal(dao)
+                    return@withLock
+                }
+                seedInitialDataInternal(dao, isNewProfileDb)
+            }
+        }
+
+        private suspend fun seedInitialDataInternal(dao: PocketDao, isNewProfileDb: Boolean) {
+            if (dao.getCategoryCount() == 0) {
+                var order = 1
+                for (seed in DEFAULT_CATEGORY_SEEDS) {
+                    val parentId = dao.insertCategory(
                         CategoryEntity(
-                            name = subName,
+                            name = seed.name,
                             kind = seed.kind,
-                            parentId = parentId,
+                            parentId = null,
                             color = seed.color,
-                            icon = subIcon,
+                            icon = seed.icon,
                             sortOrder = order++
                         )
-                    )
+                    ).toInt()
+                    for ((subName, subIcon) in seed.subs) {
+                        dao.insertCategory(
+                            CategoryEntity(
+                                name = subName,
+                                kind = seed.kind,
+                                parentId = parentId,
+                                color = seed.color,
+                                icon = subIcon,
+                                sortOrder = order++
+                            )
+                        )
+                    }
                 }
             }
 
@@ -346,6 +442,207 @@ abstract class PocketDatabase : RoomDatabase() {
                     )
                 )
             }
+        }
+
+        suspend fun deduplicateCategories(dao: PocketDao) {
+            seedMutex.withLock {
+                deduplicateCategoriesInternal(dao)
+            }
+        }
+
+        private suspend fun deduplicateCategoriesInternal(dao: PocketDao) {
+            // 1. Merge duplicate Main Categories (parentId == null) with the same (name, kind)
+            val allInitial = dao.getCategoriesList().sortedBy { it.id }
+            val mains = allInitial.filter { it.parentId == null }
+            val mainGroups = mains.groupBy {
+                it.name.trim().lowercase() to it.kind.trim().lowercase()
+            }
+
+            for ((_, group) in mainGroups) {
+                if (group.size > 1) {
+                    val primary = group.first()
+                    for (dup in group.drop(1)) {
+                        dao.repointChildCategories(oldParentId = dup.id, newParentId = primary.id)
+                        repointAllCategoryReferences(dao, oldCatId = dup.id, newCatId = primary.id)
+                        dao.deleteCategoryById(dup.id)
+                    }
+                }
+            }
+
+            // 2. Merge duplicate Sub-Categories (parentId != null) under each Main Category
+            val afterMains = dao.getCategoriesList().sortedBy { it.id }
+            val subs = afterMains.filter { it.parentId != null }
+            val subGroups = subs.groupBy {
+                Triple(it.parentId, it.name.trim().lowercase(), it.kind.trim().lowercase())
+            }
+
+            for ((_, group) in subGroups) {
+                if (group.size > 1) {
+                    val primarySub = group.first()
+                    for (dupSub in group.drop(1)) {
+                        repointAllCategoryReferences(dao, oldCatId = dupSub.id, newCatId = primarySub.id)
+                        dao.deleteCategoryById(dupSub.id)
+                    }
+                }
+            }
+        }
+
+        private suspend fun upgradeLegacyCategoriesToCleanSetInternal(dao: PocketDao) {
+            val legacyMainRenames = mapOf(
+                "shopping & lifestyle" to "Shopping & Personal",
+                "health & fitness" to "Health & Medical",
+                "education & tuition" to "Family & Education",
+                "freelance & business" to "Business & Freelance"
+            )
+            val legacySubRenames = mapOf(
+                "restaurants" to "Restaurants & Dining",
+                "drinks & cafe" to "Tea, Coffee & Snacks",
+                "snacks" to "Tea, Coffee & Snacks",
+                "rent & maintenance" to "House Rent",
+                "electricity & gas" to "Electricity & Water",
+                "internet & mobile" to "Mobile & Internet",
+                "household supplies" to "Household Items",
+                "public transit" to "Bus, Train & Auto",
+                "cab & auto" to "Cab & Taxi",
+                "vehicle service" to "Vehicle Service & Insurance",
+                "hotel & trips" to "Trips & Hotel",
+                "clothing" to "Clothing & Footwear",
+                "electronics" to "Electronics & Gadgets",
+                "medicine & pharmacy" to "Medicines & Pharmacy",
+                "doctor & lab" to "Doctor & Hospital",
+                "gifts" to "Gifts & Invitations",
+                "tuition fees" to "School & Tuition Fees",
+                "store & sales" to "Sales & Revenue",
+                "dividends & returns" to "Interest & Dividends"
+            )
+            val retiredUnusedLegacySubs = setOf(
+                "home & decor",
+                "entertainment",
+                "event shopping"
+            )
+
+            // Step 1: Rename legacy main and sub categories in place so existing IDs and transaction links remain intact
+            val currentList = dao.getCategoriesList()
+            for (cat in currentList) {
+                if (cat.parentId == null) {
+                    val mappedName = legacyMainRenames[cat.name.trim().lowercase()]
+                    if (mappedName != null) {
+                        dao.updateCategory(cat.copy(name = mappedName))
+                    }
+                } else {
+                    val key = cat.name.trim().lowercase()
+                    val mappedSub = legacySubRenames[key]
+                    if (mappedSub != null) {
+                        dao.updateCategory(cat.copy(name = mappedSub))
+                    } else if (key in retiredUnusedLegacySubs && !isCategoryReferenced(dao, cat.id)) {
+                        dao.deleteCategoryById(cat.id)
+                    }
+                }
+            }
+
+            // Step 2: Deduplicate any categories that collided after renaming
+            deduplicateCategoriesInternal(dao)
+
+            // Step 3: If "Interest & Dividends" was under "Business & Freelance", move it to "Other Income" once "Other Income" exists
+            var order = 1
+            for (seed in DEFAULT_CATEGORY_SEEDS) {
+                val refreshed = dao.getCategoriesList()
+                val existingMain = refreshed.firstOrNull {
+                    it.parentId == null &&
+                        it.name.trim().equals(seed.name, ignoreCase = true) &&
+                        it.kind.trim().equals(seed.kind, ignoreCase = true)
+                }
+                val mainId = if (existingMain != null) {
+                    dao.updateCategory(
+                        existingMain.copy(
+                            name = seed.name,
+                            color = seed.color,
+                            icon = seed.icon,
+                            sortOrder = order++
+                        )
+                    )
+                    existingMain.id
+                } else {
+                    dao.insertCategory(
+                        CategoryEntity(
+                            name = seed.name,
+                            kind = seed.kind,
+                            parentId = null,
+                            color = seed.color,
+                            icon = seed.icon,
+                            sortOrder = order++
+                        )
+                    ).toInt()
+                }
+
+                // If this is "Other Income" and an old "Interest & Dividends" sub-category exists under another income category, re-parent it
+                if (seed.name == "Other Income") {
+                    val strayInterest = dao.getCategoriesList().firstOrNull {
+                        it.parentId != null &&
+                            it.parentId != mainId &&
+                            it.kind == "income" &&
+                            it.name.trim().equals("Interest & Dividends", ignoreCase = true)
+                    }
+                    if (strayInterest != null) {
+                        dao.updateCategory(strayInterest.copy(parentId = mainId, color = seed.color))
+                    }
+                }
+
+                val existingSubs = dao.getCategoriesList().filter { it.parentId == mainId }
+                for ((subName, subIcon) in seed.subs) {
+                    val matchSub = existingSubs.firstOrNull {
+                        it.name.trim().equals(subName, ignoreCase = true)
+                    }
+                    if (matchSub != null) {
+                        dao.updateCategory(
+                            matchSub.copy(
+                                name = subName,
+                                color = seed.color,
+                                icon = subIcon,
+                                sortOrder = order++
+                            )
+                        )
+                    } else {
+                        dao.insertCategory(
+                            CategoryEntity(
+                                name = subName,
+                                kind = seed.kind,
+                                parentId = mainId,
+                                color = seed.color,
+                                icon = subIcon,
+                                sortOrder = order++
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        private suspend fun repointAllCategoryReferences(dao: PocketDao, oldCatId: Int, newCatId: Int) {
+            dao.repointTransactionCategory(oldCatId, newCatId)
+            dao.repointRecurringCategory(oldCatId, newCatId)
+            dao.repointBudgetCategory(oldCatId, newCatId)
+            dao.repointBudgetItemSubCategory(oldCatId, newCatId)
+            dao.repointGroupExpenseCategory(oldCatId, newCatId)
+            dao.repointGoalTransactionCategory(oldCatId, newCatId)
+        }
+
+        suspend fun clearAllCategoryReferences(dao: PocketDao, catId: Int) {
+            dao.clearTransactionCategoryRefs(catId)
+            dao.clearRecurringCategoryRefs(catId)
+            dao.clearBudgetCategoryRefs(catId)
+            dao.clearBudgetItemSubCategoryRefs(catId)
+            dao.clearGroupExpenseCategoryRefs(catId)
+            dao.clearGoalTransactionCategoryRefs(catId)
+        }
+
+        private suspend fun isCategoryReferenced(dao: PocketDao, catId: Int): Boolean {
+            return dao.countTransactionsForCategory(catId) > 0 ||
+                dao.countRecurringForCategory(catId) > 0 ||
+                dao.countBudgetsForCategory(catId) > 0 ||
+                dao.countBudgetItemsForSubCategory(catId) > 0 ||
+                dao.countGroupExpensesForCategory(catId) > 0 ||
+                dao.countGoalTransactionsForCategory(catId) > 0
         }
     }
 }

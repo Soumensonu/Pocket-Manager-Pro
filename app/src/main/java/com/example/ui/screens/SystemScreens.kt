@@ -59,6 +59,7 @@ fun CategoriesScreen(
 ) {
     val c = PocketTheme.colors
     var modalOpen by remember { mutableStateOf(false) }
+    var editCategoryId by remember { mutableStateOf<Int?>(null) }
     var name by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf("expense") }
     var parentId by remember { mutableStateOf<Int?>(null) }
@@ -113,6 +114,7 @@ fun CategoriesScreen(
                 modifier = Modifier.weight(1f),
                 testTag = "add_main_category_button",
                 onClick = {
+                    editCategoryId = null
                     name = ""; kind = "expense"; parentId = null; color = "#0b6b54"; icon = "folder"
                     modalOpen = true
                 }
@@ -122,6 +124,7 @@ fun CategoriesScreen(
                 variant = BtnVariant.OUTLINE,
                 modifier = Modifier.weight(1f),
                 onClick = {
+                    editCategoryId = null
                     name = ""; kind = "expense"; parentId = expenseTree.firstOrNull()?.id; color = "#12866a"; icon = "tag"
                     modalOpen = true
                 }
@@ -163,12 +166,23 @@ fun CategoriesScreen(
                                 }
                                 IconButton(
                                     onClick = {
+                                        editCategoryId = null
                                         name = ""; kind = main.kind; parentId = main.id; color = main.color; icon = "tag"
                                         modalOpen = true
                                     },
                                     modifier = Modifier.size(30.dp)
                                 ) {
                                     Icon(Icons.Default.Add, contentDescription = "Add sub-category", tint = c.brand600, modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editCategoryId = main.id
+                                        name = main.name; kind = main.kind; parentId = null; color = main.color; icon = main.icon
+                                        modalOpen = true
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit category", tint = c.ink600, modifier = Modifier.size(16.dp))
                                 }
                                 IconButton(
                                     onClick = { viewModel.deleteCategory(main.id) },
@@ -186,6 +200,15 @@ fun CategoriesScreen(
                                             .clip(CircleShape)
                                             .background(c.paper50)
                                             .border(1.dp, c.ink900.copy(alpha = 0.1f), CircleShape)
+                                            .clickable {
+                                                editCategoryId = sub.id
+                                                name = sub.name
+                                                kind = sub.kind
+                                                parentId = sub.parentId
+                                                color = sub.color
+                                                icon = sub.icon
+                                                modalOpen = true
+                                            }
                                             .padding(horizontal = 9.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -222,13 +245,25 @@ fun CategoriesScreen(
     PocketModal(
         open = modalOpen,
         onClose = { modalOpen = false },
-        title = if (parentId != null) "New sub-category" else "New main category",
+        title = when {
+            editCategoryId != null && parentId != null -> "Edit sub-category"
+            editCategoryId != null -> "Edit main category"
+            parentId != null -> "New sub-category"
+            else -> "New main category"
+        },
         footer = {
             PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { modalOpen = false })
             PocketBtn(
-                text = "Add",
+                text = if (editCategoryId != null) "Save" else "Add",
                 onClick = {
-                    viewModel.addCategory(name, kind, parentId, color, icon)
+                    viewModel.saveCategory(
+                        editId = editCategoryId,
+                        name = name,
+                        kind = kind,
+                        parentId = parentId,
+                        color = color,
+                        icon = icon
+                    )
                     modalOpen = false
                 }
             )
@@ -251,7 +286,9 @@ fun CategoriesScreen(
                 value = parentId,
                 onValueChange = { parentId = it },
                 options = listOf(SelectOption<Int?>(null, "— Main category —")) +
-                    state.categories.map { SelectOption<Int?>(it.id, "${it.kind.uppercase()} · ${it.name}") }
+                    state.categories
+                        .filter { it.id != editCategoryId }
+                        .map { SelectOption<Int?>(it.id, "${it.kind.uppercase()} · ${it.name}") }
             )
         }
         PocketField(label = "Name") {

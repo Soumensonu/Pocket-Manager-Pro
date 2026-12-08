@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -20,18 +21,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -44,13 +44,10 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +62,12 @@ import com.example.viewmodel.ToastKind
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private enum class OnboardingStage {
+    FEATURE_TOUR,
+    WELCOME_CONNECT,
+    SECURITY_PIN
+}
+
 @Composable
 fun WelcomeSetupScreen(
     authState: UserAuthState,
@@ -72,30 +75,18 @@ fun WelcomeSetupScreen(
 ) {
     val context = LocalContext.current
     val hasBiometricHw = remember { UserAuthManager.isBiometricHardwareAvailable(context) }
+    val scope = rememberCoroutineScope()
 
-    var currentStep by remember { mutableIntStateOf(1) }
+    var stage by remember { mutableStateOf(OnboardingStage.FEATURE_TOUR) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
 
-    // Step 1 state
-    var fullName by remember { mutableStateOf(authState.userName) }
-    var mobileDigits by remember {
-        mutableStateOf(authState.mobileNumber.filter { it.isDigit() }.takeLast(10))
-    }
-    var step1GoogleError by remember { mutableStateOf<String?>(null) }
+    var connectedName by remember { mutableStateOf(authState.userName) }
+    var connectedEmail by remember { mutableStateOf(authState.backupEmail) }
+    var googleError by remember { mutableStateOf<String?>(null) }
 
-    // Step 2 state
-    var otpCode by remember { mutableStateOf("") }
-    var isMobileVerified by remember { mutableStateOf(false) }
-    var backupEmail by remember { mutableStateOf(authState.backupEmail) }
-    var isEmailVerified by remember {
-        mutableStateOf(authState.isGoogleConnected && UserAuthManager.isValidEmail(authState.backupEmail))
-    }
-    var step2Error by remember { mutableStateOf<String?>(null) }
-
-    // Step 3 state
+    // Optional PIN & Biometric state after Google Sign-In
     var enableBiometric by remember { mutableStateOf(hasBiometricHw) }
     var pinDigits by remember { mutableStateOf("") }
-
-    val scope = rememberCoroutineScope()
 
     val googleSignInLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -108,23 +99,30 @@ fun WelcomeSetupScreen(
             val gEmail = account.email.orEmpty()
             val gPhoto = account.photoUrl?.toString().orEmpty()
 
-            step1GoogleError = null
-            if (fullName.isBlank()) {
-                fullName = gName
-            }
-            backupEmail = gEmail
-            isEmailVerified = true
+            googleError = null
+            connectedName = gName
+            connectedEmail = gEmail
             viewModel.onGoogleAccountConnected(gName, gEmail, gPhoto)
-            currentStep = 3
+            stage = OnboardingStage.SECURITY_PIN
         }.onFailure { err ->
             val msg = err.message ?: "Google Sign-In failed"
-            step1GoogleError = msg
+            googleError = msg
             viewModel.showToast(msg, ToastKind.WARN)
         }
     }
 
-    BackHandler(enabled = currentStep > 1) {
-        currentStep -= 1
+    BackHandler(enabled = stage != OnboardingStage.FEATURE_TOUR || pagerState.currentPage > 0) {
+        when (stage) {
+            OnboardingStage.SECURITY_PIN -> stage = OnboardingStage.WELCOME_CONNECT
+            OnboardingStage.WELCOME_CONNECT -> stage = OnboardingStage.FEATURE_TOUR
+            OnboardingStage.FEATURE_TOUR -> {
+                if (pagerState.currentPage > 0) {
+                    scope.launch {
+                        pagerState.animateScrollToPage(pagerState.currentPage - 1)
+                    }
+                }
+            }
+        }
     }
 
     Box(
@@ -149,17 +147,10 @@ fun WelcomeSetupScreen(
                 .align(Alignment.TopCenter),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top Progress & Header
-            OnboardingTopHeader(
-                step = currentStep,
-                onBack = if (currentStep > 1) ({ currentStep -= 1 }) else null
-            )
-
-            // Animated Step Content
             AnimatedContent(
-                targetState = currentStep,
+                targetState = stage,
                 transitionSpec = {
-                    if (targetState > initialState) {
+                    if (targetState.ordinal > initialState.ordinal) {
                         (slideInHorizontally { width -> width / 3 } + fadeIn(tween(240)))
                             .togetherWith(slideOutHorizontally { width -> -width / 3 } + fadeOut(tween(180)))
                     } else {
@@ -167,136 +158,138 @@ fun WelcomeSetupScreen(
                             .togetherWith(slideOutHorizontally { width -> width / 3 } + fadeOut(tween(180)))
                     }
                 },
-                label = "onboarding_step_transition",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) { step ->
-                when (step) {
-                    1 -> {
-                        OnboardingStep1Identity(
-                            fullName = fullName,
-                            onNameChange = { fullName = it },
-                            mobileDigits = mobileDigits,
-                            onMobileChange = { input ->
-                                val cleaned = input.filter { it.isDigit() }.take(10)
-                                if (cleaned != mobileDigits) {
-                                    mobileDigits = cleaned
-                                    isMobileVerified = false
-                                    otpCode = ""
+                label = "onboarding_stage_transition",
+                modifier = Modifier.fillMaxSize()
+            ) { currentStage ->
+                when (currentStage) {
+                    OnboardingStage.FEATURE_TOUR -> {
+                        OnboardingFeatureTourContent(
+                            pagerState = pagerState,
+                            onNextSlide = {
+                                if (pagerState.currentPage < 2) {
+                                    scope.launch {
+                                        pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                                    }
+                                } else {
+                                    stage = OnboardingStage.WELCOME_CONNECT
                                 }
                             },
-                            googleError = step1GoogleError,
+                            onSkipToWelcome = {
+                                stage = OnboardingStage.WELCOME_CONNECT
+                            }
+                        )
+                    }
+
+                    OnboardingStage.WELCOME_CONNECT -> {
+                        OnboardingWelcomeConnectScreen(
+                            googleError = googleError,
+                            onBackToTour = { stage = OnboardingStage.FEATURE_TOUR },
                             onContinueWithGoogle = {
-                                step1GoogleError = null
+                                googleError = null
                                 try {
                                     val client = UserAuthManager.buildGoogleSignInClient(context)
                                     googleSignInLauncher.launch(client.signInIntent)
                                 } catch (e: Exception) {
                                     val msg = e.message ?: "Could not launch Google Sign-In"
-                                    step1GoogleError = msg
+                                    googleError = msg
                                     viewModel.showToast(msg, ToastKind.ERROR)
                                 }
                             },
-                            onContinue = {
-                                step2Error = null
-                                currentStep = 2
-                            },
-                            onSkip = { viewModel.skipOnboardingSetup() }
-                        )
-                    }
-
-                    2 -> {
-                        val expectedLast4 = remember(mobileDigits) { mobileDigits.takeLast(4) }
-                        OnboardingStep2Verification(
-                            mobileDigits = mobileDigits,
-                            otpCode = otpCode,
-                            isMobileVerified = isMobileVerified,
-                            onOtpChange = { rawInput ->
-                                val cleaned = rawInput.filter { it.isDigit() }.take(4)
-                                otpCode = cleaned
-                                isMobileVerified = cleaned.length == 4 && expectedLast4.length == 4 && cleaned == expectedLast4
-                                if (isMobileVerified) {
-                                    step2Error = null
-                                }
-                            },
-                            backupEmail = backupEmail,
-                            onEmailChange = { newEmail ->
-                                if (newEmail != backupEmail) {
-                                    backupEmail = newEmail
-                                    isEmailVerified = false
-                                    step2Error = null
-                                }
-                            },
-                            isEmailVerified = isEmailVerified,
-                            onVerifyEmail = {
-                                if (UserAuthManager.isValidEmail(backupEmail)) {
-                                    isEmailVerified = true
-                                    step2Error = null
-                                } else {
-                                    isEmailVerified = false
-                                    step2Error = "Enter a valid email address (e.g. name@gmail.com)"
-                                }
-                            },
-                            errorMessage = step2Error,
-                            onNext = {
-                                when {
-                                    !isMobileVerified -> {
-                                        step2Error = "Please enter the last 4 digits of your mobile number to confirm"
-                                    }
-                                    !UserAuthManager.isValidEmail(backupEmail) -> {
-                                        step2Error = "Please enter a valid backup email address"
-                                    }
-                                    !isEmailVerified -> {
-                                        step2Error = "Please tap 'Verify' next to your backup email to confirm it"
-                                    }
-                                    else -> {
-                                        step2Error = null
-                                        currentStep = 3
-                                    }
-                                }
+                            onSkipSetupForNow = {
+                                viewModel.skipOnboardingSetup()
                             }
                         )
                     }
 
-                    else -> {
-                        OnboardingStep3Security(
-                            hasBiometricHw = hasBiometricHw,
-                            enableBiometric = enableBiometric,
-                            onBiometricToggle = { enableBiometric = it },
-                            pinDigits = pinDigits,
-                            onPinDigitTap = { digit ->
-                                if (pinDigits.length < 4) {
-                                    pinDigits += digit
+                    OnboardingStage.SECURITY_PIN -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White.copy(alpha = 0.1f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                        .clickable { stage = OnboardingStage.WELCOME_CONNECT },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
-                            },
-                            onPinBackspace = {
-                                if (pinDigits.isNotEmpty()) {
-                                    pinDigits = pinDigits.dropLast(1)
+
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF37D0A0).copy(alpha = 0.14f))
+                                        .border(1.dp, Color(0xFF37D0A0).copy(alpha = 0.35f), CircleShape)
+                                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = Color(0xFF4EE0B0),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Google Connected",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp,
+                                        color = Color(0xFF4EE0B0)
+                                    )
                                 }
-                            },
-                            onPinClear = { pinDigits = "" },
-                            onFinishWithPin = {
-                                viewModel.completeOnboardingSetup(
-                                    name = fullName.trim(),
-                                    mobile = "+91 $mobileDigits",
-                                    backupEmail = backupEmail.trim(),
-                                    pin = pinDigits,
-                                    enableAppLock = pinDigits.length == 4,
-                                    enableBiometric = enableBiometric
-                                )
-                            },
-                            onSkipPinAndFinish = {
-                                viewModel.completeOnboardingSetup(
-                                    name = fullName.trim(),
-                                    mobile = "+91 $mobileDigits",
-                                    backupEmail = backupEmail.trim(),
-                                    pin = "",
-                                    enableAppLock = false,
-                                    enableBiometric = false
-                                )
                             }
-                        )
+
+                            OnboardingStep3Security(
+                                hasBiometricHw = hasBiometricHw,
+                                enableBiometric = enableBiometric,
+                                onBiometricToggle = { enableBiometric = it },
+                                pinDigits = pinDigits,
+                                onPinDigitTap = { digit ->
+                                    if (pinDigits.length < 4) {
+                                        pinDigits += digit
+                                    }
+                                },
+                                onPinBackspace = {
+                                    if (pinDigits.isNotEmpty()) {
+                                        pinDigits = pinDigits.dropLast(1)
+                                    }
+                                },
+                                onPinClear = { pinDigits = "" },
+                                onFinishWithPin = {
+                                    viewModel.completeOnboardingSetup(
+                                        name = connectedName.trim(),
+                                        mobile = "",
+                                        backupEmail = connectedEmail.trim(),
+                                        pin = pinDigits,
+                                        enableAppLock = pinDigits.length == 4,
+                                        enableBiometric = enableBiometric
+                                    )
+                                },
+                                onSkipPinAndFinish = {
+                                    viewModel.completeOnboardingSetup(
+                                        name = connectedName.trim(),
+                                        mobile = "",
+                                        backupEmail = connectedEmail.trim(),
+                                        pin = "",
+                                        enableAppLock = false,
+                                        enableBiometric = false
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -305,205 +298,905 @@ fun WelcomeSetupScreen(
 }
 
 @Composable
-private fun OnboardingTopHeader(
-    step: Int,
-    onBack: (() -> Unit)?
+private fun OnboardingFeatureTourContent(
+    pagerState: androidx.compose.foundation.pager.PagerState,
+    onNextSlide: () -> Unit,
+    onSkipToWelcome: () -> Unit
 ) {
+    val isLastSlide = pagerState.currentPage == 2
+
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            .fillMaxSize()
             .padding(horizontal = 20.dp, vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Top navigation bar with back button and 3-pill step progress bar
+        // Top Header with Brand Badge & "Skip" Action on Slides 1-2
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            if (onBack != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.1f))
-                        .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                        .clickable { onBack() },
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(Color(0xFF37D0A0), Color(0xFF0B6B54))
+                            )
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(11.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back",
+                        imageVector = Icons.Default.AccountBalanceWallet,
+                        contentDescription = "Pocket Manager",
                         tint = Color.White,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = "Pocket Manager",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Personal & Business Finance OS",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 11.sp,
+                        color = Color(0xFF9AC0B5)
+                    )
+                }
+            }
+
+            if (!isLastSlide) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.1f))
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                        .clickable { onSkipToWelcome() }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .testTag("onboarding_tour_skip_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Skip",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        color = Color(0xFF4EE0B0)
                     )
                 }
             } else {
-                Spacer(modifier = Modifier.size(38.dp))
+                Spacer(modifier = Modifier.width(56.dp))
             }
+        }
 
+        // Interactive 3-Slide HorizontalPager
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(vertical = 12.dp)
+        ) { page ->
+            when (page) {
+                0 -> FeatureTourSlidePage(
+                    badgeText = "ALL-IN-ONE FINANCE & MULTI-PROFILE",
+                    headline = "Track Every Rupee Across Personal & Business",
+                    subtitle = "Manage separate isolated profiles, smart categories, and daily budgets effortlessly.",
+                    illustration = { Slide1MultiProfileIllustration() }
+                )
+
+                1 -> FeatureTourSlidePage(
+                    badgeText = "DEBTS, SPLIT BILLS & SMART REMINDERS",
+                    headline = "Never Miss a Due Date or Shared Expense",
+                    subtitle = "Track money you lend or owe, split group bills fairly, and reach your savings goals faster.",
+                    illustration = { Slide2DebtsSplitGoalsIllustration() }
+                )
+
+                else -> FeatureTourSlidePage(
+                    badgeText = "100% OFFLINE PRIVACY & GOOGLE DRIVE BACKUP",
+                    headline = "Your Data Stays Yours — Private & Encrypted",
+                    subtitle = "Works 100% offline with PIN & Fingerprint lock, plus one-tap private backup to your own Google Drive.",
+                    illustration = { Slide3PrivacyCloudBackupIllustration() }
+                )
+            }
+        }
+
+        // Bottom Controls: Animated Page Indicator Dots + Next / Get Started Button
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                for (i in 1..3) {
-                    val active = i == step
-                    val completed = i < step
+                repeat(3) { index ->
+                    val isSelected = pagerState.currentPage == index
+                    val pillWidth by animateDpAsState(
+                        targetValue = if (isSelected) 30.dp else 9.dp,
+                        animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
+                        label = "pager_dot_width"
+                    )
                     Box(
                         modifier = Modifier
-                            .height(6.dp)
-                            .width(if (active) 28.dp else 12.dp)
+                            .height(9.dp)
+                            .width(pillWidth)
                             .clip(CircleShape)
                             .background(
-                                when {
-                                    active -> Color(0xFF37D0A0)
-                                    completed -> Color(0xFF37D0A0).copy(alpha = 0.55f)
-                                    else -> Color.White.copy(alpha = 0.18f)
-                                }
+                                if (isSelected) Color(0xFF37D0A0)
+                                else Color.White.copy(alpha = 0.22f)
                             )
                     )
                 }
             }
 
-            Text(
-                text = "$step/3",
-                fontFamily = SpaceGroteskFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                color = Color(0xFF4EE0B0),
-                modifier = Modifier.width(38.dp),
-                textAlign = TextAlign.End
-            )
-        }
-
-        if (step == 1) {
-            Spacer(modifier = Modifier.height(16.dp))
             Box(
                 modifier = Modifier
-                    .size(64.dp)
+                    .fillMaxWidth()
+                    .height(54.dp)
                     .shadow(
-                        elevation = 16.dp,
-                        shape = RoundedCornerShape(20.dp),
+                        elevation = 10.dp,
+                        shape = CircleShape,
                         ambientColor = Color(0xFF37D0A0),
                         spotColor = Color(0xFF37D0A0)
                     )
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(CircleShape)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(Color(0xFF37D0A0), Color(0xFF12866A))
+                        )
+                    )
+                    .clickable { onNextSlide() }
+                    .testTag("onboarding_tour_next_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (isLastSlide) "Get Started" else "Next",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.5.sp,
+                        color = Color(0xFF041712)
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = null,
+                        tint = Color(0xFF041712),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeatureTourSlidePage(
+    badgeText: String,
+    headline: String,
+    subtitle: String,
+    illustration: @Composable () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        // Feature Highlight Illustration Card
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(26.dp))
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.11f),
+                            Color.White.copy(alpha = 0.05f)
+                        )
+                    )
+                )
+                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(26.dp))
+                .padding(18.dp)
+        ) {
+            illustration()
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+
+        // Pill Badge
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(Color(0xFF37D0A0).copy(alpha = 0.14f))
+                .border(1.dp, Color(0xFF37D0A0).copy(alpha = 0.32f), CircleShape)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = badgeText,
+                fontFamily = SpaceGroteskFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.5.sp,
+                letterSpacing = 0.8.sp,
+                color = Color(0xFF4EE0B0)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Text(
+            text = headline,
+            fontFamily = SoraFontFamily,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 23.sp,
+            lineHeight = 30.sp,
+            color = Color.White,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text(
+            text = subtitle,
+            fontFamily = PlusJakartaFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 13.5.sp,
+            lineHeight = 20.sp,
+            color = Color(0xFFB3CEC5),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
+    }
+}
+
+@Composable
+private fun Slide1MultiProfileIllustration() {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Isolated Workspace Switcher Preview
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF0B6B54))
+                    .border(1.dp, Color(0xFF4EE0B0).copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Person,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column {
+                    Text(
+                        text = "Personal",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Active Workspace",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 10.sp,
+                        color = Color(0xFFB9F3DF)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Storefront,
+                    contentDescription = null,
+                    tint = Color(0xFF4EE0B0),
+                    modifier = Modifier.size(16.dp)
+                )
+                Column {
+                    Text(
+                        text = "Business",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Isolated Ledger",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 10.sp,
+                        color = Color(0xFFA7C4BC)
+                    )
+                }
+            }
+        }
+
+        // Daily Income & Expense Summary Row
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF071B15))
+                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "MONTHLY INFLOW",
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    color = Color(0xFF9AC0B5)
+                )
+                Text(
+                    text = "+₹68,500",
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp,
+                    color = Color(0xFF4EE0B0)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(30.dp)
+                    .background(Color.White.copy(alpha = 0.14f))
+            )
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "SMART BUDGET SPENT",
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    color = Color(0xFF9AC0B5)
+                )
+                Text(
+                    text = "-₹19,240",
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp,
+                    color = Color(0xFFF6B955)
+                )
+            }
+        }
+
+        // Smart Categories Preview Chips
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TourFeatureChip(
+                icon = Icons.Default.Restaurant,
+                label = "Food & Dining",
+                accent = Color(0xFF37D0A0),
+                modifier = Modifier.weight(1f)
+            )
+            TourFeatureChip(
+                icon = Icons.Default.Celebration,
+                label = "Events & Bills",
+                accent = Color(0xFFE8A33D),
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun Slide2DebtsSplitGoalsIllustration() {
+    Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+        // Debt / Receivable Alert Card
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(15.dp))
+                .background(Color(0xFF071B15))
+                .border(1.dp, Color(0xFF37D0A0).copy(alpha = 0.3f), RoundedCornerShape(15.dp))
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF37D0A0).copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.NotificationsActive,
+                        contentDescription = null,
+                        tint = Color(0xFF4EE0B0),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = "Receivable Due Alert",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Rahul · WhatsApp & SMS reminder ready",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 10.5.sp,
+                        color = Color(0xFFA7C4BC)
+                    )
+                }
+            }
+            Text(
+                text = "₹4,500",
+                fontFamily = SpaceGroteskFontFamily,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 14.sp,
+                color = Color(0xFF4EE0B0)
+            )
+        }
+
+        // Group Split Settlement Card
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(15.dp))
+                .background(Color.White.copy(alpha = 0.07f))
+                .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(15.dp))
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFFE8A33D).copy(alpha = 0.2f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Groups,
+                        contentDescription = null,
+                        tint = Color(0xFFF6B955),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = "Weekend Trip Split",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "4 friends · Exact per-member shares",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 10.5.sp,
+                        color = Color(0xFFA7C4BC)
+                    )
+                }
+            }
+            Text(
+                text = "Settled ✓",
+                fontFamily = PlusJakartaFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.5.sp,
+                color = Color(0xFFF6B955)
+            )
+        }
+
+        // Savings Goal Progress Bar Card
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(15.dp))
+                .background(Color.White.copy(alpha = 0.07f))
+                .border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(15.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Savings Goal · Emergency Fund",
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    color = Color.White
+                )
+                Text(
+                    text = "82%",
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 12.sp,
+                    color = Color(0xFF4EE0B0)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.14f))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.82f)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(Color(0xFF37D0A0), Color(0xFF0B6B54))
+                            )
+                        )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Slide3PrivacyCloudBackupIllustration() {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Offline & Biometric Lock Card
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF071B15))
+                .border(1.dp, Color(0xFF37D0A0).copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(Color(0xFF37D0A0), Color(0xFF0B6B54))
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Fingerprint,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "PIN & Biometric App Lock",
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    color = Color.White
+                )
+                Text(
+                    text = "100% local SQLite storage — works offline with zero ads or tracking",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 11.sp,
+                    color = Color(0xFFA7C4BC)
+                )
+            }
+        }
+
+        // Private Google Drive appDataFolder Card
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color.White.copy(alpha = 0.08f))
+                .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(Color(0xFF37D0A0).copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CloudDone,
+                    contentDescription = null,
+                    tint = Color(0xFF4EE0B0),
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Private Google Drive Backup",
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.5.sp,
+                    color = Color.White
+                )
+                Text(
+                    text = "Encrypted hidden appDataFolder sync & 1-tap restore across devices",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 11.sp,
+                    color = Color(0xFFA7C4BC)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TourFeatureChip(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White.copy(alpha = 0.07f))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(15.dp)
+        )
+        Text(
+            text = label,
+            fontFamily = PlusJakartaFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 11.5.sp,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun OnboardingWelcomeConnectScreen(
+    googleError: String?,
+    onBackToTour: () -> Unit,
+    onContinueWithGoogle: () -> Unit,
+    onSkipSetupForNow: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        // Top Bar with Back Button to Feature Tour
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.1f))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    .clickable { onBackToTour() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to feature tour",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color(0xFF37D0A0).copy(alpha = 0.14f))
+                    .border(1.dp, Color(0xFF37D0A0).copy(alpha = 0.32f), CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.VerifiedUser,
+                    contentDescription = null,
+                    tint = Color(0xFF4EE0B0),
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "Ready to Launch",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = Color(0xFF4EE0B0)
+                )
+            }
+        }
+
+        // Center Brand Hero Section
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(76.dp)
+                    .shadow(
+                        elevation = 18.dp,
+                        shape = RoundedCornerShape(24.dp),
+                        ambientColor = Color(0xFF37D0A0),
+                        spotColor = Color(0xFF37D0A0)
+                    )
+                    .clip(RoundedCornerShape(24.dp))
                     .background(
                         Brush.linearGradient(
                             colors = listOf(Color(0xFF37D0A0), Color(0xFF0B6B54))
                         )
                     )
-                    .border(1.5.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(20.dp)),
+                    .border(1.5.dp, Color.White.copy(alpha = 0.32f), RoundedCornerShape(24.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.AccountBalanceWallet,
                     contentDescription = "Pocket Manager Emblem",
                     tint = Color.White,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(38.dp)
                 )
             }
-            Spacer(modifier = Modifier.height(12.dp))
+
+            Spacer(modifier = Modifier.height(16.dp))
+
             Text(
                 text = "Pocket Manager",
                 fontFamily = SoraFontFamily,
                 fontWeight = FontWeight.ExtraBold,
-                fontSize = 24.sp,
+                fontSize = 27.sp,
                 color = Color.White
             )
-            Spacer(modifier = Modifier.height(3.dp))
+
+            Spacer(modifier = Modifier.height(6.dp))
+
             Text(
-                text = "Smart Personal & Business Finance",
+                text = "Your complete offline-first Personal & Business Finance OS",
                 fontFamily = PlusJakartaFontFamily,
                 fontWeight = FontWeight.Medium,
-                fontSize = 13.sp,
-                color = Color(0xFFA7C4BC)
+                fontSize = 13.5.sp,
+                color = Color(0xFFB3CEC5),
+                textAlign = TextAlign.Center
             )
         }
-    }
-}
 
-@Composable
-private fun OnboardingStep1Identity(
-    fullName: String,
-    onNameChange: (String) -> Unit,
-    mobileDigits: String,
-    onMobileChange: (String) -> Unit,
-    googleError: String?,
-    onContinueWithGoogle: () -> Unit,
-    onContinue: () -> Unit,
-    onSkip: () -> Unit
-) {
-    val isValid = fullName.trim().length >= 2 && mobileDigits.length == 10
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(top = 8.dp),
-        contentAlignment = Alignment.BottomCenter
-    ) {
+        // Streamlined Bottom Welcome Card (ONLY 2 Clean Options)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp))
                 .background(Color(0xFFF8FAF9))
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
-                    text = "Get started with your identity",
+                    text = "Choose how you want to start",
                     fontFamily = SoraFontFamily,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     fontSize = 19.sp,
                     color = Color(0xFF0B1F1A)
                 )
                 Text(
-                    text = "Connect your Google account in 1 tap or register with your mobile number.",
+                    text = "Sign in with Google for 1-tap private Drive backup, or start immediately in local offline mode.",
                     fontFamily = PlusJakartaFontFamily,
-                    fontSize = 12.5.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
                     color = Color(0xFF526660)
                 )
             }
 
-            // Sleek Prominent "Continue with Google" Pill Button
+            // Option 1: Primary Prominent "Continue with Google" Button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
-                    .shadow(3.dp, CircleShape)
+                    .height(56.dp)
+                    .shadow(6.dp, CircleShape)
                     .clip(CircleShape)
-                    .background(Color.White)
-                    .border(1.2.dp, Color(0xFF0B6B54).copy(alpha = 0.35f), CircleShape)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(Color(0xFF12866A), Color(0xFF0B6B54))
+                        )
+                    )
                     .clickable { onContinueWithGoogle() }
-                    .padding(horizontal = 18.dp)
+                    .padding(horizontal = 20.dp)
                     .testTag("onboarding_continue_google_button"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
+                        .size(28.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFE6F4F0)),
+                        .background(Color.White),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = "G",
                         fontFamily = SoraFontFamily,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         color = Color(0xFF0B6B54)
                     )
                 }
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Text(
                     text = "Continue with Google",
                     fontFamily = SoraFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.5.sp,
-                    color = Color(0xFF0B1F1A)
+                    fontSize = 15.5.sp,
+                    color = Color.White
                 )
             }
 
@@ -512,703 +1205,30 @@ private fun OnboardingStep1Identity(
                     text = googleError,
                     fontFamily = PlusJakartaFontFamily,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.5.sp,
-                    color = Color(0xFFD9383A)
+                    fontSize = 12.sp,
+                    color = Color(0xFFD9383A),
+                    textAlign = TextAlign.Center
                 )
             }
 
-            // Clean "OR" Divider
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                HorizontalDivider(
-                    modifier = Modifier.weight(1f),
-                    color = Color(0xFFD5E0DC)
-                )
-                Text(
-                    text = "OR",
-                    fontFamily = PlusJakartaFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    letterSpacing = 1.sp,
-                    color = Color(0xFF7A8E87)
-                )
-                HorizontalDivider(
-                    modifier = Modifier.weight(1f),
-                    color = Color(0xFFD5E0DC)
-                )
-            }
-
-            // Full Name Field
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "FULL NAME",
-                    fontFamily = PlusJakartaFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    letterSpacing = 0.8.sp,
-                    color = Color(0xFF3E544D)
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White)
-                        .border(
-                            width = 1.2.dp,
-                            color = if (fullName.trim().length >= 2) Color(0xFF0B6B54) else Color(0xFFD5E0DC),
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Person,
-                        contentDescription = null,
-                        tint = Color(0xFF0B6B54),
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (fullName.isEmpty()) {
-                            Text(
-                                text = "Enter your full name",
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 14.sp,
-                                color = Color(0xFF94A6A0),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = fullName,
-                            onValueChange = { raw ->
-                                val chars = raw.toCharArray()
-                                var capWord = true
-                                for (i in chars.indices) {
-                                    val ch = chars[i]
-                                    if (ch.isWhitespace()) {
-                                        capWord = true
-                                    } else if (capWord) {
-                                        if (ch.isLowerCase()) chars[i] = ch.titlecaseChar()
-                                        capWord = false
-                                    }
-                                }
-                                onNameChange(String(chars))
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Words,
-                                keyboardType = KeyboardType.Text
-                            ),
-                            textStyle = TextStyle(
-                                fontFamily = PlusJakartaFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.5.sp,
-                                color = Color(0xFF0B1F1A)
-                            ),
-                            cursorBrush = SolidColor(Color(0xFF0B6B54)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("onboarding_name_input")
-                        )
-                    }
-                    if (fullName.trim().length >= 2) {
-                        Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = "Valid name",
-                            tint = Color(0xFF12866A),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            // Mobile Number Field with Fixed +91 Chip and 0/10 Counter
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "MOBILE NUMBER",
-                        fontFamily = PlusJakartaFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                        letterSpacing = 0.8.sp,
-                        color = Color(0xFF3E544D)
-                    )
-                    Text(
-                        text = "${mobileDigits.length}/10",
-                        fontFamily = SpaceGroteskFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.5.sp,
-                        color = if (mobileDigits.length == 10) Color(0xFF0B6B54) else Color(0xFF6C807A)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White)
-                        .border(
-                            width = 1.2.dp,
-                            color = if (mobileDigits.length == 10) Color(0xFF0B6B54) else Color(0xFFD5E0DC),
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // Fixed +91 Prefix Chip
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(Color(0xFFE6F4F0))
-                            .border(1.dp, Color(0xFF0B6B54).copy(alpha = 0.25f), RoundedCornerShape(9.dp))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PhoneAndroid,
-                            contentDescription = null,
-                            tint = Color(0xFF0B6B54),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "+91",
-                            fontFamily = SpaceGroteskFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
-                            color = Color(0xFF0B6B54)
-                        )
-                    }
-
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (mobileDigits.isEmpty()) {
-                            Text(
-                                text = "10-digit mobile number",
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 14.sp,
-                                color = Color(0xFF94A6A0),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = mobileDigits,
-                            onValueChange = onMobileChange,
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.None,
-                                keyboardType = KeyboardType.Phone
-                            ),
-                            textStyle = TextStyle(
-                                fontFamily = SpaceGroteskFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.5.sp,
-                                letterSpacing = 1.1.sp,
-                                color = Color(0xFF0B1F1A)
-                            ),
-                            cursorBrush = SolidColor(Color(0xFF0B6B54)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("onboarding_mobile_input")
-                        )
-                    }
-
-                    if (mobileDigits.length == 10) {
-                        Icon(
-                            imageVector = Icons.Default.CheckCircle,
-                            contentDescription = "10 digits entered",
-                            tint = Color(0xFF12866A),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // Primary Pill Button "Continue →"
+            // Option 2: Secondary Subtle "Skip setup for now" Button
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(50.dp)
                     .clip(CircleShape)
-                    .background(
-                        if (isValid) {
-                            Brush.horizontalGradient(
-                                colors = listOf(Color(0xFF12866A), Color(0xFF0B6B54))
-                            )
-                        } else {
-                            Brush.horizontalGradient(
-                                colors = listOf(Color(0xFFD5E0DC), Color(0xFFC8D6D1))
-                            )
-                        }
-                    )
-                    .clickable(enabled = isValid) { onContinue() }
-                    .testTag("onboarding_continue_step1"),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Continue",
-                        fontFamily = SoraFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = if (isValid) Color.White else Color(0xFF7A8E87)
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = null,
-                        tint = if (isValid) Color.White else Color(0xFF7A8E87),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            // Subtle "Skip setup" text button
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(CircleShape)
-                    .clickable { onSkip() }
-                    .padding(vertical = 8.dp)
+                    .background(Color(0xFFEAF2EF))
+                    .border(1.dp, Color(0xFFD0DFDA), CircleShape)
+                    .clickable { onSkipSetupForNow() }
                     .testTag("onboarding_skip_button"),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "Skip setup for now",
-                    fontFamily = PlusJakartaFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    color = Color(0xFF526660)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun OnboardingStep2Verification(
-    mobileDigits: String,
-    otpCode: String,
-    isMobileVerified: Boolean,
-    onOtpChange: (String) -> Unit,
-    backupEmail: String,
-    onEmailChange: (String) -> Unit,
-    isEmailVerified: Boolean,
-    onVerifyEmail: () -> Unit,
-    errorMessage: String?,
-    onNext: () -> Unit
-) {
-    val formattedMobile = remember(mobileDigits) {
-        if (mobileDigits.length == 10) {
-            "+91 ${mobileDigits.substring(0, 5)} ${mobileDigits.substring(5, 10)}"
-        } else {
-            "+91 $mobileDigits"
-        }
-    }
-    val expectedLast4 = remember(mobileDigits) { mobileDigits.takeLast(4) }
-    val hasOtpMismatch = otpCode.length == 4 && !isMobileVerified
-    val isEmailFormatValid = remember(backupEmail) { UserAuthManager.isValidEmail(backupEmail) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = "Verification & Backup Email",
-                fontFamily = SoraFontFamily,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 21.sp,
-                color = Color.White
-            )
-            Text(
-                text = "Confirm your number and link a backup email for safe offline data recovery.",
-                fontFamily = PlusJakartaFontFamily,
-                fontSize = 12.5.sp,
-                color = Color(0xFFA7C4BC)
-            )
-        }
-
-        // Card 1: Mobile Verification Card
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFFF8FAF9))
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(Color(0xFFE6F4F0)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Sms,
-                            contentDescription = null,
-                            tint = Color(0xFF0B6B54),
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "Mobile Verification",
-                            fontFamily = SoraFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.5.sp,
-                            color = Color(0xFF0B1F1A)
-                        )
-                        Text(
-                            text = formattedMobile,
-                            fontFamily = SpaceGroteskFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp,
-                            color = Color(0xFF435952)
-                        )
-                    }
-                }
-
-                // Status Pill
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(
-                            if (isMobileVerified) Color(0xFFDDF5EC) else Color(0xFFFFF3DC)
-                        )
-                        .border(
-                            1.dp,
-                            if (isMobileVerified) Color(0xFF12866A).copy(alpha = 0.35f) else Color(0xFFE39A2C).copy(alpha = 0.4f),
-                            CircleShape
-                        )
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = if (isMobileVerified) "Verified ✓" else "Pending",
-                        fontFamily = PlusJakartaFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                        color = if (isMobileVerified) Color(0xFF0B6B54) else Color(0xFFB46B08)
-                    )
-                }
-            }
-
-            Text(
-                text = "Enter the last 4 digits of your mobile number to confirm",
-                fontFamily = PlusJakartaFontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 12.sp,
-                color = Color(0xFF435952)
-            )
-
-            // Interactive 4-Digit Numeric Input backing the 4 styled digit boxes
-            BasicTextField(
-                value = otpCode,
-                onValueChange = onOtpChange,
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("onboarding_otp_input"),
-                decorationBox = {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        for (i in 0 until 4) {
-                            val ch = otpCode.getOrNull(i)?.toString().orEmpty()
-                            val filled = ch.isNotEmpty()
-                            val activeSlot = otpCode.length == i
-                            val borderColor = when {
-                                hasOtpMismatch -> Color(0xFFD9383A)
-                                isMobileVerified -> Color(0xFF12866A)
-                                filled || activeSlot -> Color(0xFF0B6B54)
-                                else -> Color(0xFFD5E0DC)
-                            }
-                            val bgColor = when {
-                                hasOtpMismatch -> Color(0xFFFFF1F1)
-                                isMobileVerified -> Color(0xFFEAF7F2)
-                                filled -> Color(0xFFF2F9F6)
-                                else -> Color.White
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(52.dp)
-                                    .clip(RoundedCornerShape(13.dp))
-                                    .background(bgColor)
-                                    .border(
-                                        width = if (filled || activeSlot || hasOtpMismatch) 1.5.dp else 1.dp,
-                                        color = borderColor,
-                                        shape = RoundedCornerShape(13.dp)
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (filled) ch else "•",
-                                    fontFamily = SpaceGroteskFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 20.sp,
-                                    color = when {
-                                        hasOtpMismatch -> Color(0xFFD9383A)
-                                        filled -> Color(0xFF0B6B54)
-                                        else -> Color(0xFFB0C0BB)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            )
-
-            if (hasOtpMismatch) {
-                Text(
-                    text = "Digits don't match your number (expected ending in $expectedLast4)",
-                    fontFamily = PlusJakartaFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.5.sp,
-                    color = Color(0xFFD9383A)
-                )
-            } else if (isMobileVerified) {
-                Text(
-                    text = "Mobile number confirmed ✓",
-                    fontFamily = PlusJakartaFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.5.sp,
-                    color = Color(0xFF0B6B54)
-                )
-            }
-        }
-
-        // Card 2: Backup Email Card
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFFF8FAF9))
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(Color(0xFFE6F4F0)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MarkEmailRead,
-                            contentDescription = null,
-                            tint = Color(0xFF0B6B54),
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "Backup Email",
-                            fontFamily = SoraFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.5.sp,
-                            color = Color(0xFF0B1F1A)
-                        )
-                        Text(
-                            text = "For JSON & PDF backup recovery",
-                            fontFamily = PlusJakartaFontFamily,
-                            fontSize = 11.5.sp,
-                            color = Color(0xFF526660)
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (isEmailVerified) Color(0xFFDDF5EC) else Color(0xFFFFF3DC))
-                        .border(
-                            1.dp,
-                            if (isEmailVerified) Color(0xFF12866A).copy(alpha = 0.35f) else Color(0xFFE39A2C).copy(alpha = 0.4f),
-                            CircleShape
-                        )
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (isEmailVerified) "Verified ✓" else "Pending",
-                        fontFamily = PlusJakartaFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                        color = if (isEmailVerified) Color(0xFF0B6B54) else Color(0xFFB46B08)
-                    )
-                }
-            }
-
-            // Email Input + Inline Verify Button
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.White)
-                    .border(
-                        width = 1.2.dp,
-                        color = if (isEmailVerified) Color(0xFF0B6B54) else Color(0xFFD5E0DC),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                    .padding(start = 12.dp, end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Email,
-                    contentDescription = null,
-                    tint = Color(0xFF0B6B54),
-                    modifier = Modifier.size(18.dp)
-                )
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (backupEmail.isEmpty()) {
-                        Text(
-                            text = "you@gmail.com",
-                            fontFamily = PlusJakartaFontFamily,
-                            fontSize = 13.5.sp,
-                            color = Color(0xFF94A6A0),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    BasicTextField(
-                        value = backupEmail,
-                        onValueChange = onEmailChange,
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.None,
-                            keyboardType = KeyboardType.Email
-                        ),
-                        textStyle = TextStyle(
-                            fontFamily = PlusJakartaFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.5.sp,
-                            color = Color(0xFF0B1F1A)
-                        ),
-                        cursorBrush = SolidColor(Color(0xFF0B6B54)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("onboarding_email_input")
-                    )
-                }
-
-                val canTapVerify = isEmailFormatValid && !isEmailVerified
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            when {
-                                isEmailVerified -> Color(0xFFDDF5EC)
-                                isEmailFormatValid -> Color(0xFF0B6B54)
-                                else -> Color(0xFFD5E0DC)
-                            }
-                        )
-                        .clickable(enabled = canTapVerify) { onVerifyEmail() }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                        .testTag("onboarding_verify_email_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (isEmailVerified) "Verified ✓" else "Verify",
-                        fontFamily = PlusJakartaFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = when {
-                            isEmailVerified -> Color(0xFF0B6B54)
-                            isEmailFormatValid -> Color.White
-                            else -> Color(0xFF7A8E87)
-                        }
-                    )
-                }
-            }
-
-            if (!errorMessage.isNullOrBlank()) {
-                Text(
-                    text = errorMessage,
-                    fontFamily = PlusJakartaFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.5.sp,
-                    color = Color(0xFFD9383A)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-
-        // Full-Width "Next: Security Setup →" Pill Button
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(Color(0xFF37D0A0), Color(0xFF12866A))
-                    )
-                )
-                .clickable { onNext() }
-                .testTag("onboarding_next_step2"),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Next: Security Setup",
                     fontFamily = SoraFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                    color = Color(0xFF041712)
-                )
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = null,
-                    tint = Color(0xFF041712),
-                    modifier = Modifier.size(18.dp)
+                    fontSize = 14.sp,
+                    color = Color(0xFF28423B)
                 )
             }
         }
