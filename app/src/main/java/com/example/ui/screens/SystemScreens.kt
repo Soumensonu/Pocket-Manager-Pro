@@ -617,6 +617,76 @@ fun SettingsScreen(
                         )
                     }
                 }
+
+                // 1-Tap Send Backup to Email Banner inside User Profile & App Lock Card
+                val effectiveBackupEmail = auth.backupEmail.ifBlank { st.profileEmail }.trim()
+                val lastEmailedLabel = if (auth.lastBackupSentAt.isNotBlank()) {
+                    "Last emailed: ${auth.lastBackupSentAt}"
+                } else {
+                    "Never emailed yet"
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.brand50.copy(alpha = 0.7f))
+                        .border(1.dp, c.brand600.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.brand600),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ForwardToInbox,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.padding(end = 8.dp)) {
+                            Text(
+                                text = if (effectiveBackupEmail.isNotBlank()) effectiveBackupEmail else "No backup email set",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = c.ink900
+                            )
+                            Text(
+                                text = "$lastEmailedLabel · ${state.activeProfile.name} profile",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 11.sp,
+                                color = c.ink600
+                            )
+                        }
+                    }
+                    PocketBtn(
+                        text = "Send Backup to Email",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.PRIMARY,
+                        testTag = "send_backup_email_top_button",
+                        onClick = {
+                            viewModel.sendBackupToEmail(context) {
+                                editUserName = auth.userName.ifBlank { st.profileName }
+                                editUserMobile = auth.mobileNumber.ifBlank { st.profilePhone }
+                                editUserEmail = auth.backupEmail.ifBlank { st.profileEmail }
+                                identityError = null
+                                editIdentityModalOpen = true
+                            }
+                        }
+                    )
+                }
             }
         }
 
@@ -1369,7 +1439,42 @@ fun SettingsScreen(
 
         // Backup & Restore (JSON)
         Panel {
-            PanelHead(title = "Backup & restore (JSON)", sub = "Save a complete snapshot to your device or restore from a JSON file")
+            PanelHead(title = "Backup & restore (JSON)", sub = "Save a complete snapshot to your device, email it to your backup inbox, or restore from a JSON file")
+            val savedBackupEmail = auth.backupEmail.ifBlank { st.profileEmail }.trim()
+            val backupStatusLine = buildString {
+                if (savedBackupEmail.isNotBlank()) {
+                    append("Recipient: $savedBackupEmail · ")
+                } else {
+                    append("No backup email set · ")
+                }
+                if (auth.lastBackupSentAt.isNotBlank()) {
+                    append("Last emailed: ${auth.lastBackupSentAt}")
+                } else {
+                    append("Never emailed yet")
+                }
+            }
+            SettingsRow(
+                title = "Send Backup to Email (${state.activeProfile.name})",
+                sub = backupStatusLine,
+                right = {
+                    PocketBtn(
+                        text = "Send Backup to Email",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.PRIMARY,
+                        testTag = "send_backup_to_email_button",
+                        onClick = {
+                            viewModel.sendBackupToEmail(context) {
+                                editUserName = auth.userName.ifBlank { st.profileName }
+                                editUserMobile = auth.mobileNumber.ifBlank { st.profilePhone }
+                                editUserEmail = auth.backupEmail.ifBlank { st.profileEmail }
+                                identityError = null
+                                editIdentityModalOpen = true
+                            }
+                        }
+                    )
+                }
+            )
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
             SettingsRow(
                 title = "Save JSON backup to device",
                 sub = "Includes all accounts, transactions, budgets, splits, debts, goals, tasks and notes",

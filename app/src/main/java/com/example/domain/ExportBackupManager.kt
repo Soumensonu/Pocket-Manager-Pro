@@ -60,6 +60,31 @@ object ExportBackupManager {
         return root.toString()
     }
 
+    suspend fun createEmailBackupFile(
+        cacheDir: java.io.File,
+        dao: PocketDao,
+        profileName: String,
+        today: String
+    ): java.io.File {
+        val safeProfName = profileName.trim().ifBlank { "Personal" }
+            .replace(" ", "_")
+            .replace(Regex("[^A-Za-z0-9_-]"), "")
+            .ifBlank { "Personal" }
+        val filename = "PocketManager_${safeProfName}_Backup_${today}.json"
+        val jsonContent = exportBackupJson(dao)
+        val outFile = java.io.File(cacheDir, filename)
+        outFile.writeText(jsonContent, Charsets.UTF_8)
+        return outFile
+    }
+
+    fun formatBackupTimestamp(): String {
+        return try {
+            SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US).format(Date())
+        } catch (_: Exception) {
+            FormatUtils.todayStr()
+        }
+    }
+
     private fun csvCell(v: Any?): String {
         val s = v?.toString() ?: ""
         return if (s.contains(",") || s.contains("\"") || s.contains("\n")) {

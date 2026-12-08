@@ -13,7 +13,8 @@ data class UserAuthState(
     val backupEmail: String = "",
     val appLockEnabled: Boolean = false,
     val securityPin: String = "",
-    val biometricEnabled: Boolean = true
+    val biometricEnabled: Boolean = true,
+    val lastBackupSentAt: String = ""
 ) {
     val hasValidPin: Boolean
         get() = securityPin.length == 4 && securityPin.all { it.isDigit() }
@@ -33,8 +34,17 @@ class UserAuthManager private constructor(private val appContext: Context) {
             backupEmail = prefs.getString(KEY_BACKUP_EMAIL, "").orEmpty(),
             appLockEnabled = lockEnabled,
             securityPin = pin,
-            biometricEnabled = prefs.getBoolean(KEY_BIOMETRIC_ENABLED, true)
+            biometricEnabled = prefs.getBoolean(KEY_BIOMETRIC_ENABLED, true),
+            lastBackupSentAt = prefs.getString(KEY_LAST_BACKUP_SENT_AT, "").orEmpty()
         )
+    }
+
+    @Synchronized
+    fun updateLastBackupSentAt(timestamp: String): UserAuthState {
+        prefs.edit()
+            .putString(KEY_LAST_BACKUP_SENT_AT, timestamp.trim())
+            .apply()
+        return getAuthState()
     }
 
     @Synchronized
@@ -127,6 +137,7 @@ class UserAuthManager private constructor(private val appContext: Context) {
         private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
         private const val KEY_SECURITY_PIN = "security_pin"
         private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
+        private const val KEY_LAST_BACKUP_SENT_AT = "last_backup_sent_at"
 
         private val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
 

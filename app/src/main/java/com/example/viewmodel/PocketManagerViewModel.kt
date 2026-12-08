@@ -2163,6 +2163,62 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun sendBackupToEmail(context: Context, onMissingEmail: (() -> Unit)? = null) {
+        val currentAuth = _userAuth.value
+        val fallbackEmail = uiState.value.settings.profileEmail.trim()
+        val targetEmail = currentAuth.backupEmail.trim().ifBlank { fallbackEmail }
+
+        if (targetEmail.isBlank() || !UserAuthManager.isValidEmail(targetEmail)) {
+            showToast("Please set a Backup Email first", ToastKind.WARN)
+            onMissingEmail?.invoke()
+            return
+        }
+
+        val activeProf = _activeProfile.value
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val today = FormatUtils.todayStr()
+                val backupFile = ExportBackupManager.createEmailBackupFile(
+                    cacheDir = context.cacheDir,
+                    dao = dao,
+                    profileName = activeProf.name,
+                    today = today
+                )
+                val uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    backupFile
+                )
+                val nowFormatted = ExportBackupManager.formatBackupTimestamp()
+
+                withContext(Dispatchers.Main) {
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_EMAIL, arrayOf(targetEmail))
+                        putExtra(Intent.EXTRA_SUBJECT, "Pocket Manager Backup (${activeProf.name}) - $today")
+                        putExtra(
+                            Intent.EXTRA_TEXT,
+                            "Attached is the JSON backup for your Pocket Manager profile (${activeProf.name}). Save this email to restore your records anytime."
+                        )
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(
+                        Intent.createChooser(intent, "Send Backup to Email").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                    _userAuth.value = userAuthManager.updateLastBackupSentAt(nowFormatted)
+                    showToast("Backup ready to send to $targetEmail")
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    showToast(e.message ?: "Could not launch email app", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
     fun writeBackupToUri(context: Context, uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
