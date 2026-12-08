@@ -233,6 +233,14 @@ class UserAuthManager private constructor(private val appContext: Context) {
             val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
                 .requestEmail()
                 .requestProfile()
+                .build()
+            return GoogleSignIn.getClient(context, gso)
+        }
+
+        fun buildDriveGoogleSignInClient(context: Context): GoogleSignInClient {
+            val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestEmail()
+                .requestProfile()
                 .requestScopes(Scope(DRIVE_APPFOLDER_SCOPE))
                 .build()
             return GoogleSignIn.getClient(context, gso)
@@ -256,7 +264,7 @@ class UserAuthManager private constructor(private val appContext: Context) {
                 val msg = when (e.statusCode) {
                     12501 -> "Google Sign-In cancelled"
                     12500 -> "Google Sign-In failed — check OAuth consent screen test users in Google Cloud Console"
-                    10 -> "Google OAuth config mismatch (Code 10) — verify Package Name & SHA-1 in Google Cloud Console"
+                    10 -> "Google OAuth config mismatch (Code 10) — register SHA-1 12:9C:05:9F:D9:FE:72:AE:F1:34:56:7C:60:23:7F:4F:1A:F0:FC:6D in Google Cloud Console"
                     7 -> "Network error — check your internet connection and try again"
                     else -> "Google Sign-In error (Code ${e.statusCode})"
                 }

@@ -47,14 +47,6 @@ object GoogleDriveBackupManager {
 
     private fun acquireAccessToken(context: Context, fallbackEmail: String? = null): String {
         val signedInAccount = GoogleSignIn.getLastSignedInAccount(context)
-        val driveScope = Scope(UserAuthManager.DRIVE_APPFOLDER_SCOPE)
-
-        if (signedInAccount != null && !GoogleSignIn.hasPermissions(signedInAccount, driveScope)) {
-            throw DriveAuthPermissionException(
-                message = "Google Drive AppData permission is needed. Please tap 'Connect Google Account' to grant Drive access.",
-                recoveryIntent = UserAuthManager.buildGoogleSignInClient(context).signInIntent
-            )
-        }
 
         val resolvedEmail = signedInAccount?.email?.takeIf { it.isNotBlank() }
             ?: fallbackEmail?.takeIf { it.isNotBlank() }
@@ -71,7 +63,7 @@ object GoogleDriveBackupManager {
         } catch (e: UserRecoverableAuthException) {
             throw DriveAuthPermissionException(
                 message = "Google Drive authorization required — please grant access and try again.",
-                recoveryIntent = e.intent ?: UserAuthManager.buildGoogleSignInClient(context).signInIntent
+                recoveryIntent = e.intent ?: UserAuthManager.buildDriveGoogleSignInClient(context).signInIntent
             )
         } catch (e: Exception) {
             throw IllegalStateException(
