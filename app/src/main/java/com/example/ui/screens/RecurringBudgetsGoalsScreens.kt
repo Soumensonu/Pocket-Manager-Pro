@@ -310,7 +310,12 @@ fun RecurringScreen(
         }
     ) {
         PocketField(label = "Payment name") {
-            PocketInput(value = name, onValueChange = { name = it }, placeholder = "e.g. Netflix, Car Loan, Insurance")
+            PocketInput(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = "e.g. Netflix, Car Loan, Insurance",
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Type", modifier = Modifier.weight(1f)) {
@@ -333,7 +338,13 @@ fun RecurringScreen(
                 )
             }
             PocketField(label = "Next due date", modifier = Modifier.weight(1f)) {
-                PocketInput(value = nextDueDate, onValueChange = { nextDueDate = it })
+                PocketInput(
+                    value = nextDueDate,
+                    onValueChange = { nextDueDate = it },
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    autoCapitalize = false
+                )
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -345,7 +356,14 @@ fun RecurringScreen(
                 )
             }
             PocketField(label = "EMI installments (optional)", modifier = Modifier.weight(1f)) {
-                PocketInput(value = totalInstallments, onValueChange = { totalInstallments = it }, placeholder = "e.g. 24")
+                PocketInput(
+                    value = totalInstallments,
+                    onValueChange = { totalInstallments = it },
+                    placeholder = "e.g. 24",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    autoCapitalize = false
+                )
             }
         }
     }
@@ -628,7 +646,12 @@ fun BudgetsScreen(
         }
     ) {
         PocketField(label = "Budget name") {
-            PocketInput(value = bName, onValueChange = { bName = it }, placeholder = "e.g. Event budget — sister's wedding")
+            PocketInput(
+                value = bName,
+                onValueChange = { bName = it },
+                placeholder = "e.g. Event budget — sister's wedding",
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Type", modifier = Modifier.weight(1f)) {
@@ -1109,7 +1132,12 @@ fun GoalsScreen(
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Goal name", modifier = Modifier.weight(1f)) {
-                PocketInput(value = gName, onValueChange = { gName = it }, placeholder = "e.g. New Laptop")
+                PocketInput(
+                    value = gName,
+                    onValueChange = { gName = it },
+                    placeholder = "e.g. New Laptop",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+                )
             }
             PocketField(label = "Target amount", modifier = Modifier.weight(1f)) {
                 PocketMoneyInput(value = gTarget, onValueChange = { gTarget = it })
@@ -1117,7 +1145,13 @@ fun GoalsScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Deadline (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
-                PocketInput(value = gDeadline, onValueChange = { gDeadline = it })
+                PocketInput(
+                    value = gDeadline,
+                    onValueChange = { gDeadline = it },
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    autoCapitalize = false
+                )
             }
             PocketField(label = "When goal is met", modifier = Modifier.weight(1f)) {
                 PocketSelect(

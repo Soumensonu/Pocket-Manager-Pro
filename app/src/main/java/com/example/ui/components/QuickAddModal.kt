@@ -504,6 +504,8 @@ fun QuickAddModal(
                     value = date,
                     onValueChange = { date = it },
                     placeholder = "YYYY-MM-DD",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
                     autoCapitalize = false
                 )
             }
@@ -514,7 +516,12 @@ fun QuickAddModal(
                 PocketInput(
                     value = party,
                     onValueChange = { party = it },
-                    placeholder = if (expenseScope == "split") "e.g. Dinner at Spice Villa" else "Optional"
+                    placeholder = if (expenseScope == "split") "e.g. Dinner at Spice Villa" else "Optional",
+                    capitalization = if (expenseScope == "split" && mode == QuickMode.EXPENSE) {
+                        androidx.compose.ui.text.input.KeyboardCapitalization.Sentences
+                    } else {
+                        androidx.compose.ui.text.input.KeyboardCapitalization.Words
+                    }
                 )
             }
         }

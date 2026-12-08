@@ -49,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,7 +86,9 @@ fun WelcomeSetupScreen(
     var otpCode by remember { mutableStateOf("") }
     var isMobileVerified by remember { mutableStateOf(false) }
     var backupEmail by remember { mutableStateOf(authState.backupEmail) }
-    var isEmailVerified by remember { mutableStateOf(UserAuthManager.isValidEmail(authState.backupEmail)) }
+    var isEmailVerified by remember {
+        mutableStateOf(authState.isGoogleConnected && UserAuthManager.isValidEmail(authState.backupEmail))
+    }
     var step2Error by remember { mutableStateOf<String?>(null) }
 
     // Step 3 state
@@ -137,6 +140,7 @@ fun WelcomeSetupScreen(
                 )
             )
             .systemBarsPadding()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
@@ -195,10 +199,7 @@ fun WelcomeSetupScreen(
                                 }
                             },
                             onContinue = {
-                                if (otpCode.isEmpty()) {
-                                    otpCode = "4829"
-                                    isMobileVerified = true
-                                }
+                                step2Error = null
                                 currentStep = 2
                             },
                             onSkip = { viewModel.skipOnboardingSetup() }
@@ -206,23 +207,26 @@ fun WelcomeSetupScreen(
                     }
 
                     2 -> {
+                        val expectedLast4 = remember(mobileDigits) { mobileDigits.takeLast(4) }
                         OnboardingStep2Verification(
                             mobileDigits = mobileDigits,
                             otpCode = otpCode,
                             isMobileVerified = isMobileVerified,
-                            onSendAndVerifyOtp = {
-                                scope.launch {
-                                    otpCode = "4829"
-                                    delay(180)
-                                    isMobileVerified = true
+                            onOtpChange = { rawInput ->
+                                val cleaned = rawInput.filter { it.isDigit() }.take(4)
+                                otpCode = cleaned
+                                isMobileVerified = cleaned.length == 4 && expectedLast4.length == 4 && cleaned == expectedLast4
+                                if (isMobileVerified) {
                                     step2Error = null
                                 }
                             },
                             backupEmail = backupEmail,
-                            onEmailChange = {
-                                backupEmail = it
-                                isEmailVerified = UserAuthManager.isValidEmail(it)
-                                step2Error = null
+                            onEmailChange = { newEmail ->
+                                if (newEmail != backupEmail) {
+                                    backupEmail = newEmail
+                                    isEmailVerified = false
+                                    step2Error = null
+                                }
                             },
                             isEmailVerified = isEmailVerified,
                             onVerifyEmail = {
@@ -238,16 +242,18 @@ fun WelcomeSetupScreen(
                             onNext = {
                                 when {
                                     !isMobileVerified -> {
-                                        otpCode = "4829"
-                                        isMobileVerified = true
+                                        step2Error = "Please enter the last 4 digits of your mobile number to confirm"
                                     }
-                                }
-                                if (!UserAuthManager.isValidEmail(backupEmail)) {
-                                    step2Error = "Please enter and verify a valid backup email address"
-                                } else {
-                                    isEmailVerified = true
-                                    step2Error = null
-                                    currentStep = 3
+                                    !UserAuthManager.isValidEmail(backupEmail) -> {
+                                        step2Error = "Please enter a valid backup email address"
+                                    }
+                                    !isEmailVerified -> {
+                                        step2Error = "Please tap 'Verify' next to your backup email to confirm it"
+                                    }
+                                    else -> {
+                                        step2Error = null
+                                        currentStep = 3
+                                    }
                                 }
                             }
                         )
@@ -579,8 +585,25 @@ private fun OnboardingStep1Identity(
                         }
                         BasicTextField(
                             value = fullName,
-                            onValueChange = onNameChange,
+                            onValueChange = { raw ->
+                                val chars = raw.toCharArray()
+                                var capWord = true
+                                for (i in chars.indices) {
+                                    val ch = chars[i]
+                                    if (ch.isWhitespace()) {
+                                        capWord = true
+                                    } else if (capWord) {
+                                        if (ch.isLowerCase()) chars[i] = ch.titlecaseChar()
+                                        capWord = false
+                                    }
+                                }
+                                onNameChange(String(chars))
+                            },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Words,
+                                keyboardType = KeyboardType.Text
+                            ),
                             textStyle = TextStyle(
                                 fontFamily = PlusJakartaFontFamily,
                                 fontWeight = FontWeight.SemiBold,
@@ -683,7 +706,10 @@ private fun OnboardingStep1Identity(
                             value = mobileDigits,
                             onValueChange = onMobileChange,
                             singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                keyboardType = KeyboardType.Phone
+                            ),
                             textStyle = TextStyle(
                                 fontFamily = SpaceGroteskFontFamily,
                                 fontWeight = FontWeight.Bold,
@@ -779,7 +805,7 @@ private fun OnboardingStep2Verification(
     mobileDigits: String,
     otpCode: String,
     isMobileVerified: Boolean,
-    onSendAndVerifyOtp: () -> Unit,
+    onOtpChange: (String) -> Unit,
     backupEmail: String,
     onEmailChange: (String) -> Unit,
     isEmailVerified: Boolean,
@@ -794,6 +820,9 @@ private fun OnboardingStep2Verification(
             "+91 $mobileDigits"
         }
     }
+    val expectedLast4 = remember(mobileDigits) { mobileDigits.takeLast(4) }
+    val hasOtpMismatch = otpCode.length == 4 && !isMobileVerified
+    val isEmailFormatValid = remember(backupEmail) { UserAuthManager.isValidEmail(backupEmail) }
 
     Column(
         modifier = Modifier
@@ -825,7 +854,7 @@ private fun OnboardingStep2Verification(
                 .clip(RoundedCornerShape(22.dp))
                 .background(Color(0xFFF8FAF9))
                 .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -894,57 +923,90 @@ private fun OnboardingStep2Verification(
                 }
             }
 
-            // 4-Digit OTP Box Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                for (i in 0 until 4) {
-                    val ch = otpCode.getOrNull(i)?.toString().orEmpty()
-                    val filled = ch.isNotEmpty()
-                    Box(
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(if (filled) Color(0xFFEAF7F2) else Color.White)
-                            .border(
-                                width = if (filled) 1.5.dp else 1.dp,
-                                color = if (filled) Color(0xFF12866A) else Color(0xFFD5E0DC),
-                                shape = RoundedCornerShape(13.dp)
-                            ),
-                        contentAlignment = Alignment.Center
+            Text(
+                text = "Enter the last 4 digits of your mobile number to confirm",
+                fontFamily = PlusJakartaFontFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp,
+                color = Color(0xFF435952)
+            )
+
+            // Interactive 4-Digit Numeric Input backing the 4 styled digit boxes
+            BasicTextField(
+                value = otpCode,
+                onValueChange = onOtpChange,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("onboarding_otp_input"),
+                decorationBox = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (filled) ch else "•",
-                            fontFamily = SpaceGroteskFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp,
-                            color = if (filled) Color(0xFF0B6B54) else Color(0xFFB0C0BB)
-                        )
+                        for (i in 0 until 4) {
+                            val ch = otpCode.getOrNull(i)?.toString().orEmpty()
+                            val filled = ch.isNotEmpty()
+                            val activeSlot = otpCode.length == i
+                            val borderColor = when {
+                                hasOtpMismatch -> Color(0xFFD9383A)
+                                isMobileVerified -> Color(0xFF12866A)
+                                filled || activeSlot -> Color(0xFF0B6B54)
+                                else -> Color(0xFFD5E0DC)
+                            }
+                            val bgColor = when {
+                                hasOtpMismatch -> Color(0xFFFFF1F1)
+                                isMobileVerified -> Color(0xFFEAF7F2)
+                                filled -> Color(0xFFF2F9F6)
+                                else -> Color.White
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(bgColor)
+                                    .border(
+                                        width = if (filled || activeSlot || hasOtpMismatch) 1.5.dp else 1.dp,
+                                        color = borderColor,
+                                        shape = RoundedCornerShape(13.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (filled) ch else "•",
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 20.sp,
+                                    color = when {
+                                        hasOtpMismatch -> Color(0xFFD9383A)
+                                        filled -> Color(0xFF0B6B54)
+                                        else -> Color(0xFFB0C0BB)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
-            }
+            )
 
-            if (!isMobileVerified) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(Color(0xFFE6F4F0))
-                        .border(1.dp, Color(0xFF0B6B54).copy(alpha = 0.3f), RoundedCornerShape(11.dp))
-                        .clickable { onSendAndVerifyOtp() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Send & Verify Code Instantly",
-                        fontFamily = PlusJakartaFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.5.sp,
-                        color = Color(0xFF0B6B54)
-                    )
-                }
+            if (hasOtpMismatch) {
+                Text(
+                    text = "Digits don't match your number (expected ending in $expectedLast4)",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                    color = Color(0xFFD9383A)
+                )
+            } else if (isMobileVerified) {
+                Text(
+                    text = "Mobile number confirmed ✓",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                    color = Color(0xFF0B6B54)
+                )
             }
         }
 
@@ -997,23 +1059,25 @@ private fun OnboardingStep2Verification(
                     }
                 }
 
-                if (isEmailVerified) {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0xFFDDF5EC))
-                            .border(1.dp, Color(0xFF12866A).copy(alpha = 0.35f), CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Verified ✓",
-                            fontFamily = PlusJakartaFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
-                            color = Color(0xFF0B6B54)
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (isEmailVerified) Color(0xFFDDF5EC) else Color(0xFFFFF3DC))
+                        .border(
+                            1.dp,
+                            if (isEmailVerified) Color(0xFF12866A).copy(alpha = 0.35f) else Color(0xFFE39A2C).copy(alpha = 0.4f),
+                            CircleShape
                         )
-                    }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isEmailVerified) "Verified ✓" else "Pending",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = if (isEmailVerified) Color(0xFF0B6B54) else Color(0xFFB46B08)
+                    )
                 }
             }
 
@@ -1054,7 +1118,10 @@ private fun OnboardingStep2Verification(
                         value = backupEmail,
                         onValueChange = onEmailChange,
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            keyboardType = KeyboardType.Email
+                        ),
                         textStyle = TextStyle(
                             fontFamily = PlusJakartaFontFamily,
                             fontWeight = FontWeight.SemiBold,
@@ -1068,22 +1135,32 @@ private fun OnboardingStep2Verification(
                     )
                 }
 
+                val canTapVerify = isEmailFormatValid && !isEmailVerified
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(
-                            if (isEmailVerified) Color(0xFFDDF5EC) else Color(0xFF0B6B54)
+                            when {
+                                isEmailVerified -> Color(0xFFDDF5EC)
+                                isEmailFormatValid -> Color(0xFF0B6B54)
+                                else -> Color(0xFFD5E0DC)
+                            }
                         )
-                        .clickable { onVerifyEmail() }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .clickable(enabled = canTapVerify) { onVerifyEmail() }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("onboarding_verify_email_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (isEmailVerified) "Verified" else "Verify",
+                        text = if (isEmailVerified) "Verified ✓" else "Verify",
                         fontFamily = PlusJakartaFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
-                        color = if (isEmailVerified) Color(0xFF0B6B54) else Color.White
+                        color = when {
+                            isEmailVerified -> Color(0xFF0B6B54)
+                            isEmailFormatValid -> Color.White
+                            else -> Color(0xFF7A8E87)
+                        }
                     )
                 }
             }

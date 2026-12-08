@@ -332,7 +332,8 @@ fun DashboardScreen(
                 PocketInput(
                     value = newProfileName,
                     onValueChange = { newProfileName = it },
-                    placeholder = "e.g. Business, Family, Shop"
+                    placeholder = "e.g. Business, Family, Shop",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
                 )
             }
             PocketField(label = "Profile icon") {

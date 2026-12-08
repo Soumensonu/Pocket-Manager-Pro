@@ -457,10 +457,22 @@ fun DebtsScreen(
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Name / Institution", modifier = Modifier.weight(1f)) {
-                PocketInput(value = partyName, onValueChange = { partyName = it }, placeholder = "e.g. Rahul Das")
+                PocketInput(
+                    value = partyName,
+                    onValueChange = { partyName = it },
+                    placeholder = "e.g. Rahul Das",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+                )
             }
             PocketField(label = "Mobile number", modifier = Modifier.weight(1f)) {
-                PocketInput(value = phone, onValueChange = { phone = it }, placeholder = "+91...")
+                PocketInput(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    placeholder = "+91...",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
+                    autoCapitalize = false
+                )
             }
         }
         PocketField(label = "Type") {
@@ -492,7 +504,14 @@ fun DebtsScreen(
                 PocketInput(value = reason, onValueChange = { reason = it }, placeholder = "e.g. Bike purchase")
             }
             PocketField(label = "Deadline (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
-                PocketInput(value = dueDate, onValueChange = { dueDate = it }, placeholder = FormatUtils.addDays(FormatUtils.todayStr(), 14))
+                PocketInput(
+                    value = dueDate,
+                    onValueChange = { dueDate = it },
+                    placeholder = FormatUtils.addDays(FormatUtils.todayStr(), 14),
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    autoCapitalize = false
+                )
             }
         }
         WellBox(padding = 12.dp) {
@@ -550,7 +569,13 @@ fun DebtsScreen(
                 )
             }
             PocketField(label = "Date", modifier = Modifier.weight(1f)) {
-                PocketInput(value = payDate, onValueChange = { payDate = it })
+                PocketInput(
+                    value = payDate,
+                    onValueChange = { payDate = it },
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    autoCapitalize = false
+                )
             }
         }
         PocketField(
@@ -1045,7 +1070,12 @@ fun SplitScreen(
         }
     ) {
         PocketField(label = "Group name") {
-            PocketInput(value = gName, onValueChange = { gName = it }, placeholder = "e.g. Goa trip — friends")
+            PocketInput(
+                value = gName,
+                onValueChange = { gName = it },
+                placeholder = "e.g. Goa trip — friends",
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Type", modifier = Modifier.weight(1f)) {
@@ -1056,7 +1086,13 @@ fun SplitScreen(
                 )
             }
             PocketField(label = "Date", modifier = Modifier.weight(1f)) {
-                PocketInput(value = gDate, onValueChange = { gDate = it })
+                PocketInput(
+                    value = gDate,
+                    onValueChange = { gDate = it },
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    autoCapitalize = false
+                )
             }
         }
         WellBox(padding = 12.dp) {
@@ -1099,13 +1135,17 @@ fun SplitScreen(
                         value = p.name,
                         onValueChange = { v -> gPeople = gPeople.mapIndexed { i, item -> if (i == idx) item.copy(name = v) else item } },
                         placeholder = "Member ${idx + 1}",
-                        modifier = Modifier.weight(1.4f)
+                        modifier = Modifier.weight(1.4f),
+                        capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
                     )
                     PocketInput(
                         value = p.sharePercent.toString(),
                         onValueChange = { v -> gPeople = gPeople.mapIndexed { i, item -> if (i == idx) item.copy(sharePercent = v.toDoubleOrNull() ?: 0.0) else item } },
                         placeholder = "%",
-                        modifier = Modifier.weight(0.8f)
+                        modifier = Modifier.weight(0.8f),
+                        capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                        autoCapitalize = false
                     )
                 }
             }
@@ -1240,14 +1280,30 @@ fun SplitScreen(
         }
     ) {
         PocketField(label = "Name") {
-            PocketInput(value = newMemName, onValueChange = { newMemName = it })
+            PocketInput(
+                value = newMemName,
+                onValueChange = { newMemName = it },
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Phone", modifier = Modifier.weight(1f)) {
-                PocketInput(value = newMemPhone, onValueChange = { newMemPhone = it })
+                PocketInput(
+                    value = newMemPhone,
+                    onValueChange = { newMemPhone = it },
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
+                    autoCapitalize = false
+                )
             }
             PocketField(label = "Share (%)", modifier = Modifier.weight(1f)) {
-                PocketInput(value = newMemShare, onValueChange = { newMemShare = it })
+                PocketInput(
+                    value = newMemShare,
+                    onValueChange = { newMemShare = it },
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                    autoCapitalize = false
+                )
             }
         }
     }

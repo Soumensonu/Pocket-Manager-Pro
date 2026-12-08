@@ -412,10 +412,22 @@ fun RemindersScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Date (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
-                PocketInput(value = remindDate, onValueChange = { remindDate = it })
+                PocketInput(
+                    value = remindDate,
+                    onValueChange = { remindDate = it },
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    autoCapitalize = false
+                )
             }
             PocketField(label = "Time (HH:mm)", modifier = Modifier.weight(1f)) {
-                PocketInput(value = remindTime, onValueChange = { remindTime = it })
+                PocketInput(
+                    value = remindTime,
+                    onValueChange = { remindTime = it },
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    autoCapitalize = false
+                )
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -623,7 +635,13 @@ fun TasksScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Due date (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
-                PocketInput(value = dueAt, onValueChange = { dueAt = it })
+                PocketInput(
+                    value = dueAt,
+                    onValueChange = { dueAt = it },
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    autoCapitalize = false
+                )
             }
             PocketField(label = "Priority", modifier = Modifier.weight(1f)) {
                 PocketSelect(

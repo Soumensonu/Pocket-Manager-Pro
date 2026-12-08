@@ -290,7 +290,12 @@ fun AccountsScreen(
         }
     ) {
         PocketField(label = "Account name") {
-            PocketInput(value = name, onValueChange = { name = it }, placeholder = "e.g. PhonePe (Personal)")
+            PocketInput(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = "e.g. PhonePe (Personal)",
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Type", modifier = Modifier.weight(1f)) {
@@ -301,7 +306,12 @@ fun AccountsScreen(
                 )
             }
             PocketField(label = "Institution / Note", modifier = Modifier.weight(1f)) {
-                PocketInput(value = institution, onValueChange = { institution = it }, placeholder = "e.g. HDFC Bank")
+                PocketInput(
+                    value = institution,
+                    onValueChange = { institution = it },
+                    placeholder = "e.g. HDFC Bank",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+                )
             }
         }
         PocketField(label = "Opening balance", hint = "Enter any amount already held") {
@@ -1229,7 +1239,12 @@ fun PeopleScreen(
         }
     ) {
         PocketField(label = "Name") {
-            PocketInput(value = name, onValueChange = { name = it }, placeholder = "Contact or business name")
+            PocketInput(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = "Contact or business name",
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+            )
         }
         PocketField(label = "Profile type") {
             PocketSelect(
@@ -1240,14 +1255,33 @@ fun PeopleScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Phone", modifier = Modifier.weight(1f)) {
-                PocketInput(value = phone, onValueChange = { phone = it }, placeholder = "+91...", autoCapitalize = false)
+                PocketInput(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    placeholder = "+91...",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
+                    autoCapitalize = false
+                )
             }
             PocketField(label = "Email", modifier = Modifier.weight(1f)) {
-                PocketInput(value = email, onValueChange = { email = it }, placeholder = "name@example.com", autoCapitalize = false)
+                PocketInput(
+                    value = email,
+                    onValueChange = { email = it },
+                    placeholder = "name@example.com",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Email,
+                    autoCapitalize = false
+                )
             }
         }
         PocketField(label = "Company or relationship") {
-            PocketInput(value = company, onValueChange = { company = it }, placeholder = "Employer, shop, or friend")
+            PocketInput(
+                value = company,
+                onValueChange = { company = it },
+                placeholder = "Employer, shop, or friend",
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+            )
         }
         PocketField(label = "Private notes") {
             PocketInput(value = notes, onValueChange = { notes = it }, placeholder = "Optional context", singleLine = false)

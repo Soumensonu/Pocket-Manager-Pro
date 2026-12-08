@@ -3,10 +3,13 @@ package com.example.ui.components
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,12 +24,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,6 +45,8 @@ import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.PocketTheme
 import com.example.ui.theme.SoraFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun Panel(
@@ -576,6 +583,52 @@ fun PocketField(
     }
 }
 
+private fun applySmartCapitalization(
+    raw: String,
+    capitalization: KeyboardCapitalization
+): String {
+    if (raw.isEmpty() || capitalization == KeyboardCapitalization.None) return raw
+    if (capitalization == KeyboardCapitalization.Characters) return raw.uppercase()
+
+    val sb = StringBuilder(raw.length)
+    var capNext = true
+    for (i in raw.indices) {
+        val ch = raw[i]
+        when (capitalization) {
+            KeyboardCapitalization.Words -> {
+                if (capNext && ch.isLowerCase()) {
+                    sb.append(ch.uppercaseChar())
+                    capNext = false
+                } else {
+                    sb.append(ch)
+                    capNext = ch.isWhitespace()
+                }
+            }
+            else -> {
+                // Sentences: capitalize first letter of text, after newline, or after ". " / "! " / "? "
+                if (capNext && ch.isLetter()) {
+                    sb.append(if (ch.isLowerCase()) ch.uppercaseChar() else ch)
+                    capNext = false
+                } else {
+                    sb.append(ch)
+                    if (ch == '\n') {
+                        capNext = true
+                    } else if ((ch == '.' || ch == '!' || ch == '?')) {
+                        // Mark capNext once followed by space
+                        capNext = false
+                    } else if (ch == ' ' && i > 0 && (raw[i - 1] == '.' || raw[i - 1] == '!' || raw[i - 1] == '?')) {
+                        capNext = true
+                    } else if (!ch.isWhitespace()) {
+                        capNext = false
+                    }
+                }
+            }
+        }
+    }
+    return sb.toString()
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PocketInput(
     value: String,
@@ -584,18 +637,37 @@ fun PocketInput(
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
     keyboardType: KeyboardType = KeyboardType.Text,
+    capitalization: KeyboardCapitalization = KeyboardCapitalization.Sentences,
     leadingText: String? = null,
     autoCapitalize: Boolean = true
 ) {
     val c = PocketTheme.colors
-    val shouldCap = autoCapitalize && (keyboardType == KeyboardType.Text || keyboardType == KeyboardType.Ascii) &&
-        !placeholder.contains("@") && !placeholder.startsWith("YYYY")
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val coroutineScope = rememberCoroutineScope()
+
+    val isTextCapable = keyboardType == KeyboardType.Text || keyboardType == KeyboardType.Ascii
+    val effectiveCap = if (
+        !autoCapitalize ||
+        !isTextCapable ||
+        placeholder.contains("@") ||
+        placeholder.startsWith("YYYY") ||
+        placeholder.startsWith("HH:")
+    ) {
+        KeyboardCapitalization.None
+    } else {
+        capitalization
+    }
+
+    val isNumericFont = keyboardType == KeyboardType.Number ||
+        keyboardType == KeyboardType.Decimal ||
+        keyboardType == KeyboardType.Phone ||
+        keyboardType == KeyboardType.NumberPassword
 
     OutlinedTextField(
         value = value,
         onValueChange = { raw ->
-            val formatted = if (shouldCap && raw.isNotEmpty() && raw.first().isLowerCase()) {
-                raw.replaceFirstChar { it.uppercase() }
+            val formatted = if (effectiveCap != KeyboardCapitalization.None) {
+                applySmartCapitalization(raw, effectiveCap)
             } else {
                 raw
             }
@@ -623,8 +695,7 @@ fun PocketInput(
         singleLine = singleLine,
         keyboardOptions = KeyboardOptions(
             keyboardType = keyboardType,
-            capitalization = if (shouldCap) androidx.compose.ui.text.input.KeyboardCapitalization.Sentences
-            else androidx.compose.ui.text.input.KeyboardCapitalization.None
+            capitalization = effectiveCap
         ),
         shape = RoundedCornerShape(12.dp),
         colors = OutlinedTextFieldDefaults.colors(
@@ -636,10 +707,21 @@ fun PocketInput(
             unfocusedTextColor = c.ink900
         ),
         textStyle = LocalTextStyle.current.copy(
-            fontFamily = if (keyboardType == KeyboardType.Number || keyboardType == KeyboardType.Decimal) SpaceGroteskFontFamily else PlusJakartaFontFamily,
+            fontFamily = if (isNumericFont) SpaceGroteskFontFamily else PlusJakartaFontFamily,
             fontSize = 13.5.sp
         ),
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .onFocusEvent { focusState ->
+                if (focusState.isFocused) {
+                    coroutineScope.launch {
+                        runCatching { bringIntoViewRequester.bringIntoView() }
+                        delay(220)
+                        runCatching { bringIntoViewRequester.bringIntoView() }
+                    }
+                }
+            }
     )
 }
 
@@ -655,6 +737,8 @@ fun PocketMoneyInput(
         onValueChange = onValueChange,
         placeholder = placeholder,
         keyboardType = KeyboardType.Decimal,
+        capitalization = KeyboardCapitalization.None,
+        autoCapitalize = false,
         leadingText = FormatUtils.currencySymbol(),
         modifier = modifier
     )
@@ -744,12 +828,18 @@ fun PocketModal(
 
     Dialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 24.dp),
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 14.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center
         ) {
             Panel(

@@ -255,7 +255,12 @@ fun CategoriesScreen(
             )
         }
         PocketField(label = "Name") {
-            PocketInput(value = name, onValueChange = { name = it }, placeholder = "e.g. Entertainment")
+            PocketInput(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = "e.g. Entertainment",
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+            )
         }
         PocketField(label = "Colour") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -922,7 +927,8 @@ fun SettingsScreen(
                         editUserName = it
                         identityError = null
                     },
-                    placeholder = "Your full name"
+                    placeholder = "Your full name",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
                 )
             }
             PocketField(label = "Mobile Number *", hint = "10-digit mobile number") {
@@ -933,7 +939,9 @@ fun SettingsScreen(
                         identityError = null
                     },
                     placeholder = "e.g. 9876543210",
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
+                    autoCapitalize = false
                 )
             }
             PocketField(label = "Backup Email Address *", hint = "Used for backup & recovery") {
@@ -944,7 +952,9 @@ fun SettingsScreen(
                         identityError = null
                     },
                     placeholder = "you@gmail.com",
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Email
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Email,
+                    autoCapitalize = false
                 )
             }
             if (!identityError.isNullOrBlank()) {
@@ -1179,7 +1189,8 @@ fun SettingsScreen(
                 PocketInput(
                     value = newProfName,
                     onValueChange = { newProfName = it },
-                    placeholder = "e.g. Business, Family, Store"
+                    placeholder = "e.g. Business, Family, Store",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
                 )
             }
             PocketField(label = "Icon") {
@@ -1255,7 +1266,8 @@ fun SettingsScreen(
                 PocketInput(
                     value = editProfName,
                     onValueChange = { editProfName = it },
-                    placeholder = "e.g. Personal, Business"
+                    placeholder = "e.g. Personal, Business",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
                 )
             }
             PocketField(label = "Icon") {
@@ -1430,7 +1442,8 @@ fun SettingsScreen(
                             name = it
                             viewModel.updateSettings { s -> s.copy(profileName = it) }
                         },
-                        placeholder = "Your name"
+                        placeholder = "Your name",
+                        capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1441,7 +1454,10 @@ fun SettingsScreen(
                                 email = it
                                 viewModel.updateSettings { s -> s.copy(profileEmail = it) }
                             },
-                            placeholder = "you@example.com"
+                            placeholder = "you@example.com",
+                            capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Email,
+                            autoCapitalize = false
                         )
                     }
                     PocketField(label = "Phone", modifier = Modifier.weight(1f)) {
@@ -1451,7 +1467,10 @@ fun SettingsScreen(
                                 phone = it
                                 viewModel.updateSettings { s -> s.copy(profilePhone = it) }
                             },
-                            placeholder = "+91..."
+                            placeholder = "+91...",
+                            capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
+                            autoCapitalize = false
                         )
                     }
                 }
