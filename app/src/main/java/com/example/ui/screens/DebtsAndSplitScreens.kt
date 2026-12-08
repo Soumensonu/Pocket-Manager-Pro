@@ -437,6 +437,10 @@ fun DebtsScreen(
             PocketBtn(
                 text = "Save",
                 onClick = {
+                    if (dueDate.isNotBlank() && !isValidYmdDate(dueDate)) {
+                        viewModel.showToast("Please enter a valid deadline date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
                     viewModel.saveDebt(
                         editId = editId,
                         partyName = partyName,
@@ -504,13 +508,10 @@ fun DebtsScreen(
                 PocketInput(value = reason, onValueChange = { reason = it }, placeholder = "e.g. Bike purchase")
             }
             PocketField(label = "Deadline (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
-                PocketInput(
+                PocketDateInput(
                     value = dueDate,
                     onValueChange = { dueDate = it },
-                    placeholder = FormatUtils.addDays(FormatUtils.todayStr(), 14),
-                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-                    autoCapitalize = false
+                    placeholder = FormatUtils.addDays(FormatUtils.todayStr(), 14)
                 )
             }
         }
@@ -545,6 +546,10 @@ fun DebtsScreen(
                 text = "Record",
                 onClick = {
                     val target = payFor ?: return@PocketBtn
+                    if (!isValidYmdDate(payDate)) {
+                        viewModel.showToast("Please enter a valid payment date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
                     viewModel.recordDebtPayment(
                         debtId = target.id,
                         amount = payAmount.toDoubleOrNull() ?: 0.0,
@@ -569,12 +574,9 @@ fun DebtsScreen(
                 )
             }
             PocketField(label = "Date", modifier = Modifier.weight(1f)) {
-                PocketInput(
+                PocketDateInput(
                     value = payDate,
-                    onValueChange = { payDate = it },
-                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-                    autoCapitalize = false
+                    onValueChange = { payDate = it }
                 )
             }
         }
@@ -1063,6 +1065,10 @@ fun SplitScreen(
             PocketBtn(
                 text = if (editGroupId != null) "Save changes" else "Create group",
                 onClick = {
+                    if (gDate.isNotBlank() && !isValidYmdDate(gDate)) {
+                        viewModel.showToast("Please enter a valid event date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
                     viewModel.saveGroup(editGroupId, gName, gType, gDate, gDesc, gPeople)
                     groupOpen = false
                 }
@@ -1086,12 +1092,9 @@ fun SplitScreen(
                 )
             }
             PocketField(label = "Date", modifier = Modifier.weight(1f)) {
-                PocketInput(
+                PocketDateInput(
                     value = gDate,
-                    onValueChange = { gDate = it },
-                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-                    autoCapitalize = false
+                    onValueChange = { gDate = it }
                 )
             }
         }

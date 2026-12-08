@@ -151,6 +151,10 @@ fun QuickAddModal(
                 text = if (mode == QuickMode.EXPENSE && expenseScope == "split") "Save & Split" else "Save entry",
                 testTag = "quick_add_save_button",
                 onClick = {
+                    if (!isValidYmdDate(date)) {
+                        viewModel.showToast("Please enter a valid date (YYYY-MM-DD)", ToastKind.ERROR)
+                        return@PocketBtn
+                    }
                     val amt = amount.toDoubleOrNull() ?: 0.0
                     if (mode == QuickMode.GOAL) {
                         val gId = goalId
@@ -500,13 +504,10 @@ fun QuickAddModal(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             PocketField(label = "Date", modifier = Modifier.weight(1f)) {
-                PocketInput(
+                PocketDateInput(
                     value = date,
                     onValueChange = { date = it },
-                    placeholder = "YYYY-MM-DD",
-                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-                    autoCapitalize = false
+                    placeholder = "YYYY-MM-DD"
                 )
             }
             PocketField(

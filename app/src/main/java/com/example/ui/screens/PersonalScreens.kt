@@ -393,6 +393,10 @@ fun RemindersScreen(
             PocketBtn(
                 text = "Save reminder",
                 onClick = {
+                    if (!isValidYmdDate(remindDate)) {
+                        viewModel.showToast("Please enter a valid reminder date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
                     viewModel.saveReminder(
                         editId = editId,
                         title = title,
@@ -412,18 +416,16 @@ fun RemindersScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Date (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
-                PocketInput(
+                PocketDateInput(
                     value = remindDate,
-                    onValueChange = { remindDate = it },
-                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-                    autoCapitalize = false
+                    onValueChange = { remindDate = it }
                 )
             }
             PocketField(label = "Time (HH:mm)", modifier = Modifier.weight(1f)) {
                 PocketInput(
                     value = remindTime,
-                    onValueChange = { remindTime = it },
+                    onValueChange = { remindTime = formatAutoTimeHm(it, remindTime) },
+                    placeholder = "09:00",
                     capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
                     keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
                     autoCapitalize = false
@@ -624,6 +626,10 @@ fun TasksScreen(
             PocketBtn(
                 text = "Save task",
                 onClick = {
+                    if (dueAt.isNotBlank() && !isValidYmdDate(dueAt)) {
+                        viewModel.showToast("Please enter a valid due date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
                     viewModel.saveTodo(editId, title, description, dueAt, priority, true)
                     modalOpen = false
                 }
@@ -635,12 +641,10 @@ fun TasksScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Due date (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
-                PocketInput(
+                PocketDateInput(
                     value = dueAt,
                     onValueChange = { dueAt = it },
-                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-                    autoCapitalize = false
+                    allowEmpty = true
                 )
             }
             PocketField(label = "Priority", modifier = Modifier.weight(1f)) {

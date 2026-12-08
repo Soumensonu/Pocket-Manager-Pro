@@ -288,6 +288,10 @@ fun RecurringScreen(
             PocketBtn(
                 text = "Save schedule",
                 onClick = {
+                    if (!isValidYmdDate(nextDueDate)) {
+                        viewModel.showToast("Please enter a valid next due date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
                     viewModel.saveRecurringPayment(
                         editId = editId,
                         name = name,
@@ -338,12 +342,9 @@ fun RecurringScreen(
                 )
             }
             PocketField(label = "Next due date", modifier = Modifier.weight(1f)) {
-                PocketInput(
+                PocketDateInput(
                     value = nextDueDate,
-                    onValueChange = { nextDueDate = it },
-                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-                    autoCapitalize = false
+                    onValueChange = { nextDueDate = it }
                 )
             }
         }
@@ -630,6 +631,10 @@ fun BudgetsScreen(
             PocketBtn(
                 text = "Create budget",
                 onClick = {
+                    if (!isValidYmdDate(bStartDate) || !isValidYmdDate(bEndDate)) {
+                        viewModel.showToast("Please enter valid start and end dates (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
                     viewModel.createBudget(
                         name = bName,
                         period = bPeriod,
@@ -672,6 +677,20 @@ fun BudgetsScreen(
                         } ?: emptyList()
                     },
                     options = expenseCats.map { SelectOption<Int?>(it.id, it.name) }
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PocketField(label = "Start date (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
+                PocketDateInput(
+                    value = bStartDate,
+                    onValueChange = { bStartDate = it }
+                )
+            }
+            PocketField(label = "End date (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
+                PocketDateInput(
+                    value = bEndDate,
+                    onValueChange = { bEndDate = it }
                 )
             }
         }
@@ -1114,6 +1133,10 @@ fun GoalsScreen(
             PocketBtn(
                 text = "Create goal",
                 onClick = {
+                    if (gDeadline.isNotBlank() && !isValidYmdDate(gDeadline)) {
+                        viewModel.showToast("Please enter a valid deadline date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
                     viewModel.createGoal(
                         name = gName,
                         targetAmount = gTarget.toDoubleOrNull() ?: 0.0,
@@ -1145,12 +1168,9 @@ fun GoalsScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Deadline (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
-                PocketInput(
+                PocketDateInput(
                     value = gDeadline,
-                    onValueChange = { gDeadline = it },
-                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-                    autoCapitalize = false
+                    onValueChange = { gDeadline = it }
                 )
             }
             PocketField(label = "When goal is met", modifier = Modifier.weight(1f)) {

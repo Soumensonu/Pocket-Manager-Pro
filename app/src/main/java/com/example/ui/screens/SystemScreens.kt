@@ -420,24 +420,201 @@ fun SettingsScreen(
             .joinToString("") { it.take(1).uppercase() }.ifBlank { "PM" }
     }
 
+    // Expandable Category States (Category 1 expanded by default)
+    var cat1AccountSecurityExpanded by remember { mutableStateOf(true) }
+    var cat2WorkspacesCategoriesExpanded by remember { mutableStateOf(false) }
+    var cat3CloudBackupExportExpanded by remember { mutableStateOf(false) }
+    var cat4PreferencesAlertsExpanded by remember { mutableStateOf(false) }
+    var cat5DataResetExpanded by remember { mutableStateOf(false) }
+    var quickSwitchModalOpen by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // User Profile & App Lock Security Card
-        Panel {
-            PanelHead(
-                title = "User Profile & App Lock",
-                sub = "Registered identity, backup email & 4-digit PIN / Biometric security",
-                icon = {
-                    Icon(
-                        imageVector = Icons.Default.Security,
-                        contentDescription = null,
-                        tint = c.brand600,
-                        modifier = Modifier.size(18.dp)
+        // ====================================================================
+        // TOP HEADER CARD: Active Profile Header Card (Always Visible)
+        // ====================================================================
+        Panel(padded = false) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF10312A), Color(0xFF08130F), Color(0xFF14372E))
+                        )
                     )
-                },
-                right = {
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(parseHexColor(st.avatarColor))
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = initials,
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 19.sp,
+                            color = Color.White
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = state.activeProfile.name,
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                color = Color.White
+                            )
+                            PocketBadge(text = "Active Workspace", tone = BadgeTone.GOOD)
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "${auth.userName.ifBlank { st.profileName }.ifBlank { "Primary Owner" }} · ${
+                                auth.backupEmail.ifBlank { st.profileEmail }.ifBlank { state.activeProfile.dbName }
+                            }",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.5.sp,
+                            color = Color.White.copy(alpha = 0.75f)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PocketBadge(
+                                text = "${FormatUtils.bn(state.txs.size)} transactions · ${FormatUtils.bn(state.accounts.size)} accounts",
+                                tone = BadgeTone.BRAND
+                            )
+                            PocketBadge(
+                                text = "${FormatUtils.bn(state.profiles.size)} profile(s)",
+                                tone = BadgeTone.DARK
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PocketBtn(
+                        text = "Switch Profile",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.NEUTRAL,
+                        modifier = Modifier.weight(1f),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Default.SwapHoriz,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        onClick = {
+                            cat2WorkspacesCategoriesExpanded = true
+                            quickSwitchModalOpen = true
+                        }
+                    )
+                    PocketBtn(
+                        text = "+ New Profile",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.PRIMARY,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            newProfName = ""
+                            newProfIcon = "business"
+                            createProfileModalOpen = true
+                        }
+                    )
+                }
+            }
+        }
+
+        // ====================================================================
+        // CATEGORY 1 — Account & Security (Expanded by default)
+        // ====================================================================
+        SettingsCategoryCard(
+            title = "Account & Security",
+            sub = "User identity, Google account connection, 4-digit PIN & biometric lock",
+            iconVector = Icons.Default.Security,
+            badgeText = if (auth.appLockEnabled) "PIN Active" else if (auth.isGoogleConnected) "Google Linked" else null,
+            badgeTone = if (auth.appLockEnabled || auth.isGoogleConnected) BadgeTone.GOOD else BadgeTone.NEUTRAL,
+            expanded = cat1AccountSecurityExpanded,
+            onToggle = { cat1AccountSecurityExpanded = !cat1AccountSecurityExpanded },
+            testTag = "settings_category_account_security"
+        ) {
+            // Identity summary box + Edit Identity button
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.paper200.copy(alpha = 0.55f))
+                    .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(parseHexColor(st.avatarColor)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = initials,
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = Color.White
+                            )
+                        }
+                        Column(modifier = Modifier.padding(end = 8.dp)) {
+                            Text(
+                                text = auth.userName.ifBlank { st.profileName }.ifBlank { "Not configured yet" },
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp,
+                                color = c.ink900
+                            )
+                            Text(
+                                text = "Mobile: ${auth.mobileNumber.ifBlank { st.profilePhone }.ifBlank { "Not set" }}",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 11.5.sp,
+                                color = c.ink700
+                            )
+                            Text(
+                                text = "Backup Email: ${auth.backupEmail.ifBlank { st.profileEmail }.ifBlank { "Not set" }}",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 11.5.sp,
+                                color = c.ink700
+                            )
+                        }
+                    }
                     PocketBtn(
                         text = "Edit Identity",
                         size = BtnSize.SM,
@@ -451,239 +628,161 @@ fun SettingsScreen(
                         }
                     )
                 }
-            )
+            }
 
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // Identity summary box
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(c.paper200.copy(alpha = 0.55f))
-                        .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(parseHexColor(st.avatarColor)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = initials,
-                                    fontFamily = SoraFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    color = Color.White
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = auth.userName.ifBlank { st.profileName }.ifBlank { "Not configured yet" },
-                                    fontFamily = SoraFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.5.sp,
-                                    color = c.ink900
-                                )
-                                Text(
-                                    text = "Mobile: ${auth.mobileNumber.ifBlank { st.profilePhone }.ifBlank { "Not set" }}",
-                                    fontFamily = PlusJakartaFontFamily,
-                                    fontSize = 11.5.sp,
-                                    color = c.ink700
-                                )
-                                Text(
-                                    text = "Backup Email: ${auth.backupEmail.ifBlank { st.profileEmail }.ifBlank { "Not set" }}",
-                                    fontFamily = PlusJakartaFontFamily,
-                                    fontSize = 11.5.sp,
-                                    color = c.ink700
-                                )
-                            }
-                        }
-                        PocketBadge(
-                            text = if (auth.appLockEnabled) "PIN Locked" else "Unlocked",
-                            tone = if (auth.appLockEnabled) BadgeTone.GOOD else BadgeTone.NEUTRAL
-                        )
-                    }
-                }
-
-                // Connected Google Account Row
+            // Connected Google Account Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(if (auth.isGoogleConnected) c.brand50.copy(alpha = 0.55f) else c.paper50)
+                    .border(
+                        1.dp,
+                        if (auth.isGoogleConnected) c.brand600.copy(alpha = 0.28f) else c.ink900.copy(alpha = 0.08f),
+                        RoundedCornerShape(13.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(if (auth.isGoogleConnected) c.brand50.copy(alpha = 0.55f) else c.paper50)
-                        .border(
-                            1.dp,
-                            if (auth.isGoogleConnected) c.brand600.copy(alpha = 0.28f) else c.ink900.copy(alpha = 0.08f),
-                            RoundedCornerShape(13.dp)
-                        )
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White)
-                                .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(10.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "G",
-                                fontFamily = SoraFontFamily,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 16.sp,
-                                color = Color(0xFF4285F4)
-                            )
-                        }
-                        Column(modifier = Modifier.padding(end = 8.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = if (auth.isGoogleConnected) "Connected Google Account" else "Google Account",
-                                    fontFamily = SoraFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = c.ink900
-                                )
-                                if (auth.isGoogleConnected) {
-                                    PocketBadge(text = "Connected", tone = BadgeTone.GOOD)
-                                }
-                            }
-                            Text(
-                                text = if (auth.isGoogleConnected) {
-                                    val label = auth.googleDisplayName.takeIf { it.isNotBlank() }?.let { "$it · " } ?: ""
-                                    "$label${auth.googleEmail}"
-                                } else {
-                                    "Connect your Google account for auto backup email & cloud sync"
-                                },
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 11.sp,
-                                color = c.ink600
-                            )
-                        }
-                    }
-
-                    if (auth.isGoogleConnected) {
-                        PocketBtn(
-                            text = "Disconnect",
-                            size = BtnSize.SM,
-                            variant = BtnVariant.GHOST,
-                            onClick = { viewModel.disconnectGoogleAccount(context) }
-                        )
-                    } else {
-                        PocketBtn(
-                            text = if (googleSignInLoading) "Connecting..." else "Connect Google Account",
-                            size = BtnSize.SM,
-                            variant = BtnVariant.PRIMARY,
-                            onClick = {
-                                if (!googleSignInLoading) {
-                                    googleSignInLoading = true
-                                    try {
-                                        val signInIntent = com.example.data.UserAuthManager.buildGoogleSignInClient(context).signInIntent
-                                        googleSignInLauncher.launch(signInIntent)
-                                    } catch (e: Exception) {
-                                        googleSignInLoading = false
-                                        viewModel.showToast(
-                                            "Unable to open Google Sign-In: ${e.localizedMessage ?: "Check Google Play Services"}",
-                                            com.example.viewmodel.ToastKind.WARN
-                                        )
-                                    }
-                                }
-                            }
-                        )
-                    }
-                }
-
-                // Quick Google Drive Cloud Sync row inside User Profile & App Lock card when connected
-                if (auth.isGoogleConnected) {
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(c.paper50)
-                            .border(1.dp, c.brand600.copy(alpha = 0.22f), RoundedCornerShape(13.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White)
+                            .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CloudDone,
-                                contentDescription = null,
-                                tint = c.brand600,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Column(modifier = Modifier.padding(end = 8.dp)) {
-                                Text(
-                                    text = "Google Drive Cloud Backup (${state.activeProfile.name})",
-                                    fontFamily = SoraFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.5.sp,
-                                    color = c.ink900
-                                )
-                                Text(
-                                    text = if (auth.lastDriveBackupAt.isNotBlank()) {
-                                        "Last Drive backup: ${auth.lastDriveBackupAt}"
-                                    } else {
-                                        "Not backed up to Drive yet"
-                                    },
-                                    fontFamily = PlusJakartaFontFamily,
-                                    fontSize = 11.sp,
-                                    color = c.ink600
-                                )
-                            }
-                        }
+                        Text(
+                            text = "G",
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 16.sp,
+                            color = Color(0xFF4285F4)
+                        )
+                    }
+                    Column(modifier = Modifier.padding(end = 8.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            if (isDriveSyncing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = c.brand600
-                                )
-                            }
-                            PocketBtn(
-                                text = if (isDriveSyncing) "Syncing..." else "Backup Now",
-                                size = BtnSize.XS,
-                                variant = BtnVariant.PRIMARY,
-                                enabled = !isDriveSyncing,
-                                onClick = {
-                                    viewModel.backupToGoogleDrive(context) { recoveryIntent ->
-                                        googleSignInLauncher.launch(recoveryIntent)
-                                    }
-                                }
+                            Text(
+                                text = if (auth.isGoogleConnected) "Connected Google Account" else "Google Account",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = c.ink900
                             )
+                            if (auth.isGoogleConnected) {
+                                PocketBadge(text = "Connected", tone = BadgeTone.GOOD)
+                            }
                         }
+                        Text(
+                            text = if (auth.isGoogleConnected) {
+                                val label = auth.googleDisplayName.takeIf { it.isNotBlank() }?.let { "$it · " } ?: ""
+                                "$label${auth.googleEmail}"
+                            } else {
+                                "Connect your Google account for auto backup email & cloud sync"
+                            },
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.sp,
+                            color = c.ink600
+                        )
                     }
                 }
 
-                // 4-Digit PIN App Lock Toggle Row
+                if (auth.isGoogleConnected) {
+                    PocketBtn(
+                        text = "Disconnect",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.GHOST,
+                        onClick = { viewModel.disconnectGoogleAccount(context) }
+                    )
+                } else {
+                    PocketBtn(
+                        text = if (googleSignInLoading) "Connecting..." else "Connect Google Account",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.PRIMARY,
+                        onClick = {
+                            if (!googleSignInLoading) {
+                                googleSignInLoading = true
+                                try {
+                                    val signInIntent = com.example.data.UserAuthManager.buildGoogleSignInClient(context).signInIntent
+                                    googleSignInLauncher.launch(signInIntent)
+                                } catch (e: Exception) {
+                                    googleSignInLoading = false
+                                    viewModel.showToast(
+                                        "Unable to open Google Sign-In: ${e.localizedMessage ?: "Check Google Play Services"}",
+                                        com.example.viewmodel.ToastKind.WARN
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+
+            // 4-Digit PIN App Lock Toggle Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(c.paper50)
+                    .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(13.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = c.brand600,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "4-Digit PIN App Lock",
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = c.ink900
+                        )
+                        Text(
+                            text = if (auth.hasValidPin) "Require 4-digit PIN on app launch & resume"
+                            else "Set a 4-digit PIN to enable App Lock",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.sp,
+                            color = c.ink600
+                        )
+                    }
+                }
+                Switch(
+                    checked = auth.appLockEnabled,
+                    onCheckedChange = { wantEnabled ->
+                        if (wantEnabled && !auth.hasValidPin) {
+                            newPinInput = ""
+                            confirmPinInput = ""
+                            pinModalError = null
+                            changePinModalOpen = true
+                        } else {
+                            viewModel.setAppLockEnabled(wantEnabled)
+                        }
+                    }
+                )
+            }
+
+            // Fingerprint / Biometric Toggle Row
+            if (hasBiometricHw) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -700,22 +799,21 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Lock,
+                            imageVector = Icons.Default.Fingerprint,
                             contentDescription = null,
                             tint = c.brand600,
                             modifier = Modifier.size(19.dp)
                         )
                         Column {
                             Text(
-                                text = "4-Digit PIN App Lock",
+                                text = "Fingerprint / Biometric Unlock",
                                 fontFamily = SoraFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.5.sp,
                                 color = c.ink900
                             )
                             Text(
-                                text = if (auth.hasValidPin) "Require 4-digit PIN on app launch & resume"
-                                else "Set a 4-digit PIN to enable App Lock",
+                                text = "Use device fingerprint sensor alongside 4-digit PIN",
                                 fontFamily = PlusJakartaFontFamily,
                                 fontSize = 11.sp,
                                 color = c.ink600
@@ -723,113 +821,304 @@ fun SettingsScreen(
                         }
                     }
                     Switch(
-                        checked = auth.appLockEnabled,
-                        onCheckedChange = { wantEnabled ->
-                            if (wantEnabled && !auth.hasValidPin) {
-                                newPinInput = ""
-                                confirmPinInput = ""
-                                pinModalError = null
-                                changePinModalOpen = true
-                            } else {
-                                viewModel.setAppLockEnabled(wantEnabled)
-                            }
-                        }
+                        checked = auth.biometricEnabled,
+                        enabled = auth.appLockEnabled || auth.hasValidPin,
+                        onCheckedChange = { viewModel.setBiometricEnabled(it) }
                     )
                 }
+            }
 
-                // Fingerprint / Biometric Toggle Row
-                if (hasBiometricHw) {
+            // Change PIN & Lock Now buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PocketBtn(
+                    text = if (auth.hasValidPin) "Change 4-Digit PIN" else "Set 4-Digit PIN",
+                    size = BtnSize.SM,
+                    variant = BtnVariant.OUTLINE,
+                    onClick = {
+                        newPinInput = ""
+                        confirmPinInput = ""
+                        pinModalError = null
+                        changePinModalOpen = true
+                    }
+                )
+                if (auth.appLockEnabled) {
+                    PocketBtn(
+                        text = "Lock App Now",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.GHOST,
+                        onClick = { viewModel.lockAppNow() }
+                    )
+                }
+            }
+        }
+
+        // ====================================================================
+        // CATEGORY 2 — Workspaces & Categories
+        // ====================================================================
+        SettingsCategoryCard(
+            title = "Workspaces & Categories",
+            sub = "Isolated profiles for Personal / Business, workspace details & ledger categories",
+            iconVector = Icons.Default.ManageAccounts,
+            badgeText = "${FormatUtils.bn(state.profiles.size)} Profiles · ${FormatUtils.bn(state.categories.size)} Cats",
+            badgeTone = BadgeTone.BRAND,
+            expanded = cat2WorkspacesCategoriesExpanded,
+            onToggle = { cat2WorkspacesCategoriesExpanded = !cat2WorkspacesCategoriesExpanded },
+            testTag = "settings_category_workspaces_categories"
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Profiles & Workspaces",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = c.ink900
+                    )
+                    Text(
+                        text = "Each profile maintains its own separate Room SQLite database",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 11.sp,
+                        color = c.ink600
+                    )
+                }
+                PocketBtn(
+                    text = "+ New Profile",
+                    size = BtnSize.SM,
+                    variant = BtnVariant.PRIMARY,
+                    onClick = {
+                        newProfName = ""
+                        newProfIcon = "business"
+                        createProfileModalOpen = true
+                    }
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                state.profiles.forEach { prof ->
+                    val isActive = prof.id == state.activeProfile.id
+                    val canDelete = state.profiles.size > 1
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(c.paper50)
-                            .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(13.dp))
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (isActive) c.brand50 else c.paper200.copy(alpha = 0.55f))
+                            .border(
+                                width = if (isActive) 1.5.dp else 1.dp,
+                                color = if (isActive) c.brand600 else c.ink900.copy(alpha = 0.09f),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable(enabled = !isActive) {
+                                viewModel.switchProfile(prof.id)
+                            }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (isActive) c.brand600 else c.paper50)
+                                .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(11.dp)),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Fingerprint,
-                                contentDescription = null,
-                                tint = c.brand600,
-                                modifier = Modifier.size(19.dp)
+                                imageVector = resolveSettingsProfileIcon(prof.icon),
+                                contentDescription = prof.name,
+                                tint = if (isActive) Color.White else c.brand600,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Column {
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Text(
-                                    text = "Fingerprint / Biometric Unlock",
+                                    text = prof.name,
                                     fontFamily = SoraFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 13.5.sp,
+                                    fontSize = 14.sp,
                                     color = c.ink900
                                 )
-                                Text(
-                                    text = "Use device fingerprint sensor alongside 4-digit PIN",
-                                    fontFamily = PlusJakartaFontFamily,
-                                    fontSize = 11.sp,
-                                    color = c.ink600
-                                )
+                                if (isActive) {
+                                    PocketBadge(text = "Active", tone = BadgeTone.GOOD)
+                                }
+                            }
+                            Text(
+                                text = "Created ${FormatUtils.shortDate(prof.createdAt)} · ${prof.dbName}",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 10.5.sp,
+                                color = c.ink600
+                            )
+                        }
+                        if (!isActive) {
+                            PocketBtn(
+                                text = "Switch",
+                                size = BtnSize.SM,
+                                variant = BtnVariant.GHOST,
+                                onClick = { viewModel.switchProfile(prof.id) }
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                editingProfile = prof
+                                editProfName = prof.name
+                                editProfIcon = prof.icon
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Rename ${prof.name}",
+                                tint = c.brand600,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (canDelete) {
+                                    pendingDeleteProfile = prof
+                                }
+                            },
+                            enabled = canDelete,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete ${prof.name}",
+                                tint = if (canDelete) c.coral else c.ink600.copy(alpha = 0.32f),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+
+            // Category Manager Row
+            SettingsRow(
+                title = "Category manager",
+                sub = "${FormatUtils.bn(state.categories.size)} main · ${FormatUtils.bn(state.categories.sumOf { it.children.size })} sub-categories",
+                right = {
+                    PocketBtn(
+                        text = "Manage Categories",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.NEUTRAL,
+                        onClick = { viewModel.navigateTo(AppScreen.CATEGORIES) }
+                    )
+                }
+            )
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+
+            // Workspace Display Details & Avatar Colour
+            WellBox(padding = 12.dp) {
+                Text(
+                    text = "Active Workspace Card Details (${state.activeProfile.name})",
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp,
+                    color = c.ink900
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PocketField(label = "Full name") {
+                        PocketInput(
+                            value = name,
+                            onValueChange = {
+                                name = it
+                                viewModel.updateSettings { s -> s.copy(profileName = it) }
+                            },
+                            placeholder = "Your name",
+                            capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PocketField(label = "Email", modifier = Modifier.weight(1f)) {
+                            PocketInput(
+                                value = email,
+                                onValueChange = {
+                                    email = it
+                                    viewModel.updateSettings { s -> s.copy(profileEmail = it) }
+                                },
+                                placeholder = "you@example.com",
+                                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Email,
+                                autoCapitalize = false
+                            )
+                        }
+                        PocketField(label = "Phone", modifier = Modifier.weight(1f)) {
+                            PocketInput(
+                                value = phone,
+                                onValueChange = {
+                                    phone = it
+                                    viewModel.updateSettings { s -> s.copy(profilePhone = it) }
+                                },
+                                placeholder = "+91...",
+                                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
+                                autoCapitalize = false
+                            )
+                        }
+                    }
+                    PocketField(label = "Avatar colour") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("#0b6b54", "#b83a55", "#e39a2c", "#3b4cc4", "#7c3aed", "#0e7490").forEach { hex ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(parseHexColor(hex))
+                                        .border(if (st.avatarColor == hex) 2.dp else 0.dp, c.ink900, RoundedCornerShape(8.dp))
+                                        .clickable { viewModel.updateSettings { s -> s.copy(avatarColor = hex) } },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (st.avatarColor == hex) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                    }
+                                }
                             }
                         }
-                        Switch(
-                            checked = auth.biometricEnabled,
-                            enabled = auth.appLockEnabled || auth.hasValidPin,
-                            onCheckedChange = { viewModel.setBiometricEnabled(it) }
-                        )
                     }
                 }
+            }
+        }
 
-                // Change PIN & Lock Now buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PocketBtn(
-                        text = if (auth.hasValidPin) "Change 4-Digit PIN" else "Set 4-Digit PIN",
-                        size = BtnSize.SM,
-                        variant = BtnVariant.GHOST,
-                        onClick = {
-                            newPinInput = ""
-                            confirmPinInput = ""
-                            pinModalError = null
-                            changePinModalOpen = true
-                        }
-                    )
-                    if (auth.appLockEnabled) {
-                        PocketBtn(
-                            text = "Lock App Now",
-                            size = BtnSize.SM,
-                            variant = BtnVariant.GHOST,
-                            onClick = { viewModel.lockAppNow() }
-                        )
-                    }
-                }
-
-                // 1-Tap Send Backup to Email Banner inside User Profile & App Lock Card
-                val effectiveBackupEmail = auth.backupEmail.ifBlank { st.profileEmail }.trim()
-                val lastEmailedLabel = if (auth.lastBackupSentAt.isNotBlank()) {
-                    "Last emailed: ${auth.lastBackupSentAt}"
-                } else {
-                    "Never emailed yet"
-                }
-
-                Row(
+        // ====================================================================
+        // CATEGORY 3 — Cloud Backup, Export & Restore
+        // ====================================================================
+        SettingsCategoryCard(
+            title = "Cloud Backup, Export & Restore",
+            sub = "Google Drive cloud sync, 1-tap Email backup, JSON snapshots & CSV reports",
+            iconVector = Icons.Default.CloudUpload,
+            badgeText = if (auth.isGoogleConnected) "Drive Ready" else "Local & Email",
+            badgeTone = if (auth.isGoogleConnected) BadgeTone.GOOD else BadgeTone.NEUTRAL,
+            expanded = cat3CloudBackupExportExpanded,
+            onToggle = { cat3CloudBackupExportExpanded = !cat3CloudBackupExportExpanded },
+            testTag = "settings_category_cloud_backup_export"
+        ) {
+            // 1. Google Drive Cloud Backup Section
+            if (auth.isGoogleConnected) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(c.brand50.copy(alpha = 0.7f))
-                        .border(1.dp, c.brand600.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(c.brand50.copy(alpha = 0.55f))
+                        .border(1.dp, c.brand600.copy(alpha = 0.25f), RoundedCornerShape(13.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -840,34 +1129,144 @@ fun SettingsScreen(
                                 .background(c.brand600),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.ForwardToInbox,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            if (isDriveSyncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.CloudDone,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
-                        Column(modifier = Modifier.padding(end = 8.dp)) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (effectiveBackupEmail.isNotBlank()) effectiveBackupEmail else "No backup email set",
+                                text = "Google Drive Cloud Backup (${state.activeProfile.name})",
                                 fontFamily = SoraFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
+                                fontSize = 13.5.sp,
                                 color = c.ink900
                             )
                             Text(
-                                text = "$lastEmailedLabel · ${state.activeProfile.name} profile",
+                                text = if (auth.lastDriveBackupAt.isNotBlank()) {
+                                    "Last Drive backup: ${auth.lastDriveBackupAt}"
+                                } else {
+                                    "Not backed up to Drive yet"
+                                },
                                 fontFamily = PlusJakartaFontFamily,
-                                fontSize = 11.sp,
+                                fontSize = 11.5.sp,
+                                color = c.ink700
+                            )
+                            Text(
+                                text = "${auth.googleEmail} · File: pocket_manager_backup_${state.activeProfile.id}.json",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 10.5.sp,
                                 color = c.ink600
                             )
                         }
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PocketBtn(
+                            text = if (isDriveSyncing) "Syncing with Drive..." else "Backup to Drive",
+                            size = BtnSize.SM,
+                            variant = BtnVariant.PRIMARY,
+                            enabled = !isDriveSyncing,
+                            testTag = "backup_to_drive_button",
+                            onClick = {
+                                viewModel.backupToGoogleDrive(context) { recoveryIntent ->
+                                    googleSignInLauncher.launch(recoveryIntent)
+                                }
+                            }
+                        )
+                        PocketBtn(
+                            text = "Restore from Drive",
+                            size = BtnSize.SM,
+                            variant = BtnVariant.AMBER,
+                            enabled = !isDriveSyncing,
+                            testTag = "restore_from_drive_button",
+                            onClick = {
+                                viewModel.restoreFromGoogleDrive(context) { recoveryIntent ->
+                                    googleSignInLauncher.launch(recoveryIntent)
+                                }
+                            }
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(c.paper200.copy(alpha = 0.5f))
+                        .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(13.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Connect your Google Account to automatically back up and restore each profile's database privately in your Google Drive appDataFolder.",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 12.sp,
+                        color = c.ink700
+                    )
+                    PocketBtn(
+                        text = if (googleSignInLoading) "Connecting..." else "Connect Google Account for Cloud Backup",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.PRIMARY,
+                        testTag = "connect_google_for_drive_backup_button",
+                        onClick = {
+                            if (!googleSignInLoading) {
+                                googleSignInLoading = true
+                                try {
+                                    val signInIntent = com.example.data.UserAuthManager.buildGoogleSignInClient(context).signInIntent
+                                    googleSignInLauncher.launch(signInIntent)
+                                } catch (e: Exception) {
+                                    googleSignInLoading = false
+                                    viewModel.showToast(
+                                        "Unable to open Google Sign-In: ${e.localizedMessage ?: "Check Google Play Services"}",
+                                        com.example.viewmodel.ToastKind.WARN
+                                    )
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+
+            // 2. Send Backup to Email
+            val savedBackupEmail = auth.backupEmail.ifBlank { st.profileEmail }.trim()
+            val backupStatusLine = buildString {
+                if (savedBackupEmail.isNotBlank()) {
+                    append("Recipient: $savedBackupEmail · ")
+                } else {
+                    append("No backup email set · ")
+                }
+                if (auth.lastBackupSentAt.isNotBlank()) {
+                    append("Last emailed: ${auth.lastBackupSentAt}")
+                } else {
+                    append("Never emailed yet")
+                }
+            }
+            SettingsRow(
+                title = "Send Backup to Email (${state.activeProfile.name})",
+                sub = backupStatusLine,
+                right = {
                     PocketBtn(
                         text = "Send Backup to Email",
                         size = BtnSize.SM,
                         variant = BtnVariant.PRIMARY,
-                        testTag = "send_backup_email_top_button",
+                        testTag = "send_backup_to_email_button",
                         onClick = {
                             viewModel.sendBackupToEmail(context) {
                                 editUserName = auth.userName.ifBlank { st.profileName }
@@ -878,6 +1277,426 @@ fun SettingsScreen(
                             }
                         }
                     )
+                }
+            )
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+
+            // 3. Local JSON Backup & Restore
+            SettingsRow(
+                title = "Save JSON backup to device",
+                sub = "Includes all accounts, transactions, budgets, splits, debts, goals, tasks and notes",
+                right = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PocketBtn(
+                            text = "Save file",
+                            size = BtnSize.SM,
+                            testTag = "save_backup_button",
+                            onClick = {
+                                createBackupLauncher.launch("pocket-manager-backup-${FormatUtils.todayStr()}.json")
+                            }
+                        )
+                        PocketBtn(
+                            text = "Share",
+                            size = BtnSize.SM,
+                            variant = BtnVariant.NEUTRAL,
+                            onClick = { viewModel.shareExportFile(context, "backup") }
+                        )
+                    }
+                }
+            )
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+            SettingsRow(
+                title = "Restore from JSON",
+                sub = "Replaces current local records with a Pocket Manager JSON backup",
+                right = {
+                    PocketBtn(
+                        text = "Choose backup",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.AMBER,
+                        testTag = "restore_backup_button",
+                        onClick = {
+                            restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        }
+                    )
+                }
+            )
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+
+            // 4. Transaction / Debt / Goal CSV Exports
+            SettingsRow(
+                title = "Transaction CSV",
+                sub = "Export the complete transaction ledger",
+                right = {
+                    PocketBtn(
+                        text = "Export CSV",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.NEUTRAL,
+                        onClick = { viewModel.shareExportFile(context, "transactions") }
+                    )
+                }
+            )
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+            SettingsRow(
+                title = "Debt & Goal CSVs",
+                sub = "Export dues or savings goal history",
+                right = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PocketBtn(
+                            text = "Debts",
+                            size = BtnSize.XS,
+                            variant = BtnVariant.NEUTRAL,
+                            onClick = { viewModel.shareExportFile(context, "debts") }
+                        )
+                        PocketBtn(
+                            text = "Goals",
+                            size = BtnSize.XS,
+                            variant = BtnVariant.NEUTRAL,
+                            onClick = { viewModel.shareExportFile(context, "goals") }
+                        )
+                    }
+                }
+            )
+        }
+
+        // ====================================================================
+        // CATEGORY 4 — Preferences & Alerts
+        // ====================================================================
+        SettingsCategoryCard(
+            title = "Preferences & Alerts",
+            sub = "Appearance, dark mode, currency, regional digits & notification permissions",
+            iconVector = Icons.Default.Tune,
+            badgeText = "${st.currency} · ${st.theme.replaceFirstChar { it.uppercase() }}",
+            badgeTone = BadgeTone.NEUTRAL,
+            expanded = cat4PreferencesAlertsExpanded,
+            onToggle = { cat4PreferencesAlertsExpanded = !cat4PreferencesAlertsExpanded },
+            testTag = "settings_category_preferences_alerts"
+        ) {
+            // Appearance
+            SettingsRow(
+                title = "Dark mode",
+                sub = "Use a dimmer surface in low light",
+                right = {
+                    Switch(
+                        checked = st.theme == "dark",
+                        onCheckedChange = { isDark ->
+                            viewModel.updateSettings { s -> s.copy(theme = if (isDark) "dark" else "light") }
+                        }
+                    )
+                }
+            )
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+            SettingsRow(
+                title = "Accent colour",
+                sub = "Applied to buttons, charts and progress bars",
+                right = {
+                    SegmentedControl(
+                        value = st.accent,
+                        onChange = { acc -> viewModel.updateSettings { s -> s.copy(accent = acc) } },
+                        options = listOf(
+                            SegmentOption("emerald", "Emerald"),
+                            SegmentOption("indigo", "Indigo"),
+                            SegmentOption("rose", "Rose")
+                        )
+                    )
+                }
+            )
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+
+            // Language & Region
+            SettingsRow(
+                title = "Currency",
+                sub = "Used in every balance, entry and report",
+                right = {
+                    SegmentedControl(
+                        value = st.currency,
+                        onChange = { cur -> viewModel.updateSettings { s -> s.copy(currency = cur) } },
+                        options = listOf(
+                            SegmentOption("INR", "₹ INR"),
+                            SegmentOption("USD", "$ USD")
+                        )
+                    )
+                }
+            )
+            PocketField(label = "Number digits", hint = "Sample: ${FormatUtils.money(1234567.0)}") {
+                PocketSelect(
+                    value = st.digits,
+                    onValueChange = { dig -> viewModel.updateSettings { s -> s.copy(digits = dig) } },
+                    options = listOf(
+                        SelectOption("western", DigitStyle.WESTERN.label),
+                        SelectOption("bengali", DigitStyle.BENGALI.label),
+                        SelectOption("hindi", DigitStyle.HINDI.label),
+                        SelectOption("malayalam", DigitStyle.MALAYALAM.label),
+                        SelectOption("tamil", DigitStyle.TAMIL.label),
+                        SelectOption("telugu", DigitStyle.TELUGU.label),
+                        SelectOption("kannada", DigitStyle.KANNADA.label)
+                    )
+                )
+            }
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+
+            // Alerts & Reminders
+            SettingsRow(
+                title = "Device notifications",
+                sub = if (hasNotifPermission) "Permission granted on this device" else "Allow calendar, task and payment alerts",
+                right = {
+                    PocketBtn(
+                        text = if (hasNotifPermission) "Enabled" else "Enable",
+                        size = BtnSize.SM,
+                        variant = if (hasNotifPermission) BtnVariant.NEUTRAL else BtnVariant.PRIMARY,
+                        enabled = !hasNotifPermission,
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    )
+                }
+            )
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+            SettingsRow(
+                title = "SMS & WhatsApp reminders",
+                sub = "Dispatches directly through your phone's native SMS or WhatsApp app",
+                right = { PocketBadge(text = "Native Active", tone = BadgeTone.GOOD) }
+            )
+        }
+
+        // ====================================================================
+        // CATEGORY 5 — Data Management & Reset
+        // ====================================================================
+        data class ClearModuleSpec(
+            val key: String,
+            val title: String,
+            val subtitle: String,
+            val count: Int
+        )
+
+        val personalCount = state.notes.size + state.todos.size + state.checklists.size + state.reminders.size
+        val clearModules = listOf(
+            ClearModuleSpec(
+                key = "transactions",
+                title = "Transactions (${FormatUtils.bn(state.txs.size)})",
+                subtitle = "Clears all income, expense and transfer entries",
+                count = state.txs.size
+            ),
+            ClearModuleSpec(
+                key = "budgets",
+                title = "Budgets (${FormatUtils.bn(state.budgets.size)})",
+                subtitle = "Clears all budget plans and sub-category allocations",
+                count = state.budgets.size
+            ),
+            ClearModuleSpec(
+                key = "debts",
+                title = "Debts & Payments (${FormatUtils.bn(state.debts.size)})",
+                subtitle = "Clears all receivables, payables, payment history and SMS logs",
+                count = state.debts.size
+            ),
+            ClearModuleSpec(
+                key = "groups",
+                title = "Split Groups & Settlements (${FormatUtils.bn(state.groups.size)})",
+                subtitle = "Clears all shared groups, members, group expenses and settlements",
+                count = state.groups.size
+            ),
+            ClearModuleSpec(
+                key = "goals",
+                title = "Savings Goals (${FormatUtils.bn(state.goals.size)})",
+                subtitle = "Clears all savings goals and deposit / withdrawal history",
+                count = state.goals.size
+            ),
+            ClearModuleSpec(
+                key = "recurring",
+                title = "Recurring Payments (${FormatUtils.bn(state.recurringPayments.size)})",
+                subtitle = "Clears all subscriptions, EMIs and recurring bill schedules",
+                count = state.recurringPayments.size
+            ),
+            ClearModuleSpec(
+                key = "personal",
+                title = "Personal Tools (${FormatUtils.bn(personalCount)})",
+                subtitle = "Clears all notes, to-do tasks, checklists and reminders",
+                count = personalCount
+            ),
+            ClearModuleSpec(
+                key = "detected",
+                title = "Detected Payments (${FormatUtils.bn(state.detectedPayments.size)})",
+                subtitle = "Clears pending auto-detected SMS / UPI payment alerts",
+                count = state.detectedPayments.size
+            ),
+            ClearModuleSpec(
+                key = "people",
+                title = "People / Contacts (${FormatUtils.bn(state.people.size)})",
+                subtitle = "Clears saved contacts while keeping existing ledger entries",
+                count = state.people.size
+            )
+        )
+
+        var pendingClearSpec by remember { mutableStateOf<ClearModuleSpec?>(null) }
+        var confirmClearAllOpen by remember { mutableStateOf(false) }
+
+        SettingsCategoryCard(
+            title = "Data Management & Reset",
+            sub = "Selectively clear individual modules or run a full factory reset",
+            iconVector = Icons.Default.DeleteSweep,
+            badgeText = "9 Modules",
+            badgeTone = BadgeTone.WARN,
+            expanded = cat5DataResetExpanded,
+            onToggle = { cat5DataResetExpanded = !cat5DataResetExpanded },
+            testTag = "settings_category_data_reset"
+        ) {
+            Text(
+                text = "Selectively clear individual modules while keeping your Accounts, Categories and Settings intact:",
+                fontFamily = PlusJakartaFontFamily,
+                fontSize = 11.5.sp,
+                color = c.ink600
+            )
+            clearModules.forEachIndexed { index, item ->
+                if (index > 0) {
+                    HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+                }
+                SettingsRow(
+                    title = item.title,
+                    sub = item.subtitle,
+                    right = {
+                        PocketBtn(
+                            text = if (item.count > 0) "Clear" else "Empty",
+                            size = BtnSize.SM,
+                            variant = if (item.count > 0) BtnVariant.OUTLINE else BtnVariant.NEUTRAL,
+                            enabled = item.count > 0,
+                            testTag = "clear_module_${item.key}_button",
+                            onClick = { pendingClearSpec = item }
+                        )
+                    }
+                )
+            }
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.12f))
+            Spacer(modifier = Modifier.height(4.dp))
+            WellBox(padding = 12.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            text = "Full factory data reset",
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = c.coral
+                        )
+                        Text(
+                            text = "Wipes all transactions, modules and custom records, and restores clean default categories & starter accounts",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.5.sp,
+                            color = c.ink700
+                        )
+                    }
+                    PocketBtn(
+                        text = "Clear All App Data (Reset)",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.DANGER,
+                        testTag = "clear_all_data_button",
+                        onClick = { confirmClearAllOpen = true }
+                    )
+                }
+            }
+        }
+
+        // ====================================================================
+        // ALL MODALS (Preserved 100%)
+        // ====================================================================
+
+        // Quick Switch Profile Modal
+        PocketModal(
+            open = quickSwitchModalOpen,
+            onClose = { quickSwitchModalOpen = false },
+            title = "Switch Active Workspace",
+            sub = "Choose a profile or create a new isolated database",
+            footer = {
+                PocketBtn(
+                    text = "Close",
+                    variant = BtnVariant.GHOST,
+                    onClick = { quickSwitchModalOpen = false }
+                )
+                PocketBtn(
+                    text = "+ New Profile",
+                    variant = BtnVariant.PRIMARY,
+                    onClick = {
+                        quickSwitchModalOpen = false
+                        newProfName = ""
+                        newProfIcon = "business"
+                        createProfileModalOpen = true
+                    }
+                )
+            }
+        ) {
+            state.profiles.forEach { prof ->
+                val isActive = prof.id == state.activeProfile.id
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(if (isActive) c.brand50 else c.paper200.copy(alpha = 0.55f))
+                        .border(
+                            width = if (isActive) 1.5.dp else 1.dp,
+                            color = if (isActive) c.brand600 else c.ink900.copy(alpha = 0.09f),
+                            shape = RoundedCornerShape(13.dp)
+                        )
+                        .clickable {
+                            if (!isActive) {
+                                viewModel.switchProfile(prof.id)
+                            }
+                            quickSwitchModalOpen = false
+                        }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isActive) c.brand600 else c.paper50),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = resolveSettingsProfileIcon(prof.icon),
+                            contentDescription = prof.name,
+                            tint = if (isActive) Color.White else c.brand600,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = prof.name,
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = c.ink900
+                        )
+                        Text(
+                            text = prof.dbName,
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.sp,
+                            color = c.ink600
+                        )
+                    }
+                    if (isActive) {
+                        PocketBadge(text = "Active", tone = BadgeTone.GOOD)
+                    } else {
+                        PocketBtn(
+                            text = "Switch",
+                            size = BtnSize.XS,
+                            variant = BtnVariant.PRIMARY,
+                            onClick = {
+                                viewModel.switchProfile(prof.id)
+                                quickSwitchModalOpen = false
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -1034,128 +1853,6 @@ fun SettingsScreen(
                     fontSize = 12.sp,
                     color = c.coral
                 )
-            }
-        }
-
-        // Profiles & Workspaces Management Section
-        Panel {
-            PanelHead(
-                title = "Profiles & Workspaces",
-                sub = "Separate isolated databases for Personal, Business, Family & more",
-                icon = { Icon(Icons.Default.ManageAccounts, contentDescription = null, tint = c.brand600, modifier = Modifier.size(18.dp)) },
-                right = {
-                    PocketBtn(
-                        text = "+ New Profile",
-                        size = BtnSize.SM,
-                        variant = BtnVariant.PRIMARY,
-                        onClick = {
-                            newProfName = ""
-                            newProfIcon = "business"
-                            createProfileModalOpen = true
-                        }
-                    )
-                }
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                state.profiles.forEach { prof ->
-                    val isActive = prof.id == state.activeProfile.id
-                    val canDelete = state.profiles.size > 1
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (isActive) c.brand50 else c.paper200.copy(alpha = 0.55f))
-                            .border(
-                                width = if (isActive) 1.5.dp else 1.dp,
-                                color = if (isActive) c.brand600 else c.ink900.copy(alpha = 0.09f),
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .clickable(enabled = !isActive) {
-                                viewModel.switchProfile(prof.id)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(if (isActive) c.brand600 else c.paper50)
-                                .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(11.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = resolveSettingsProfileIcon(prof.icon),
-                                contentDescription = prof.name,
-                                tint = if (isActive) Color.White else c.brand600,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = prof.name,
-                                    fontFamily = SoraFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    color = c.ink900
-                                )
-                                if (isActive) {
-                                    PocketBadge(text = "Active", tone = BadgeTone.GOOD)
-                                }
-                            }
-                            Text(
-                                text = "Created ${FormatUtils.shortDate(prof.createdAt)} · ${prof.dbName}",
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 10.5.sp,
-                                color = c.ink600
-                            )
-                        }
-                        if (!isActive) {
-                            PocketBtn(
-                                text = "Switch",
-                                size = BtnSize.SM,
-                                variant = BtnVariant.GHOST,
-                                onClick = { viewModel.switchProfile(prof.id) }
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                editingProfile = prof
-                                editProfName = prof.name
-                                editProfIcon = prof.icon
-                            },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Rename ${prof.name}",
-                                tint = c.brand600,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                if (canDelete) {
-                                    pendingDeleteProfile = prof
-                                }
-                            },
-                            enabled = canDelete,
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = "Delete ${prof.name}",
-                                tint = if (canDelete) c.coral else c.ink600.copy(alpha = 0.32f),
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                    }
-                }
             }
         }
 
@@ -1381,428 +2078,6 @@ fun SettingsScreen(
             }
         }
 
-        // Profile Hero Card
-        Panel(padded = false) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xFF10312A), Color(0xFF08130F), Color(0xFF14372E))
-                        )
-                    )
-                    .padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(parseHexColor(st.avatarColor)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = initials,
-                        fontFamily = SoraFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        color = Color.White
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = st.profileName.ifBlank { "Your workspace" },
-                        fontFamily = SoraFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp,
-                        color = Color.White
-                    )
-                    Text(
-                        text = st.profileEmail.ifBlank { "Private offline Room SQLite workspace" },
-                        fontFamily = PlusJakartaFontFamily,
-                        fontSize = 11.5.sp,
-                        color = Color.White.copy(alpha = 0.7f)
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    PocketBadge(
-                        text = "${FormatUtils.bn(state.txs.size)} transactions · ${FormatUtils.bn(state.accounts.size)} accounts",
-                        tone = BadgeTone.GOOD
-                    )
-                }
-            }
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                PocketField(label = "Full name") {
-                    PocketInput(
-                        value = name,
-                        onValueChange = {
-                            name = it
-                            viewModel.updateSettings { s -> s.copy(profileName = it) }
-                        },
-                        placeholder = "Your name",
-                        capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PocketField(label = "Email", modifier = Modifier.weight(1f)) {
-                        PocketInput(
-                            value = email,
-                            onValueChange = {
-                                email = it
-                                viewModel.updateSettings { s -> s.copy(profileEmail = it) }
-                            },
-                            placeholder = "you@example.com",
-                            capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Email,
-                            autoCapitalize = false
-                        )
-                    }
-                    PocketField(label = "Phone", modifier = Modifier.weight(1f)) {
-                        PocketInput(
-                            value = phone,
-                            onValueChange = {
-                                phone = it
-                                viewModel.updateSettings { s -> s.copy(profilePhone = it) }
-                            },
-                            placeholder = "+91...",
-                            capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
-                            autoCapitalize = false
-                        )
-                    }
-                }
-                PocketField(label = "Avatar colour") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("#0b6b54", "#b83a55", "#e39a2c", "#3b4cc4", "#7c3aed", "#0e7490").forEach { hex ->
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(parseHexColor(hex))
-                                    .border(if (st.avatarColor == hex) 2.dp else 0.dp, c.ink900, RoundedCornerShape(8.dp))
-                                    .clickable { viewModel.updateSettings { s -> s.copy(avatarColor = hex) } },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (st.avatarColor == hex) {
-                                    Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Appearance
-        Panel {
-            PanelHead(title = "Appearance", sub = "Keep the 3D tactile style; adjust theme and accents")
-            SettingsRow(
-                title = "Dark mode",
-                sub = "Use a dimmer surface in low light",
-                right = {
-                    Switch(
-                        checked = st.theme == "dark",
-                        onCheckedChange = { isDark ->
-                            viewModel.updateSettings { s -> s.copy(theme = if (isDark) "dark" else "light") }
-                        }
-                    )
-                }
-            )
-            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
-            SettingsRow(
-                title = "Accent colour",
-                sub = "Applied to buttons, charts and progress bars",
-                right = {
-                    SegmentedControl(
-                        value = st.accent,
-                        onChange = { acc -> viewModel.updateSettings { s -> s.copy(accent = acc) } },
-                        options = listOf(
-                            SegmentOption("emerald", "Emerald"),
-                            SegmentOption("indigo", "Indigo"),
-                            SegmentOption("rose", "Rose")
-                        )
-                    )
-                }
-            )
-        }
-
-        // Language & Region
-        Panel {
-            PanelHead(title = "Language & region", sub = "English interface with Indian / US currency and script formatting")
-            SettingsRow(
-                title = "Currency",
-                sub = "Used in every balance, entry and report",
-                right = {
-                    SegmentedControl(
-                        value = st.currency,
-                        onChange = { cur -> viewModel.updateSettings { s -> s.copy(currency = cur) } },
-                        options = listOf(
-                            SegmentOption("INR", "₹ INR"),
-                            SegmentOption("USD", "$ USD")
-                        )
-                    )
-                }
-            )
-            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
-            PocketField(label = "Number digits", hint = "Sample: ${FormatUtils.money(1234567.0)}") {
-                PocketSelect(
-                    value = st.digits,
-                    onValueChange = { dig -> viewModel.updateSettings { s -> s.copy(digits = dig) } },
-                    options = listOf(
-                        SelectOption("western", DigitStyle.WESTERN.label),
-                        SelectOption("bengali", DigitStyle.BENGALI.label),
-                        SelectOption("hindi", DigitStyle.HINDI.label),
-                        SelectOption("malayalam", DigitStyle.MALAYALAM.label),
-                        SelectOption("tamil", DigitStyle.TAMIL.label),
-                        SelectOption("telugu", DigitStyle.TELUGU.label),
-                        SelectOption("kannada", DigitStyle.KANNADA.label)
-                    )
-                )
-            }
-        }
-
-        // Alerts & Notifications
-        Panel {
-            PanelHead(title = "Alerts & reminders", sub = "Device notifications and native SMS / WhatsApp reminders")
-            SettingsRow(
-                title = "Device notifications",
-                sub = if (hasNotifPermission) "Permission granted on this device" else "Allow calendar, task and payment alerts",
-                right = {
-                    PocketBtn(
-                        text = if (hasNotifPermission) "Enabled" else "Enable",
-                        size = BtnSize.SM,
-                        variant = if (hasNotifPermission) BtnVariant.NEUTRAL else BtnVariant.PRIMARY,
-                        enabled = !hasNotifPermission,
-                        onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            }
-                        }
-                    )
-                }
-            )
-            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
-            SettingsRow(
-                title = "SMS & WhatsApp reminders",
-                sub = "Dispatches directly through your phone's native SMS or WhatsApp app",
-                right = { PocketBadge(text = "Native Active", tone = BadgeTone.GOOD) }
-            )
-        }
-
-        // Categories & Exports
-        Panel {
-            PanelHead(title = "Categories & exports", sub = "Manage ledger categories and portable CSV / ICS reports")
-            SettingsRow(
-                title = "Category manager",
-                sub = "${FormatUtils.bn(state.categories.size)} main · ${FormatUtils.bn(state.categories.sumOf { it.children.size })} sub-categories",
-                right = {
-                    PocketBtn(
-                        text = "Manage",
-                        size = BtnSize.SM,
-                        variant = BtnVariant.NEUTRAL,
-                        onClick = { viewModel.navigateTo(AppScreen.CATEGORIES) }
-                    )
-                }
-            )
-            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
-            SettingsRow(
-                title = "Transaction CSV",
-                sub = "Export the complete transaction ledger",
-                right = {
-                    PocketBtn(
-                        text = "Export CSV",
-                        size = BtnSize.SM,
-                        variant = BtnVariant.NEUTRAL,
-                        onClick = { viewModel.shareExportFile(context, "transactions") }
-                    )
-                }
-            )
-            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
-            SettingsRow(
-                title = "Debt & Goal CSVs",
-                sub = "Export dues or savings goal history",
-                right = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PocketBtn(
-                            text = "Debts",
-                            size = BtnSize.XS,
-                            variant = BtnVariant.NEUTRAL,
-                            onClick = { viewModel.shareExportFile(context, "debts") }
-                        )
-                        PocketBtn(
-                            text = "Goals",
-                            size = BtnSize.XS,
-                            variant = BtnVariant.NEUTRAL,
-                            onClick = { viewModel.shareExportFile(context, "goals") }
-                        )
-                    }
-                }
-            )
-        }
-
-        // Google Drive Cloud Backup Card
-        Panel {
-            PanelHead(
-                title = "Google Drive Cloud Backup",
-                sub = "Private cloud snapshot stored in your hidden Google Drive appDataFolder (pocket_manager_backup_${state.activeProfile.id}.json)",
-                icon = {
-                    Icon(
-                        imageVector = Icons.Default.CloudUpload,
-                        contentDescription = null,
-                        tint = c.brand600,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                right = {
-                    PocketBadge(
-                        text = if (auth.isGoogleConnected) "Drive Ready" else "Disconnected",
-                        tone = if (auth.isGoogleConnected) BadgeTone.GOOD else BadgeTone.NEUTRAL
-                    )
-                }
-            )
-
-            if (auth.isGoogleConnected) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(c.brand50.copy(alpha = 0.55f))
-                            .border(1.dp, c.brand600.copy(alpha = 0.25f), RoundedCornerShape(13.dp))
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(c.brand600),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isDriveSyncing) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = Color.White
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.CloudDone,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.padding(end = 8.dp)) {
-                                Text(
-                                    text = auth.googleEmail.ifBlank { "Google Account Connected" },
-                                    fontFamily = SoraFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.5.sp,
-                                    color = c.ink900
-                                )
-                                Text(
-                                    text = if (auth.lastDriveBackupAt.isNotBlank()) {
-                                        "Last Drive backup: ${auth.lastDriveBackupAt}"
-                                    } else {
-                                        "Not backed up to Drive yet"
-                                    },
-                                    fontFamily = PlusJakartaFontFamily,
-                                    fontSize = 11.5.sp,
-                                    color = c.ink700
-                                )
-                                Text(
-                                    text = "Active Profile: ${state.activeProfile.name} · File: pocket_manager_backup_${state.activeProfile.id}.json",
-                                    fontFamily = PlusJakartaFontFamily,
-                                    fontSize = 10.5.sp,
-                                    color = c.ink600
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        PocketBtn(
-                            text = if (isDriveSyncing) "Syncing with Drive..." else "Backup to Drive",
-                            size = BtnSize.SM,
-                            variant = BtnVariant.PRIMARY,
-                            enabled = !isDriveSyncing,
-                            testTag = "backup_to_drive_button",
-                            onClick = {
-                                viewModel.backupToGoogleDrive(context) { recoveryIntent ->
-                                    googleSignInLauncher.launch(recoveryIntent)
-                                }
-                            }
-                        )
-                        PocketBtn(
-                            text = "Restore from Drive",
-                            size = BtnSize.SM,
-                            variant = BtnVariant.AMBER,
-                            enabled = !isDriveSyncing,
-                            testTag = "restore_from_drive_button",
-                            onClick = {
-                                viewModel.restoreFromGoogleDrive(context) { recoveryIntent ->
-                                    googleSignInLauncher.launch(recoveryIntent)
-                                }
-                            }
-                        )
-                    }
-                }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(c.paper200.copy(alpha = 0.5f))
-                        .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(13.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Connect your Google Account to automatically back up and restore each profile's database privately in your Google Drive appDataFolder.",
-                        fontFamily = PlusJakartaFontFamily,
-                        fontSize = 12.sp,
-                        color = c.ink700
-                    )
-                    PocketBtn(
-                        text = if (googleSignInLoading) "Connecting..." else "Connect Google Account for Cloud Backup",
-                        size = BtnSize.SM,
-                        variant = BtnVariant.PRIMARY,
-                        testTag = "connect_google_for_drive_backup_button",
-                        onClick = {
-                            if (!googleSignInLoading) {
-                                googleSignInLoading = true
-                                try {
-                                    val signInIntent = com.example.data.UserAuthManager.buildGoogleSignInClient(context).signInIntent
-                                    googleSignInLauncher.launch(signInIntent)
-                                } catch (e: Exception) {
-                                    googleSignInLoading = false
-                                    viewModel.showToast(
-                                        "Unable to open Google Sign-In: ${e.localizedMessage ?: "Check Google Play Services"}",
-                                        com.example.viewmodel.ToastKind.WARN
-                                    )
-                                }
-                            }
-                        }
-                    )
-                }
-            }
-        }
-
         // Confirmation Modal for Restore from Google Drive
         PocketModal(
             open = pendingDriveRestoreFile != null,
@@ -1850,212 +2125,6 @@ fun SettingsScreen(
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 12.sp,
                         color = c.coral
-                    )
-                }
-            }
-        }
-
-        // Backup & Restore (JSON)
-        Panel {
-            PanelHead(title = "Backup & restore (JSON)", sub = "Save a complete snapshot to your device, email it to your backup inbox, or restore from a JSON file")
-            val savedBackupEmail = auth.backupEmail.ifBlank { st.profileEmail }.trim()
-            val backupStatusLine = buildString {
-                if (savedBackupEmail.isNotBlank()) {
-                    append("Recipient: $savedBackupEmail · ")
-                } else {
-                    append("No backup email set · ")
-                }
-                if (auth.lastBackupSentAt.isNotBlank()) {
-                    append("Last emailed: ${auth.lastBackupSentAt}")
-                } else {
-                    append("Never emailed yet")
-                }
-            }
-            SettingsRow(
-                title = "Send Backup to Email (${state.activeProfile.name})",
-                sub = backupStatusLine,
-                right = {
-                    PocketBtn(
-                        text = "Send Backup to Email",
-                        size = BtnSize.SM,
-                        variant = BtnVariant.PRIMARY,
-                        testTag = "send_backup_to_email_button",
-                        onClick = {
-                            viewModel.sendBackupToEmail(context) {
-                                editUserName = auth.userName.ifBlank { st.profileName }
-                                editUserMobile = auth.mobileNumber.ifBlank { st.profilePhone }
-                                editUserEmail = auth.backupEmail.ifBlank { st.profileEmail }
-                                identityError = null
-                                editIdentityModalOpen = true
-                            }
-                        }
-                    )
-                }
-            )
-            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
-            SettingsRow(
-                title = "Save JSON backup to device",
-                sub = "Includes all accounts, transactions, budgets, splits, debts, goals, tasks and notes",
-                right = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PocketBtn(
-                            text = "Save file",
-                            size = BtnSize.SM,
-                            testTag = "save_backup_button",
-                            onClick = {
-                                createBackupLauncher.launch("pocket-manager-backup-${FormatUtils.todayStr()}.json")
-                            }
-                        )
-                        PocketBtn(
-                            text = "Share",
-                            size = BtnSize.SM,
-                            variant = BtnVariant.NEUTRAL,
-                            onClick = { viewModel.shareExportFile(context, "backup") }
-                        )
-                    }
-                }
-            )
-            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
-            SettingsRow(
-                title = "Restore from JSON",
-                sub = "Replaces current local records with a Pocket Manager JSON backup",
-                right = {
-                    PocketBtn(
-                        text = "Choose backup",
-                        size = BtnSize.SM,
-                        variant = BtnVariant.AMBER,
-                        testTag = "restore_backup_button",
-                        onClick = {
-                            restoreBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                        }
-                    )
-                }
-            )
-        }
-
-        // Data Management & Clear Data
-        data class ClearModuleSpec(
-            val key: String,
-            val title: String,
-            val subtitle: String,
-            val count: Int
-        )
-
-        val personalCount = state.notes.size + state.todos.size + state.checklists.size + state.reminders.size
-        val clearModules = listOf(
-            ClearModuleSpec(
-                key = "transactions",
-                title = "Transactions (${FormatUtils.bn(state.txs.size)})",
-                subtitle = "Clears all income, expense and transfer entries",
-                count = state.txs.size
-            ),
-            ClearModuleSpec(
-                key = "budgets",
-                title = "Budgets (${FormatUtils.bn(state.budgets.size)})",
-                subtitle = "Clears all budget plans and sub-category allocations",
-                count = state.budgets.size
-            ),
-            ClearModuleSpec(
-                key = "debts",
-                title = "Debts & Payments (${FormatUtils.bn(state.debts.size)})",
-                subtitle = "Clears all receivables, payables, payment history and SMS logs",
-                count = state.debts.size
-            ),
-            ClearModuleSpec(
-                key = "groups",
-                title = "Split Groups & Settlements (${FormatUtils.bn(state.groups.size)})",
-                subtitle = "Clears all shared groups, members, group expenses and settlements",
-                count = state.groups.size
-            ),
-            ClearModuleSpec(
-                key = "goals",
-                title = "Savings Goals (${FormatUtils.bn(state.goals.size)})",
-                subtitle = "Clears all savings goals and deposit / withdrawal history",
-                count = state.goals.size
-            ),
-            ClearModuleSpec(
-                key = "recurring",
-                title = "Recurring Payments (${FormatUtils.bn(state.recurringPayments.size)})",
-                subtitle = "Clears all subscriptions, EMIs and recurring bill schedules",
-                count = state.recurringPayments.size
-            ),
-            ClearModuleSpec(
-                key = "personal",
-                title = "Personal Tools (${FormatUtils.bn(personalCount)})",
-                subtitle = "Clears all notes, to-do tasks, checklists and reminders",
-                count = personalCount
-            ),
-            ClearModuleSpec(
-                key = "detected",
-                title = "Detected Payments (${FormatUtils.bn(state.detectedPayments.size)})",
-                subtitle = "Clears pending auto-detected SMS / UPI payment alerts",
-                count = state.detectedPayments.size
-            ),
-            ClearModuleSpec(
-                key = "people",
-                title = "People / Contacts (${FormatUtils.bn(state.people.size)})",
-                subtitle = "Clears saved contacts while keeping existing ledger entries",
-                count = state.people.size
-            )
-        )
-
-        var pendingClearSpec by remember { mutableStateOf<ClearModuleSpec?>(null) }
-        var confirmClearAllOpen by remember { mutableStateOf(false) }
-
-        Panel {
-            PanelHead(
-                title = "Clear specific data",
-                sub = "Selectively clear individual modules while keeping your Accounts, Categories and Settings intact"
-            )
-            clearModules.forEachIndexed { index, item ->
-                if (index > 0) {
-                    HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
-                }
-                SettingsRow(
-                    title = item.title,
-                    sub = item.subtitle,
-                    right = {
-                        PocketBtn(
-                            text = if (item.count > 0) "Clear" else "Empty",
-                            size = BtnSize.SM,
-                            variant = if (item.count > 0) BtnVariant.OUTLINE else BtnVariant.NEUTRAL,
-                            enabled = item.count > 0,
-                            testTag = "clear_module_${item.key}_button",
-                            onClick = { pendingClearSpec = item }
-                        )
-                    }
-                )
-            }
-
-            HorizontalDivider(color = c.ink900.copy(alpha = 0.12f))
-            Spacer(modifier = Modifier.height(6.dp))
-            WellBox(padding = 12.dp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                        Text(
-                            text = "Full factory data reset",
-                            fontFamily = SoraFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp,
-                            color = c.coral
-                        )
-                        Text(
-                            text = "Wipes all transactions, modules and custom records, and restores clean default categories & starter accounts",
-                            fontFamily = PlusJakartaFontFamily,
-                            fontSize = 11.5.sp,
-                            color = c.ink700
-                        )
-                    }
-                    PocketBtn(
-                        text = "Clear All App Data (Reset)",
-                        size = BtnSize.SM,
-                        variant = BtnVariant.DANGER,
-                        testTag = "clear_all_data_button",
-                        onClick = { confirmClearAllOpen = true }
                     )
                 }
             }
@@ -2148,6 +2217,108 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun SettingsCategoryCard(
+    title: String,
+    sub: String,
+    iconVector: androidx.compose.ui.graphics.vector.ImageVector,
+    badgeText: String? = null,
+    badgeTone: BadgeTone = BadgeTone.NEUTRAL,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    testTag: String? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val c = PocketTheme.colors
+    Panel(padded = false) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (expanded) c.brand600 else c.paper200)
+                        .border(
+                            1.dp,
+                            if (expanded) c.brand700 else c.ink900.copy(alpha = 0.08f),
+                            RoundedCornerShape(12.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = iconVector,
+                        contentDescription = null,
+                        tint = if (expanded) Color.White else c.brand600,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.5.sp,
+                            color = c.ink900
+                        )
+                        if (!badgeText.isNullOrBlank()) {
+                            PocketBadge(text = badgeText, tone = badgeTone)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = sub,
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 11.5.sp,
+                        color = c.ink600
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(if (expanded) c.brand50 else c.paper200.copy(alpha = 0.65f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse $title" else "Expand $title",
+                    tint = if (expanded) c.brand700 else c.ink700,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(visible = expanded) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsRow(
     title: String,
     sub: String,
@@ -2157,7 +2328,7 @@ private fun SettingsRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
+            .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {

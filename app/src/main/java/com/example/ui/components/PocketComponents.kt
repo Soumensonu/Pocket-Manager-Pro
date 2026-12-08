@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -742,6 +743,207 @@ fun PocketMoneyInput(
         leadingText = FormatUtils.currencySymbol(),
         modifier = modifier
     )
+}
+
+fun formatAutoDateYmd(raw: String, previous: String = ""): String {
+    val trimmed = raw.trim()
+    val prevTrimmed = previous.trim()
+    var digits = trimmed.filter { it.isDigit() }.take(8)
+    // If the user hit backspace right after a hyphen and only deleted the hyphen character,
+    // drop one trailing digit as well so backspacing never feels stuck.
+    if (
+        trimmed.length == prevTrimmed.length - 1 &&
+        prevTrimmed.endsWith("-") &&
+        digits == prevTrimmed.filter { it.isDigit() }.take(8) &&
+        digits.isNotEmpty()
+    ) {
+        digits = digits.dropLast(1)
+    }
+    return buildString {
+        append(digits.take(4))
+        if (digits.length > 4) {
+            append('-')
+            append(digits.substring(4, minOf(6, digits.length)))
+        }
+        if (digits.length > 6) {
+            append('-')
+            append(digits.substring(6, minOf(8, digits.length)))
+        }
+    }
+}
+
+fun isValidYmdDate(value: String, allowEmpty: Boolean = false): Boolean {
+    val clean = value.trim()
+    if (clean.isEmpty()) return allowEmpty
+    if (clean.length != 10) return false
+    return runCatching {
+        val parsed = java.time.LocalDate.parse(clean)
+        parsed.year in 1900..2199
+    }.getOrDefault(false)
+}
+
+fun formatAutoTimeHm(raw: String, previous: String = ""): String {
+    val trimmed = raw.trim()
+    val prevTrimmed = previous.trim()
+    var digits = trimmed.filter { it.isDigit() }.take(4)
+    if (
+        trimmed.length == prevTrimmed.length - 1 &&
+        prevTrimmed.endsWith(":") &&
+        digits == prevTrimmed.filter { it.isDigit() }.take(4) &&
+        digits.isNotEmpty()
+    ) {
+        digits = digits.dropLast(1)
+    }
+    return buildString {
+        append(digits.take(2))
+        if (digits.length > 2) {
+            append(':')
+            append(digits.substring(2, minOf(4, digits.length)))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun PocketDateInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String = "YYYY-MM-DD",
+    modifier: Modifier = Modifier,
+    allowEmpty: Boolean = false
+) {
+    val c = PocketTheme.colors
+    var showDatePicker by remember { mutableStateOf(false) }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val coroutineScope = rememberCoroutineScope()
+
+    val isCompleteInvalid = value.length == 10 && !isValidYmdDate(value)
+    val isPartialMonthInvalid = value.length >= 7 && run {
+        val m = value.substring(5, 7).toIntOrNull() ?: 0
+        m !in 1..12
+    }
+    val hasDateError = isCompleteInvalid || isPartialMonthInvalid
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { raw ->
+                onValueChange(formatAutoDateYmd(raw, value))
+            },
+            placeholder = {
+                Text(
+                    text = placeholder,
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontSize = 13.sp,
+                    color = c.ink600.copy(alpha = 0.5f)
+                )
+            },
+            trailingIcon = {
+                IconButton(
+                    onClick = { showDatePicker = true },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CalendarMonth,
+                        contentDescription = "Open calendar picker",
+                        tint = if (hasDateError) c.coral else c.brand600,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            },
+            singleLine = true,
+            isError = hasDateError,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                capitalization = KeyboardCapitalization.None
+            ),
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = c.paper50,
+                unfocusedContainerColor = c.paper50,
+                errorContainerColor = c.paper50,
+                focusedBorderColor = if (hasDateError) c.coral else c.brand400,
+                unfocusedBorderColor = if (hasDateError) c.coral else c.ink900.copy(alpha = 0.14f),
+                errorBorderColor = c.coral,
+                focusedTextColor = c.ink900,
+                unfocusedTextColor = c.ink900,
+                errorTextColor = c.coral
+            ),
+            textStyle = LocalTextStyle.current.copy(
+                fontFamily = SpaceGroteskFontFamily,
+                fontSize = 13.5.sp
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .bringIntoViewRequester(bringIntoViewRequester)
+                .onFocusEvent { focusState ->
+                    if (focusState.isFocused) {
+                        coroutineScope.launch {
+                            runCatching { bringIntoViewRequester.bringIntoView() }
+                            delay(220)
+                            runCatching { bringIntoViewRequester.bringIntoView() }
+                        }
+                    }
+                }
+        )
+        if (hasDateError) {
+            Text(
+                text = "Invalid date",
+                fontFamily = PlusJakartaFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp,
+                color = c.coral,
+                modifier = Modifier.padding(start = 4.dp, top = 3.dp)
+            )
+        }
+    }
+
+    if (showDatePicker) {
+        val initialMillis = remember(value) {
+            runCatching {
+                java.time.LocalDate.parse(value.take(10))
+                    .atStartOfDay(java.time.ZoneOffset.UTC)
+                    .toInstant()
+                    .toEpochMilli()
+            }.getOrNull() ?: System.currentTimeMillis()
+        }
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            val picked = java.time.Instant.ofEpochMilli(millis)
+                                .atZone(java.time.ZoneOffset.UTC)
+                                .toLocalDate()
+                                .toString()
+                            onValueChange(picked)
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text(
+                        text = "Select",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = c.brand600
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text(
+                        text = "Cancel",
+                        fontFamily = PlusJakartaFontFamily,
+                        color = c.ink600
+                    )
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
 }
 
 data class SelectOption<out T>(val value: T, val label: String)
