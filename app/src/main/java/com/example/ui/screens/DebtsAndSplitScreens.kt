@@ -90,9 +90,9 @@ fun DebtsScreen(
     val overdue = state.debts.filter { it.isOverdue }
     val upcoming = state.debts.filter { !it.isOverdue && it.daysLeft != null && it.daysLeft <= 7 && it.remaining > 0 }
 
-    fun openCreate() {
+    fun openCreate(defaultKind: String = "receivable") {
         editId = null
-        partyName = ""; phone = ""; kind = "receivable"; amount = ""; debtAccountId = null; reason = ""; dueDate = ""
+        partyName = ""; phone = ""; kind = defaultKind; amount = ""; debtAccountId = null; reason = ""; dueDate = ""
         alertEnabled = true; alertDaysBefore = 3
         createOpen = true
     }
@@ -104,6 +104,29 @@ fun DebtsScreen(
         alertEnabled = d.alertEnabled; alertDaysBefore = d.alertDaysBefore
         createOpen = true
     }
+
+    PocketSpeedDialFab(
+        fabTestTag = "debts_speed_dial_fab",
+        contentDescription = "New debt or receivable",
+        actions = listOf(
+            SpeedDialAction(
+                label = "Money Lent (Receivable)",
+                subLabel = "Someone owes you money",
+                icon = Icons.Default.CallReceived,
+                accentColor = Color(0xFF12866A),
+                testTag = "new_debt_button",
+                onClick = { openCreate("receivable") }
+            ),
+            SpeedDialAction(
+                label = "Money Borrowed (Debt)",
+                subLabel = "You owe someone money",
+                icon = Icons.Default.CallMade,
+                accentColor = Color(0xFFDC4C3F),
+                testTag = "new_payable_debt_button",
+                onClick = { openCreate("payable") }
+            )
+        )
+    )
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -180,28 +203,16 @@ fun DebtsScreen(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SegmentedControl(
-                value = tab,
-                onChange = { tab = it },
-                options = listOf(
-                    SegmentOption("all", "All"),
-                    SegmentOption("receivable", "Receivable"),
-                    SegmentOption("payable", "Debt"),
-                    SegmentOption("overdue", "Overdue")
-                )
+        SegmentedControl(
+            value = tab,
+            onChange = { tab = it },
+            options = listOf(
+                SegmentOption("all", "All"),
+                SegmentOption("receivable", "Receivable"),
+                SegmentOption("payable", "Debt"),
+                SegmentOption("overdue", "Overdue")
             )
-            PocketBtn(
-                text = "New record",
-                size = BtnSize.SM,
-                testTag = "new_debt_button",
-                onClick = { openCreate() }
-            )
-        }
+        )
 
         if (shown.isEmpty()) {
             Panel {
@@ -721,6 +732,55 @@ fun SplitScreen(
     val unsettled = state.groups.sumOf { it.unsettled }
     val shown = if (tab == "unsettled") state.groups.filter { it.unsettled > 0.5 } else state.groups
 
+    PocketSpeedDialFab(
+        fabTestTag = "split_speed_dial_fab",
+        contentDescription = "Split & shares actions",
+        actions = listOf(
+            SpeedDialAction(
+                label = "New Group Expense",
+                subLabel = "Create a split group or trip",
+                icon = Icons.Default.Groups,
+                accentColor = Color(0xFF0B6B54),
+                testTag = "new_group_button",
+                onClick = {
+                    editGroupId = null
+                    gName = ""; gType = "family"; gDate = FormatUtils.todayStr(); gDesc = ""
+                    gPeople = listOf(
+                        PocketManagerViewModel.ParticipantInput("Me", "", 50.0, true, 0),
+                        PocketManagerViewModel.ParticipantInput("", "", 50.0, false, 0)
+                    )
+                    groupOpen = true
+                }
+            ),
+            SpeedDialAction(
+                label = "Settle Up",
+                subLabel = "Record payment between members",
+                icon = Icons.Default.DoneAll,
+                accentColor = Color(0xFFD97706),
+                testTag = "settle_up_button",
+                onClick = {
+                    val targetGroup = state.groups.find { it.id == expandedId }
+                        ?: state.groups.firstOrNull { it.unsettled > 0.5 }
+                        ?: state.groups.firstOrNull()
+                    if (targetGroup == null) {
+                        viewModel.showToast("Create a group expense first to settle up", com.example.viewmodel.ToastKind.INFO)
+                    } else {
+                        settleFor = targetGroup
+                        val owingMember = targetGroup.participants.find { it.net < -0.5 }
+                            ?: targetGroup.participants.firstOrNull()
+                        stParticipantId = owingMember?.id
+                        stAmount = if (owingMember != null && owingMember.net < -0.5) {
+                            (-owingMember.net).roundToInt().toString()
+                        } else ""
+                        stDirection = "received"
+                        stMethod = "mobile"
+                        stAccountId = null
+                    }
+                }
+            )
+        )
+    )
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -740,30 +800,13 @@ fun SplitScreen(
                 modifier = Modifier.weight(1f)
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard(
-                label = "Unsettled",
-                value = FormatUtils.money(unsettled, compact = true),
-                sub = "Still to settle",
-                tone = BadgeTone.WARN,
-                modifier = Modifier.weight(1f)
-            )
-            PocketBtn(
-                text = "New group expense",
-                size = BtnSize.LG,
-                testTag = "new_group_button",
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    editGroupId = null
-                    gName = ""; gType = "family"; gDate = FormatUtils.todayStr(); gDesc = ""
-                    gPeople = listOf(
-                        PocketManagerViewModel.ParticipantInput("Me", "", 50.0, true, 0),
-                        PocketManagerViewModel.ParticipantInput("", "", 50.0, false, 0)
-                    )
-                    groupOpen = true
-                }
-            )
-        }
+        StatCard(
+            label = "Unsettled",
+            value = FormatUtils.money(unsettled, compact = true),
+            sub = "Still to settle",
+            tone = BadgeTone.WARN,
+            modifier = Modifier.fillMaxWidth()
+        )
 
         SegmentedControl(
             value = tab,

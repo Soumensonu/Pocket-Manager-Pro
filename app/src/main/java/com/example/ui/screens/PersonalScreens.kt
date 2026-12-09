@@ -121,6 +121,12 @@ fun RemindersScreen(
         modalOpen = true
     }
 
+    PocketSpeedDialFab(
+        fabTestTag = "new_reminder_button",
+        contentDescription = "New reminder",
+        onDirectClick = { openForDay(selectedDay) }
+    )
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -141,27 +147,22 @@ fun RemindersScreen(
             )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PocketBtn(
-                text = "New reminder",
-                modifier = Modifier.weight(1f),
-                testTag = "new_reminder_button",
-                onClick = { openForDay(selectedDay) }
-            )
-            PocketBtn(
-                text = "Export .ics",
-                variant = BtnVariant.NEUTRAL,
-                onClick = { viewModel.shareExportFile(context, "ics") }
-            )
-        }
-
         // Interactive Calendar Panel
         Panel {
             PanelHead(
                 title = "Personal calendar",
                 sub = "Select a day to view or add reminders",
                 right = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        PocketBtn(
+                            text = "Export .ics",
+                            size = BtnSize.XS,
+                            variant = BtnVariant.NEUTRAL,
+                            onClick = { viewModel.shareExportFile(context, "ics") }
+                        )
                         IconButton(onClick = { monthOffset -= 1 }, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous month", tint = c.ink700)
                         }
@@ -504,6 +505,16 @@ fun TasksScreen(
         )
     }
 
+    PocketSpeedDialFab(
+        fabTestTag = "add_task_button",
+        contentDescription = "New Task",
+        onDirectClick = {
+            editId = null
+            title = ""; description = ""; dueAt = FormatUtils.todayStr(); priority = "normal"
+            modalOpen = true
+        }
+    )
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -523,18 +534,6 @@ fun TasksScreen(
                 modifier = Modifier.weight(1f)
             )
         }
-
-        PocketBtn(
-            text = "Add a task",
-            size = BtnSize.LG,
-            block = true,
-            testTag = "add_task_button",
-            onClick = {
-                editId = null
-                title = ""; description = ""; dueAt = FormatUtils.todayStr(); priority = "normal"
-                modalOpen = true
-            }
-        )
 
         Panel {
             SegmentedControl(
@@ -699,6 +698,16 @@ fun NotesScreen(
             .sortedWith(compareByDescending<NoteEntity> { it.isPinned }.thenByDescending { it.updatedAt })
     }
 
+    PocketSpeedDialFab(
+        fabTestTag = "write_note_button",
+        contentDescription = "New note",
+        onDirectClick = {
+            editId = null
+            title = ""; content = ""; tagsInput = ""; color = "#ffffff"; isPinned = false
+            modalOpen = true
+        }
+    )
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -708,18 +717,14 @@ fun NotesScreen(
                 label = "Saved notes",
                 value = FormatUtils.bn(state.notes.count { !it.isArchived }),
                 sub = "${FormatUtils.bn(state.notes.count { it.isPinned && !it.isArchived })} pinned",
+                tone = BadgeTone.GOOD,
                 modifier = Modifier.weight(1f)
             )
-            PocketBtn(
-                text = "Write a note",
-                size = BtnSize.LG,
-                testTag = "write_note_button",
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    editId = null
-                    title = ""; content = ""; tagsInput = ""; color = "#ffffff"; isPinned = false
-                    modalOpen = true
-                }
+            StatCard(
+                label = "Archived notes",
+                value = FormatUtils.bn(state.notes.count { it.isArchived }),
+                sub = "${FormatUtils.bn(allTags.size)} tags used",
+                modifier = Modifier.weight(1f)
             )
         }
 

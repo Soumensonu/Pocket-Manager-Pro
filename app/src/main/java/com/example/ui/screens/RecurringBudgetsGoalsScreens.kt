@@ -37,6 +37,7 @@ import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.parseHexColor
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
+import com.example.viewmodel.QuickMode
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -97,6 +98,18 @@ fun RecurringScreen(
             (kindFilter == "all" || p.kind == kindFilter)
     }
 
+    PocketSpeedDialFab(
+        fabTestTag = "add_recurring_button",
+        contentDescription = "Add recurring payment",
+        onDirectClick = {
+            editId = null
+            name = ""; kind = "subscription"; amount = ""; frequency = "monthly"; intervalCount = "1"
+            nextDueDate = FormatUtils.todayStr(); dueTime = "09:00"; alertDaysBefore = 3
+            accountId = state.accounts.firstOrNull()?.id; categoryId = null; totalInstallments = ""; note = ""
+            modalOpen = true
+        }
+    )
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -116,28 +129,13 @@ fun RecurringScreen(
                 modifier = Modifier.weight(1f)
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard(
-                label = "Due soon",
-                value = FormatUtils.bn(dueSoon.size),
-                sub = "${FormatUtils.bn(overdue.size)} overdue",
-                tone = if (dueSoon.isNotEmpty() || overdue.isNotEmpty()) BadgeTone.WARN else BadgeTone.GOOD,
-                modifier = Modifier.weight(1f)
-            )
-            PocketBtn(
-                text = "Add recurring",
-                size = BtnSize.LG,
-                testTag = "add_recurring_button",
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    editId = null
-                    name = ""; kind = "subscription"; amount = ""; frequency = "monthly"; intervalCount = "1"
-                    nextDueDate = FormatUtils.todayStr(); dueTime = "09:00"; alertDaysBefore = 3
-                    accountId = state.accounts.firstOrNull()?.id; categoryId = null; totalInstallments = ""; note = ""
-                    modalOpen = true
-                }
-            )
-        }
+        StatCard(
+            label = "Due soon",
+            value = FormatUtils.bn(dueSoon.size),
+            sub = "${FormatUtils.bn(overdue.size)} overdue",
+            tone = if (dueSoon.isNotEmpty() || overdue.isNotEmpty()) BadgeTone.WARN else BadgeTone.GOOD,
+            modifier = Modifier.fillMaxWidth()
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -446,6 +444,55 @@ fun BudgetsScreen(
 
     val selectedMainCat = expenseCats.find { it.id == bCategoryId }
 
+    fun openBudgetModal(periodPreset: String) {
+        bName = ""
+        bPeriod = periodPreset
+        val defaultCat = if (periodPreset == "event") {
+            expenseCats.find { it.name.contains("Event", ignoreCase = true) } ?: expenseCats.firstOrNull()
+        } else {
+            expenseCats.firstOrNull()
+        }
+        bCategoryId = defaultCat?.id
+        bAmount = ""
+        if (periodPreset == "event") {
+            val st = FormatUtils.todayStr()
+            bStartDate = st
+            bEndDate = FormatUtils.addDays(st, 21)
+        } else {
+            val st = "${FormatUtils.todayStr().take(7)}-01"
+            bStartDate = st
+            bEndDate = FormatUtils.addDays(st, 30)
+        }
+        bNote = ""
+        bItems = defaultCat?.children?.map {
+            PocketManagerViewModel.BudgetItemInput(it.name, it.id, 0.0)
+        } ?: emptyList()
+        modalOpen = true
+    }
+
+    PocketSpeedDialFab(
+        fabTestTag = "budgets_speed_dial_fab",
+        contentDescription = "New budget plan",
+        actions = listOf(
+            SpeedDialAction(
+                label = "Monthly Budget",
+                subLabel = "Plan regular monthly category limits",
+                icon = Icons.Default.CalendarMonth,
+                accentColor = Color(0xFF0B6B54),
+                testTag = "new_budget_button",
+                onClick = { openBudgetModal("monthly") }
+            ),
+            SpeedDialAction(
+                label = "Event Budget",
+                subLabel = "Wedding, festival, trip or celebration",
+                icon = Icons.Default.Celebration,
+                accentColor = Color(0xFF7C3AED),
+                testTag = "new_event_budget_button",
+                onClick = { openBudgetModal("event") }
+            )
+        )
+    )
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -466,33 +513,13 @@ fun BudgetsScreen(
                 modifier = Modifier.weight(1f)
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard(
-                label = "Remaining",
-                value = FormatUtils.money(total - spent, compact = true),
-                sub = "Against plan",
-                tone = if (total - spent >= 0) BadgeTone.GOOD else BadgeTone.BAD,
-                modifier = Modifier.weight(1f)
-            )
-            PocketBtn(
-                text = "New budget plan",
-                size = BtnSize.LG,
-                testTag = "new_budget_button",
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    bName = ""; bPeriod = "monthly"
-                    bCategoryId = expenseCats.firstOrNull()?.id
-                    bAmount = ""
-                    val st = "${FormatUtils.todayStr().take(7)}-01"
-                    bStartDate = st; bEndDate = FormatUtils.addDays(st, 30)
-                    bNote = ""
-                    bItems = expenseCats.firstOrNull()?.children?.map {
-                        PocketManagerViewModel.BudgetItemInput(it.name, it.id, 0.0)
-                    } ?: emptyList()
-                    modalOpen = true
-                }
-            )
-        }
+        StatCard(
+            label = "Remaining",
+            value = FormatUtils.money(total - spent, compact = true),
+            sub = "Against plan",
+            tone = if (total - spent >= 0) BadgeTone.GOOD else BadgeTone.BAD,
+            modifier = Modifier.fillMaxWidth()
+        )
 
         SegmentedControl(
             value = filter,
@@ -802,6 +829,45 @@ fun GoalsScreen(
         else -> state.goals
     }
 
+    PocketSpeedDialFab(
+        fabTestTag = "goals_speed_dial_fab",
+        contentDescription = "Savings goal actions",
+        actions = listOf(
+            SpeedDialAction(
+                label = "New Savings Goal",
+                subLabel = "Create a target with deadline",
+                icon = Icons.Default.TrackChanges,
+                accentColor = Color(0xFF0B6B54),
+                testTag = "new_goal_button",
+                onClick = {
+                    gName = ""; gTarget = ""; gDeadline = FormatUtils.addDays(FormatUtils.todayStr(), 90)
+                    gColor = "#b45309"; gIcon = "target"; gPlan = "goal_spend"
+                    gInitDep = ""; gFromAcc = state.accounts.firstOrNull()?.id; gNote = ""
+                    createOpen = true
+                }
+            ),
+            SpeedDialAction(
+                label = "Quick Deposit",
+                subLabel = "Add savings towards an existing goal",
+                icon = Icons.Default.Savings,
+                accentColor = Color(0xFFD97706),
+                testTag = "quick_goal_deposit_button",
+                onClick = {
+                    val firstGoal = state.goals.firstOrNull { it.saved < it.targetAmount } ?: state.goals.firstOrNull()
+                    if (firstGoal != null) {
+                        txGoal = firstGoal
+                        txMode = "deposit"
+                        txAmount = ""
+                        txNote = ""
+                        txAccountId = state.accounts.firstOrNull()?.id
+                    } else {
+                        viewModel.openQuickAdd(QuickMode.GOAL)
+                    }
+                }
+            )
+        )
+    )
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -821,27 +887,13 @@ fun GoalsScreen(
                 modifier = Modifier.weight(1f)
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard(
-                label = "Spent on goal",
-                value = FormatUtils.money(spentTotal, compact = true),
-                sub = "Direct goal spend",
-                tone = BadgeTone.WARN,
-                modifier = Modifier.weight(1f)
-            )
-            PocketBtn(
-                text = "New goal",
-                size = BtnSize.LG,
-                testTag = "new_goal_button",
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    gName = ""; gTarget = ""; gDeadline = FormatUtils.addDays(FormatUtils.todayStr(), 90)
-                    gColor = "#b45309"; gIcon = "target"; gPlan = "goal_spend"
-                    gInitDep = ""; gFromAcc = state.accounts.firstOrNull()?.id; gNote = ""
-                    createOpen = true
-                }
-            )
-        }
+        StatCard(
+            label = "Spent on goal",
+            value = FormatUtils.money(spentTotal, compact = true),
+            sub = "Direct goal spend",
+            tone = BadgeTone.WARN,
+            modifier = Modifier.fillMaxWidth()
+        )
 
         SegmentedControl(
             value = tab,

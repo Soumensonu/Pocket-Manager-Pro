@@ -86,6 +86,19 @@ fun ChecklistsScreen(
     val checkedItemsCount = state.checklists.sumOf { it.checkedCount }
     val totalEstimatedBazar = state.checklists.filter { it.trackCost }.sumOf { it.totalEstimatedCost }
 
+    PocketSpeedDialFab(
+        fabTestTag = "new_checklist_button",
+        contentDescription = "New Checklist",
+        onDirectClick = {
+            editId = null
+            title = ""
+            category = "Shopping / Bazar"
+            color = "#0b6b54"
+            trackCost = true
+            createModalOpen = true
+        }
+    )
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -106,21 +119,6 @@ fun ChecklistsScreen(
                 modifier = Modifier.weight(1f)
             )
         }
-
-        PocketBtn(
-            text = "+ Create New Checklist (Bazar, Study, Travel...)",
-            size = BtnSize.LG,
-            block = true,
-            testTag = "new_checklist_button",
-            onClick = {
-                editId = null
-                title = ""
-                category = "Shopping / Bazar"
-                color = "#0b6b54"
-                trackCost = true
-                createModalOpen = true
-            }
-        )
 
         // Horizontal Selector of Checklists
         if (state.checklists.isNotEmpty()) {

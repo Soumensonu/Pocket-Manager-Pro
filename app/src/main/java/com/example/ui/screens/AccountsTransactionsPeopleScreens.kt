@@ -84,6 +84,29 @@ fun AccountsScreen(
         modalOpen = true
     }
 
+    PocketSpeedDialFab(
+        fabTestTag = "accounts_speed_dial_fab",
+        contentDescription = "Account actions",
+        actions = listOf(
+            SpeedDialAction(
+                label = "New Account",
+                subLabel = "Add bank, wallet, card or cash",
+                icon = Icons.Default.AccountBalanceWallet,
+                accentColor = Color(0xFF0B6B54),
+                testTag = "new_account_button",
+                onClick = { openCreate() }
+            ),
+            SpeedDialAction(
+                label = "Account Transfer",
+                subLabel = "Move money between accounts",
+                icon = Icons.Default.SwapHoriz,
+                accentColor = Color(0xFF0E7490),
+                testTag = "account_transfer_button",
+                onClick = { viewModel.openQuickAdd(QuickMode.TRANSFER) }
+            )
+        )
+    )
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -104,32 +127,13 @@ fun AccountsScreen(
                 modifier = Modifier.weight(1f)
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard(
-                label = "Expense this month",
-                value = FormatUtils.money(monthOut, compact = true),
-                sub = "Across all accounts",
-                tone = BadgeTone.BAD,
-                modifier = Modifier.weight(1f)
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                PocketBtn(
-                    text = "New account",
-                    block = true,
-                    testTag = "new_account_button",
-                    onClick = { openCreate() }
-                )
-                PocketBtn(
-                    text = "Transfer",
-                    variant = BtnVariant.OUTLINE,
-                    block = true,
-                    onClick = { viewModel.openQuickAdd(QuickMode.TRANSFER) }
-                )
-            }
-        }
+        StatCard(
+            label = "Expense this month",
+            value = FormatUtils.money(monthOut, compact = true),
+            sub = "Across all accounts",
+            tone = BadgeTone.BAD,
+            modifier = Modifier.fillMaxWidth()
+        )
 
         // Account cards
         state.accounts.forEach { a ->
@@ -410,6 +414,35 @@ fun TransactionsScreen(
         map.values.sortedByDescending { it.total }
     }
 
+    PocketSpeedDialFab(
+        fabTestTag = "transactions_speed_dial_fab",
+        contentDescription = "New transaction",
+        actions = listOf(
+            SpeedDialAction(
+                label = "Income",
+                subLabel = "Record money received",
+                icon = Icons.AutoMirrored.Filled.TrendingUp,
+                accentColor = Color(0xFF12866A),
+                onClick = { viewModel.openQuickAdd(QuickMode.INCOME) }
+            ),
+            SpeedDialAction(
+                label = "Expense",
+                subLabel = "Record money spent",
+                icon = Icons.AutoMirrored.Filled.TrendingDown,
+                accentColor = Color(0xFFDC4C3F),
+                testTag = "new_transaction_button",
+                onClick = { viewModel.openQuickAdd(QuickMode.EXPENSE) }
+            ),
+            SpeedDialAction(
+                label = "Transfer",
+                subLabel = "Move between accounts",
+                icon = Icons.Default.SwapHoriz,
+                accentColor = Color(0xFF0E7490),
+                onClick = { viewModel.openQuickAdd(QuickMode.TRANSFER) }
+            )
+        )
+    )
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -430,22 +463,13 @@ fun TransactionsScreen(
                 modifier = Modifier.weight(1f)
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard(
-                label = "Net",
-                value = FormatUtils.money(income - expense, compact = true),
-                sub = if (income > 0) "Savings ${FormatUtils.pct(((income - expense) / income) * 100.0)}" else "—",
-                tone = if (income - expense >= 0) BadgeTone.GOOD else BadgeTone.BAD,
-                modifier = Modifier.weight(1f)
-            )
-            PocketBtn(
-                text = "New transaction",
-                size = BtnSize.LG,
-                testTag = "new_transaction_button",
-                modifier = Modifier.weight(1f),
-                onClick = { viewModel.openQuickAdd(QuickMode.EXPENSE) }
-            )
-        }
+        StatCard(
+            label = "Net",
+            value = FormatUtils.money(income - expense, compact = true),
+            sub = if (income > 0) "Savings ${FormatUtils.pct(((income - expense) / income) * 100.0)}" else "—",
+            tone = if (income - expense >= 0) BadgeTone.GOOD else BadgeTone.BAD,
+            modifier = Modifier.fillMaxWidth()
+        )
 
         // Auto-Detected Bank / UPI Payments Banner
         if (state.detectedPayments.isNotEmpty()) {
@@ -786,6 +810,16 @@ fun PeopleScreen(
     }
     val totalVolume = state.people.sumOf { it.transactionVolume }
 
+    PocketSpeedDialFab(
+        fabTestTag = "add_contact_button",
+        contentDescription = "Add contact profile",
+        onDirectClick = {
+            editId = null
+            name = ""; kind = "person"; phone = ""; email = ""; company = ""; notes = ""
+            modalOpen = true
+        }
+    )
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -805,17 +839,6 @@ fun PeopleScreen(
                 modifier = Modifier.weight(1f)
             )
         }
-        PocketBtn(
-            text = "Add contact profile",
-            size = BtnSize.LG,
-            block = true,
-            testTag = "add_contact_button",
-            onClick = {
-                editId = null
-                name = ""; kind = "person"; phone = ""; email = ""; company = ""; notes = ""
-                modalOpen = true
-            }
-        )
 
         Panel {
             PanelHead(

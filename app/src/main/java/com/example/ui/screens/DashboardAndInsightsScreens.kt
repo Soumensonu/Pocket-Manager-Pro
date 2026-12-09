@@ -70,15 +70,134 @@ fun DashboardScreen(
     state: AppUiState,
     viewModel: PocketManagerViewModel
 ) {
-    val dash = state.dash ?: return
     val c = PocketTheme.colors
-    val s = dash.summary
-    val expenseDelta = if (dash.prevExpense > 0) ((dash.monthExpense - dash.prevExpense) / dash.prevExpense) * 100.0 else 0.0
-
     var profileMenuOpen by remember { mutableStateOf(false) }
     var createProfileOpen by remember { mutableStateOf(false) }
     var newProfileName by remember { mutableStateOf("") }
     var newProfileIcon by remember { mutableStateOf("business") }
+
+    var quickReminderOpen by remember { mutableStateOf(false) }
+    var qrTitle by remember { mutableStateOf("") }
+    var qrDate by remember { mutableStateOf(FormatUtils.todayStr()) }
+    var qrTime by remember { mutableStateOf("09:00") }
+    var qrNotes by remember { mutableStateOf("") }
+
+    PocketSpeedDialFab(
+        fabTestTag = "dashboard_speed_dial_fab",
+        contentDescription = "Dashboard quick actions",
+        actions = listOf(
+            SpeedDialAction(
+                label = "Income",
+                subLabel = "Record money in",
+                icon = Icons.AutoMirrored.Filled.TrendingUp,
+                accentColor = Color(0xFF12866A),
+                testTag = "fab_action_income",
+                onClick = { viewModel.openQuickAdd(QuickMode.INCOME) }
+            ),
+            SpeedDialAction(
+                label = "Expense",
+                subLabel = "Record money out",
+                icon = Icons.AutoMirrored.Filled.TrendingDown,
+                accentColor = Color(0xFFDC4C3F),
+                testTag = "fab_action_expense",
+                onClick = { viewModel.openQuickAdd(QuickMode.EXPENSE) }
+            ),
+            SpeedDialAction(
+                label = "Transfer",
+                subLabel = "Move between accounts",
+                icon = Icons.Default.SwapHoriz,
+                accentColor = Color(0xFF0E7490),
+                testTag = "fab_action_transfer",
+                onClick = { viewModel.openQuickAdd(QuickMode.TRANSFER) }
+            ),
+            SpeedDialAction(
+                label = "Quick Reminder",
+                subLabel = "Schedule alert or follow-up",
+                icon = Icons.Default.Event,
+                accentColor = Color(0xFFD97706),
+                testTag = "fab_action_quick_reminder",
+                onClick = {
+                    qrTitle = ""
+                    qrDate = FormatUtils.todayStr()
+                    qrTime = "09:00"
+                    qrNotes = ""
+                    quickReminderOpen = true
+                }
+            )
+        )
+    )
+
+    val dash = state.dash ?: return
+    val s = dash.summary
+    val expenseDelta = if (dash.prevExpense > 0) ((dash.monthExpense - dash.prevExpense) / dash.prevExpense) * 100.0 else 0.0
+
+    PocketModal(
+        open = quickReminderOpen,
+        onClose = { quickReminderOpen = false },
+        title = "Quick Reminder",
+        sub = "Set a personal or financial reminder right from your dashboard",
+        footer = {
+            PocketBtn(
+                text = "Cancel",
+                variant = BtnVariant.GHOST,
+                onClick = { quickReminderOpen = false }
+            )
+            PocketBtn(
+                text = "Save Reminder",
+                variant = BtnVariant.PRIMARY,
+                onClick = {
+                    if (!isValidYmdDate(qrDate)) {
+                        viewModel.showToast("Please enter a valid date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
+                    viewModel.saveReminder(
+                        editId = null,
+                        title = qrTitle,
+                        description = qrNotes,
+                        remindAt = "${qrDate.take(10)}T${qrTime.ifBlank { "09:00" }}",
+                        recurrence = "none",
+                        intervalCount = 1,
+                        advanceMinutes = 0
+                    )
+                    quickReminderOpen = false
+                }
+            )
+        }
+    ) {
+        PocketField(label = "Reminder title") {
+            PocketInput(
+                value = qrTitle,
+                onValueChange = { qrTitle = it },
+                placeholder = "e.g. Pay electricity bill or call bank"
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PocketField(label = "Date (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
+                PocketDateInput(
+                    value = qrDate,
+                    onValueChange = { qrDate = it }
+                )
+            }
+            PocketField(label = "Time (HH:mm)", modifier = Modifier.weight(1f)) {
+                PocketInput(
+                    value = qrTime,
+                    onValueChange = { qrTime = formatAutoTimeHm(it, qrTime) },
+                    placeholder = "09:00",
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    autoCapitalize = false
+                )
+            }
+        }
+        PocketField(label = "Notes (optional)") {
+            PocketInput(
+                value = qrNotes,
+                onValueChange = { qrNotes = it },
+                placeholder = "Any extra details...",
+                singleLine = false
+            )
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -412,15 +531,6 @@ fun DashboardScreen(
                 cta = "Settle up",
                 isDanger = false,
                 onClick = { viewModel.navigateTo(AppScreen.SPLIT) }
-            )
-        }
-
-        // Quick Actions
-        Column {
-            SectionLabel(text = "Quick actions")
-            QuickActionsGrid(
-                onQuickAdd = { viewModel.openQuickAdd(it) },
-                onNavigate = { viewModel.navigateTo(it) }
             )
         }
 
@@ -1025,90 +1135,6 @@ private fun AlertBanner(
                 variant = if (isDanger) BtnVariant.DANGER else BtnVariant.AMBER,
                 onClick = onClick
             )
-        }
-    }
-}
-
-@Composable
-private fun QuickActionsGrid(
-    onQuickAdd: (QuickMode) -> Unit,
-    onNavigate: (AppScreen) -> Unit
-) {
-    val rows = listOf(
-        listOf(
-            Triple("Expense", "Money out", "#dc4c3f") to { onQuickAdd(QuickMode.EXPENSE) },
-            Triple("Income", "Money in", "#12866a") to { onQuickAdd(QuickMode.INCOME) },
-            Triple("Transfer", "Between accounts", "#0e7490") to { onQuickAdd(QuickMode.TRANSFER) },
-            Triple("Goal deposit", "Save towards goal", "#e39a2c") to { onQuickAdd(QuickMode.GOAL) }
-        ),
-        listOf(
-            Triple("New budget", "Plan event/month", "#7c3aed") to { onNavigate(AppScreen.BUDGETS) },
-            Triple("Split expense", "Share with group", "#2f9e7d") to { onNavigate(AppScreen.SPLIT) },
-            Triple("Checklists", "Bazar & study lists", "#0e7490") to { onNavigate(AppScreen.CHECKLISTS) },
-            Triple("Reports & PDF", "Module statements", "#334155") to { onNavigate(AppScreen.REPORTS) }
-        )
-    )
-
-    val c = PocketTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        rows.forEach { rowItems ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                rowItems.forEach { (meta, action) ->
-                    val (label, hint, hex) = meta
-                    val accent = parseHexColor(hex)
-                    Panel(
-                        modifier = Modifier.weight(1f),
-                        padded = false,
-                        onClick = action
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(accent),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                PocketIco(
-                                    name = when (label) {
-                                        "Expense" -> "arrow-up-right"
-                                        "Income" -> "arrow-down-left"
-                                        "Transfer" -> "arrow-left-right"
-                                        "Goal deposit" -> "target"
-                                        "New budget" -> "folder"
-                                        "Split expense" -> "users"
-                                        "Record debt" -> "banknote"
-                                        else -> "trending-up"
-                                    },
-                                    size = 15.dp,
-                                    tint = Color.White
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = label,
-                                fontFamily = SoraFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp,
-                                color = c.ink900,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = hint,
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 9.5.sp,
-                                color = c.ink600,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }

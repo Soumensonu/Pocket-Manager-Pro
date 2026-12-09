@@ -25,24 +25,65 @@ data class ToastMessage(
     val kind: ToastKind = ToastKind.SUCCESS
 )
 
-enum class AppScreen(val route: String, val label: String, val hint: String, val group: String) {
-    DASHBOARD("dashboard", "Dashboard", "Everything at a glance", "Overview"),
-    INSIGHTS("insights", "Insights", "Deep summary & charts", "Overview"),
-    REPORTS("reports", "Reports & PDF", "Module reports, PDF & CSV", "Overview"),
-    ACCOUNTS("accounts", "Accounts", "Balances", "Money"),
-    TRANSACTIONS("transactions", "Transactions", "Income, expense, transfer", "Money"),
-    PEOPLE("people", "People", "Contact profiles & history", "Money"),
-    DEBTS("debts", "Debts & Dues", "Lending, borrowing, alerts", "Money"),
-    SPLIT("split", "Split & Shares", "Group settlements", "Money"),
-    RECURRING("recurring", "Recurring Payments", "Subscriptions, EMIs, premiums", "Plan & Save"),
-    BUDGETS("budgets", "Budgets", "Event & monthly plans", "Plan & Save"),
-    GOALS("goals", "Goals", "Deposit, withdraw, spend", "Plan & Save"),
-    REMINDERS("reminders", "Reminders", "Calendar & alerts", "Personal"),
-    CHECKLISTS("checklists", "Checklists", "Bazar, study & custom lists", "Personal"),
-    TASKS("tasks", "To-do list", "Prioritised action list", "Personal"),
-    NOTES("notes", "Notes", "Quick capture & tags", "Personal"),
-    CATEGORIES("categories", "Categories", "Main & sub categories", "System"),
-    SETTINGS("settings", "Settings", "Profile, locale, backup", "System")
+enum class AppScreen(
+    val route: String,
+    val label: String,
+    val hint: String,
+    val group: String,
+    val shortDockLabel: String = label.split(" ").first()
+) {
+    DASHBOARD("dashboard", "Dashboard", "Everything at a glance", "Overview", "Dashboard"),
+    INSIGHTS("insights", "Insights", "Deep summary & charts", "Overview", "Insights"),
+    REPORTS("reports", "Reports & PDF", "Module reports, PDF & CSV", "Overview", "Reports"),
+    ACCOUNTS("accounts", "Accounts", "Balances", "Money", "Accounts"),
+    TRANSACTIONS("transactions", "Transactions", "Income, expense, transfer", "Money", "Transactions"),
+    PEOPLE("people", "People", "Contact profiles & history", "Money", "People"),
+    DEBTS("debts", "Debts & Dues", "Lending, borrowing, alerts", "Money", "Debts"),
+    SPLIT("split", "Split & Shares", "Group settlements", "Money", "Splits"),
+    RECURRING("recurring", "Recurring Payments", "Subscriptions, EMIs, premiums", "Plan & Save", "Recurring"),
+    BUDGETS("budgets", "Budgets", "Event & monthly plans", "Plan & Save", "Budgets"),
+    GOALS("goals", "Goals", "Deposit, withdraw, spend", "Plan & Save", "Goals"),
+    REMINDERS("reminders", "Reminders", "Calendar & alerts", "Personal", "Reminders"),
+    CHECKLISTS("checklists", "Checklists", "Bazar, study & custom lists", "Personal", "Checklists"),
+    TASKS("tasks", "To-do list", "Prioritised action list", "Personal", "To-do"),
+    NOTES("notes", "Notes", "Quick capture & tags", "Personal", "Notes"),
+    CATEGORIES("categories", "Categories", "Main & sub categories", "System", "Categories"),
+    SETTINGS("settings", "Settings", "Profile, locale, backup", "System", "Settings");
+
+    companion object {
+        val DEFAULT_DOCK_ROUTES = listOf("dashboard", "transactions", "reminders", "notes", "settings")
+
+        val DEFAULT_DOCK_SCREENS = listOf(
+            DASHBOARD,
+            TRANSACTIONS,
+            REMINDERS,
+            NOTES,
+            SETTINGS
+        )
+
+        val CUSTOMIZABLE_DOCK_POOL = listOf(
+            DASHBOARD,
+            TRANSACTIONS,
+            ACCOUNTS,
+            DEBTS,
+            BUDGETS,
+            SPLIT,
+            GOALS,
+            REMINDERS,
+            NOTES,
+            CHECKLISTS,
+            TASKS,
+            CATEGORIES,
+            SETTINGS,
+            RECURRING,
+            PEOPLE,
+            INSIGHTS,
+            REPORTS
+        )
+
+        fun fromRoute(route: String): AppScreen? =
+            entries.firstOrNull { it.route.equals(route.trim(), ignoreCase = true) }
+    }
 }
 
 enum class QuickMode { EXPENSE, INCOME, TRANSFER, GOAL }
@@ -75,6 +116,7 @@ data class AppUiState(
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class PocketManagerViewModel(application: Application) : AndroidViewModel(application) {
+    private val navPrefs = application.getSharedPreferences("pocket_nav_prefs", Context.MODE_PRIVATE)
     private val profileManager = ProfileManager.getInstance(application)
     private val _profiles = MutableStateFlow(profileManager.getProfiles())
     private val _activeProfile = MutableStateFlow(profileManager.getActiveProfile())
@@ -92,6 +134,12 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _toasts = MutableStateFlow<List<ToastMessage>>(emptyList())
     private val _currentScreen = MutableStateFlow(AppScreen.DASHBOARD)
     val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
+
+    private val _bottomDockScreens = MutableStateFlow(loadSavedDockScreens())
+    val bottomDockScreens: StateFlow<List<AppScreen>> = _bottomDockScreens.asStateFlow()
+
+    private val _customizeDockModalOpen = MutableStateFlow(false)
+    val customizeDockModalOpen: StateFlow<Boolean> = _customizeDockModalOpen.asStateFlow()
 
     private val _screenBackstack = MutableStateFlow<List<AppScreen>>(emptyList())
     val canNavigateBack: StateFlow<Boolean> = _screenBackstack.map { it.isNotEmpty() }
@@ -117,6 +165,70 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     private val _pendingDriveRestoreFile = MutableStateFlow<DriveBackupFileInfo?>(null)
     val pendingDriveRestoreFile: StateFlow<DriveBackupFileInfo?> = _pendingDriveRestoreFile.asStateFlow()
+
+    // ---------------- Customizable 5-Slot Bottom Navigation Dock ----------------
+    private fun loadSavedDockScreens(): List<AppScreen> {
+        val raw = navPrefs.getString("bottom_dock_slots_v1", null)
+        if (raw.isNullOrBlank()) return AppScreen.DEFAULT_DOCK_SCREENS
+        val parsed = raw.split(",")
+            .mapNotNull { AppScreen.fromRoute(it) }
+            .distinct()
+        if (parsed.size == 5) return parsed
+        val merged = (parsed + AppScreen.DEFAULT_DOCK_SCREENS + AppScreen.CUSTOMIZABLE_DOCK_POOL)
+            .distinct()
+            .take(5)
+        return if (merged.size == 5) merged else AppScreen.DEFAULT_DOCK_SCREENS
+    }
+
+    private fun persistDockScreens(screens: List<AppScreen>) {
+        val normalized = (screens.distinct() + AppScreen.DEFAULT_DOCK_SCREENS + AppScreen.CUSTOMIZABLE_DOCK_POOL)
+            .distinct()
+            .take(5)
+        _bottomDockScreens.value = normalized
+        navPrefs.edit()
+            .putString("bottom_dock_slots_v1", normalized.joinToString(",") { it.route })
+            .apply()
+    }
+
+    fun openCustomizeDockModal() {
+        _customizeDockModalOpen.value = true
+    }
+
+    fun closeCustomizeDockModal() {
+        _customizeDockModalOpen.value = false
+    }
+
+    fun updateBottomDockSlot(slotIndex: Int, newScreen: AppScreen) {
+        if (slotIndex !in 0..4) return
+        val current = _bottomDockScreens.value.toMutableList()
+        if (current.size != 5) return
+        val existingIdx = current.indexOf(newScreen)
+        if (existingIdx == slotIndex) return
+        if (existingIdx in 0..4) {
+            // Automatically swap with the slot that already holds newScreen to prevent duplicate slots
+            val previousScreen = current[slotIndex]
+            current[slotIndex] = newScreen
+            current[existingIdx] = previousScreen
+        } else {
+            current[slotIndex] = newScreen
+        }
+        persistDockScreens(current)
+        showToast("Slot ${slotIndex + 1} updated to ${newScreen.label}", ToastKind.INFO)
+    }
+
+    fun moveBottomDockSlot(fromIndex: Int, toIndex: Int) {
+        if (fromIndex !in 0..4 || toIndex !in 0..4 || fromIndex == toIndex) return
+        val current = _bottomDockScreens.value.toMutableList()
+        if (current.size != 5) return
+        val item = current.removeAt(fromIndex)
+        current.add(toIndex, item)
+        persistDockScreens(current)
+    }
+
+    fun resetBottomDockToDefault() {
+        persistDockScreens(AppScreen.DEFAULT_DOCK_SCREENS)
+        showToast("Bottom navigation restored to default 5 tabs", ToastKind.INFO)
+    }
 
     // ---------------- User Identity & App Lock Actions ----------------
     fun completeOnboardingSetup(

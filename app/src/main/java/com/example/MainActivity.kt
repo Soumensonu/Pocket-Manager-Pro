@@ -7,13 +7,20 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -27,8 +34,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -91,15 +100,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val DOCK_SCREENS = listOf(
-    AppScreen.DASHBOARD,
-    AppScreen.TRANSACTIONS,
-    AppScreen.REMINDERS,
-    AppScreen.NOTES,
-    AppScreen.SETTINGS
-)
-
-private fun screenIcon(screen: AppScreen): ImageVector {
+fun screenIcon(screen: AppScreen): ImageVector {
     return when (screen) {
         AppScreen.DASHBOARD -> Icons.Default.Dashboard
         AppScreen.INSIGHTS -> Icons.Default.PieChart
@@ -128,6 +129,8 @@ fun PocketManagerShell(
 ) {
     val c = PocketTheme.colors
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
+    val dockScreens by viewModel.bottomDockScreens.collectAsStateWithLifecycle()
+    val customizeDockOpen by viewModel.customizeDockModalOpen.collectAsStateWithLifecycle()
     val canGoBack by viewModel.canNavigateBack.collectAsStateWithLifecycle()
     val quickOpen by viewModel.quickAddOpen.collectAsStateWithLifecycle()
     val quickMode by viewModel.quickAddMode.collectAsStateWithLifecycle()
@@ -219,65 +222,79 @@ fun PocketManagerShell(
                     bottomBar = {
                         if (!isExpandedScreen) {
                             BottomNavigationDock(
+                                dockScreens = dockScreens,
                                 currentScreen = currentScreen,
-                                onSelectScreen = { viewModel.navigateTo(it) }
+                                onSelectScreen = { viewModel.navigateTo(it) },
+                                onLongPressCustomize = { viewModel.openCustomizeDockModal() }
                             )
                         }
                     }
                 ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                    ) {
-                        val scrollState = rememberScrollState()
-                        LaunchedEffect(currentScreen) {
-                            scrollState.scrollTo(0)
-                        }
+                    val speedDialState = remember { SpeedDialState() }
 
-                        Column(
+                    CompositionLocalProvider(
+                        LocalSpeedDialState provides speedDialState
+                    ) {
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(scrollState)
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .padding(innerPadding)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = 1100.dp)
-                            ) {
-                                when (currentScreen) {
-                                    AppScreen.DASHBOARD -> DashboardScreen(state, viewModel)
-                                    AppScreen.INSIGHTS -> InsightsScreen(state, viewModel)
-                                    AppScreen.REPORTS -> ReportsScreen(state, viewModel)
-                                    AppScreen.ACCOUNTS -> AccountsScreen(state, viewModel)
-                                    AppScreen.TRANSACTIONS -> TransactionsScreen(state, viewModel)
-                                    AppScreen.PEOPLE -> PeopleScreen(state, viewModel)
-                                    AppScreen.DEBTS -> DebtsScreen(state, viewModel)
-                                    AppScreen.SPLIT -> SplitScreen(state, viewModel)
-                                    AppScreen.RECURRING -> RecurringScreen(state, viewModel)
-                                    AppScreen.BUDGETS -> BudgetsScreen(state, viewModel)
-                                    AppScreen.GOALS -> GoalsScreen(state, viewModel)
-                                    AppScreen.REMINDERS -> RemindersScreen(state, viewModel)
-                                    AppScreen.CHECKLISTS -> ChecklistsScreen(state, viewModel)
-                                    AppScreen.TASKS -> TasksScreen(state, viewModel)
-                                    AppScreen.NOTES -> NotesScreen(state, viewModel)
-                                    AppScreen.CATEGORIES -> CategoriesScreen(state, viewModel)
-                                    AppScreen.SETTINGS -> SettingsScreen(state, viewModel)
-                                }
+                            val scrollState = rememberScrollState()
+                            LaunchedEffect(currentScreen) {
+                                scrollState.scrollTo(0)
                             }
-                            Spacer(modifier = Modifier.height(28.dp))
-                        }
 
-                        // Toast overlay
-                        ToastStackOverlay(
-                            toasts = state.toasts,
-                            onDismiss = { viewModel.dismissToast(it) },
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(16.dp)
-                        )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(scrollState)
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 1100.dp)
+                                ) {
+                                    when (currentScreen) {
+                                        AppScreen.DASHBOARD -> DashboardScreen(state, viewModel)
+                                        AppScreen.INSIGHTS -> InsightsScreen(state, viewModel)
+                                        AppScreen.REPORTS -> ReportsScreen(state, viewModel)
+                                        AppScreen.ACCOUNTS -> AccountsScreen(state, viewModel)
+                                        AppScreen.TRANSACTIONS -> TransactionsScreen(state, viewModel)
+                                        AppScreen.PEOPLE -> PeopleScreen(state, viewModel)
+                                        AppScreen.DEBTS -> DebtsScreen(state, viewModel)
+                                        AppScreen.SPLIT -> SplitScreen(state, viewModel)
+                                        AppScreen.RECURRING -> RecurringScreen(state, viewModel)
+                                        AppScreen.BUDGETS -> BudgetsScreen(state, viewModel)
+                                        AppScreen.GOALS -> GoalsScreen(state, viewModel)
+                                        AppScreen.REMINDERS -> RemindersScreen(state, viewModel)
+                                        AppScreen.CHECKLISTS -> ChecklistsScreen(state, viewModel)
+                                        AppScreen.TASKS -> TasksScreen(state, viewModel)
+                                        AppScreen.NOTES -> NotesScreen(state, viewModel)
+                                        AppScreen.CATEGORIES -> CategoriesScreen(state, viewModel)
+                                        AppScreen.SETTINGS -> SettingsScreen(state, viewModel)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(88.dp))
+                            }
+
+                            // Context-Aware Speed Dial FAB Overlay
+                            PocketSpeedDialFabOverlay(
+                                config = speedDialState.config,
+                                screenKey = currentScreen
+                            )
+
+                            // Toast overlay
+                            ToastStackOverlay(
+                                toasts = state.toasts,
+                                onDismiss = { viewModel.dismissToast(it) },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -302,6 +319,15 @@ fun PocketManagerShell(
                 state = state,
                 viewModel = viewModel,
                 onClose = { viewModel.closeNotificationCenter() }
+            )
+
+            BottomDockCustomizeModal(
+                open = customizeDockOpen,
+                dockScreens = dockScreens,
+                onUpdateSlot = { slotIdx, screen -> viewModel.updateBottomDockSlot(slotIdx, screen) },
+                onMoveSlot = { fromIdx, toIdx -> viewModel.moveBottomDockSlot(fromIdx, toIdx) },
+                onResetDefault = { viewModel.resetBottomDockToDefault() },
+                onClose = { viewModel.closeCustomizeDockModal() }
             )
         }
     }
@@ -477,47 +503,443 @@ private fun TopAppBarHeader(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BottomNavigationDock(
+    dockScreens: List<AppScreen>,
     currentScreen: AppScreen,
-    onSelectScreen: (AppScreen) -> Unit
+    onSelectScreen: (AppScreen) -> Unit,
+    onLongPressCustomize: () -> Unit
 ) {
-    Row(
+    val dockShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color(0xFF06110E))
-            .navigationBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .shadow(
+                elevation = 18.dp,
+                shape = dockShape,
+                ambientColor = Color.Black.copy(alpha = 0.45f),
+                spotColor = Color.Black.copy(alpha = 0.55f)
+            ),
+        shape = dockShape,
+        color = Color(0xFF06110E),
+        tonalElevation = 8.dp,
+        shadowElevation = 16.dp
     ) {
-        DOCK_SCREENS.forEach { screen ->
-            val active = currentScreen == screen
-            Column(
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF0D211B),
+                            Color(0xFF06110E),
+                            Color(0xFF040B09)
+                        )
+                    )
+                )
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF4EE0B0).copy(alpha = 0.32f),
+                            Color.White.copy(alpha = 0.08f),
+                            Color.Transparent
+                        )
+                    ),
+                    shape = dockShape
+                )
+        ) {
+            // Subtle top 3D specular bevel highlight line
+            Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .testTag("dock_${screen.route}")
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (active) Color.White.copy(alpha = 0.1f) else Color.Transparent)
-                    .clickable { onSelectScreen(screen) }
-                    .padding(vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .fillMaxWidth()
+                    .padding(horizontal = 28.dp)
+                    .height(1.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color(0xFF4EE0B0).copy(alpha = 0.45f),
+                                Color.White.copy(alpha = 0.25f),
+                                Color(0xFF4EE0B0).copy(alpha = 0.45f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = screenIcon(screen),
-                    contentDescription = screen.label,
-                    tint = if (active) Color(0xFF4EE0B0) else Color(0xFF8BA39A),
-                    modifier = Modifier.size(19.dp)
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = screen.label.split(" ").first(),
-                    fontFamily = PlusJakartaFontFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 10.sp,
-                    color = if (active) Color(0xFF4EE0B0) else Color(0xFF8BA39A),
-                    maxLines = 1
-                )
+                dockScreens.forEachIndexed { index, screen ->
+                    val active = currentScreen == screen
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val isPressed by interactionSource.collectIsPressedAsState()
+
+                    val targetScale = when {
+                        isPressed -> 0.92f
+                        active -> 1.04f
+                        else -> 1f
+                    }
+                    val scale by animateFloatAsState(
+                        targetValue = targetScale,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "dockTabScale_$index"
+                    )
+
+                    val pillShape = RoundedCornerShape(14.dp)
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationY = if (active) -3f else 0f
+                            }
+                            .testTag("dock_${screen.route}")
+                            .let {
+                                if (active) {
+                                    it.shadow(
+                                        elevation = 8.dp,
+                                        shape = pillShape,
+                                        ambientColor = Color(0xFF4EE0B0).copy(alpha = 0.35f),
+                                        spotColor = Color(0xFF4EE0B0).copy(alpha = 0.45f)
+                                    )
+                                } else it
+                            }
+                            .clip(pillShape)
+                            .background(
+                                brush = if (active) {
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color(0xFF1A5241),
+                                            Color(0xFF0E3026)
+                                        )
+                                    )
+                                } else {
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color.Transparent)
+                                    )
+                                }
+                            )
+                            .let {
+                                if (active) {
+                                    it.border(
+                                        width = 1.dp,
+                                        brush = Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color(0xFF4EE0B0).copy(alpha = 0.55f),
+                                                Color(0xFF4EE0B0).copy(alpha = 0.14f)
+                                            )
+                                        ),
+                                        shape = pillShape
+                                    )
+                                } else it
+                            }
+                            .combinedClickable(
+                                interactionSource = interactionSource,
+                                indication = null,
+                                onClick = { onSelectScreen(screen) },
+                                onLongClick = { onLongPressCustomize() }
+                            )
+                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        // Top inner glow indicator dot for active tab
+                        Box(
+                            modifier = Modifier
+                                .width(if (active) 16.dp else 0.dp)
+                                .height(2.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (active) Color(0xFF4EE0B0) else Color.Transparent
+                                )
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Icon(
+                            imageVector = screenIcon(screen),
+                            contentDescription = screen.label,
+                            tint = if (active) Color(0xFF4EE0B0) else Color(0xFF8BA39A),
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = screen.shortDockLabel,
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                            fontSize = 10.sp,
+                            color = if (active) Color.White else Color(0xFF8BA39A),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun BottomDockCustomizeModal(
+    open: Boolean,
+    dockScreens: List<AppScreen>,
+    onUpdateSlot: (Int, AppScreen) -> Unit,
+    onMoveSlot: (Int, Int) -> Unit,
+    onResetDefault: () -> Unit,
+    onClose: () -> Unit
+) {
+    if (!open) return
+    val c = PocketTheme.colors
+    var editingSlotIndex by remember { mutableStateOf<Int?>(null) }
+
+    PocketModal(
+        open = open,
+        onClose = {
+            editingSlotIndex = null
+            onClose()
+        },
+        title = "Customize Bottom Menu",
+        sub = "Assign your favorite modules to the 5 bottom shortcut slots or reorder them",
+        footer = {
+            PocketBtn(
+                text = "Reset Default",
+                variant = BtnVariant.OUTLINE,
+                size = BtnSize.SM,
+                testTag = "reset_default_bottom_dock_button",
+                onClick = {
+                    editingSlotIndex = null
+                    onResetDefault()
+                }
+            )
+            PocketBtn(
+                text = "Done",
+                variant = BtnVariant.PRIMARY,
+                size = BtnSize.SM,
+                testTag = "close_customize_bottom_dock_button",
+                onClick = {
+                    editingSlotIndex = null
+                    onClose()
+                }
+            )
+        }
+    ) {
+        Text(
+            text = "Tap any slot below to change its screen, or use the arrows to reorder slots. Tip: You can also long-press any icon on the bottom navigation bar anytime to open this menu.",
+            fontFamily = PlusJakartaFontFamily,
+            fontSize = 11.5.sp,
+            color = c.ink600
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            dockScreens.forEachIndexed { index, screen ->
+                val isEditingThisSlot = editingSlotIndex == index
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (isEditingThisSlot) c.brand50.copy(alpha = 0.65f) else c.paper200.copy(alpha = 0.55f))
+                        .border(
+                            width = if (isEditingThisSlot) 1.5.dp else 1.dp,
+                            color = if (isEditingThisSlot) c.brand600 else c.ink900.copy(alpha = 0.09f),
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("customize_dock_slot_${index + 1}")
+                            .clickable {
+                                editingSlotIndex = if (isEditingThisSlot) null else index
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Slot badge + Icon
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(c.brand500, c.brand700)
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = screenIcon(screen),
+                                contentDescription = screen.label,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                PocketBadge(
+                                    text = "Slot ${index + 1}",
+                                    tone = if (isEditingThisSlot) BadgeTone.BRAND else BadgeTone.GOOD
+                                )
+                                Text(
+                                    text = screen.label,
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = c.ink900
+                                )
+                            }
+                            Text(
+                                text = screen.hint,
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 11.sp,
+                                color = c.ink600,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        // Up / Down reorder buttons
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    if (index > 0) {
+                                        if (editingSlotIndex == index) editingSlotIndex = index - 1
+                                        else if (editingSlotIndex == index - 1) editingSlotIndex = index
+                                        onMoveSlot(index, index - 1)
+                                    }
+                                },
+                                enabled = index > 0,
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowUp,
+                                    contentDescription = "Move Slot ${index + 1} up",
+                                    tint = if (index > 0) c.ink800 else c.ink600.copy(alpha = 0.3f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (index < dockScreens.lastIndex) {
+                                        if (editingSlotIndex == index) editingSlotIndex = index + 1
+                                        else if (editingSlotIndex == index + 1) editingSlotIndex = index
+                                        onMoveSlot(index, index + 1)
+                                    }
+                                },
+                                enabled = index < dockScreens.lastIndex,
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Move Slot ${index + 1} down",
+                                    tint = if (index < dockScreens.lastIndex) c.ink800 else c.ink600.copy(alpha = 0.3f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        PocketBtn(
+                            text = if (isEditingThisSlot) "Close" else "Swap",
+                            size = BtnSize.XS,
+                            variant = if (isEditingThisSlot) BtnVariant.NEUTRAL else BtnVariant.PRIMARY,
+                            onClick = {
+                                editingSlotIndex = if (isEditingThisSlot) null else index
+                            }
+                        )
+                    }
+
+                    if (isEditingThisSlot) {
+                        HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+                        Text(
+                            text = "Choose screen for Slot ${index + 1} (selecting an already-assigned module swaps slots automatically):",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            color = c.ink700
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            AppScreen.CUSTOMIZABLE_DOCK_POOL.forEach { candidate ->
+                                val isCurrentInThisSlot = candidate == screen
+                                val existingSlotIdx = dockScreens.indexOf(candidate)
+                                val isUsedInOtherSlot = existingSlotIdx >= 0 && existingSlotIdx != index
+
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            when {
+                                                isCurrentInThisSlot -> c.brand600
+                                                isUsedInOtherSlot -> c.paper100
+                                                else -> c.paper50
+                                            }
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = when {
+                                                isCurrentInThisSlot -> c.brand700
+                                                isUsedInOtherSlot -> c.ink900.copy(alpha = 0.14f)
+                                                else -> c.brand600.copy(alpha = 0.28f)
+                                            },
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable {
+                                            onUpdateSlot(index, candidate)
+                                            editingSlotIndex = null
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = screenIcon(candidate),
+                                        contentDescription = candidate.label,
+                                        tint = if (isCurrentInThisSlot) Color.White else c.brand600,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (isUsedInOtherSlot) {
+                                            "${candidate.label} (Slot ${existingSlotIdx + 1})"
+                                        } else {
+                                            candidate.label
+                                        },
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                        color = when {
+                                            isCurrentInThisSlot -> Color.White
+                                            isUsedInOtherSlot -> c.ink600
+                                            else -> c.ink900
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

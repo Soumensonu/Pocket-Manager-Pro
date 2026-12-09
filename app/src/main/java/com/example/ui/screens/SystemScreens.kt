@@ -88,6 +88,37 @@ fun CategoriesScreen(
         map
     }
 
+    PocketSpeedDialFab(
+        fabTestTag = "categories_speed_dial_fab",
+        contentDescription = "New category",
+        actions = listOf(
+            SpeedDialAction(
+                label = "New Main Category",
+                subLabel = "Create a top-level income or expense group",
+                icon = Icons.Default.CreateNewFolder,
+                accentColor = Color(0xFF0B6B54),
+                testTag = "add_main_category_button",
+                onClick = {
+                    editCategoryId = null
+                    name = ""; kind = "expense"; parentId = null; color = "#0b6b54"; icon = "folder"
+                    modalOpen = true
+                }
+            ),
+            SpeedDialAction(
+                label = "New Sub-category",
+                subLabel = "Add a bucket inside a main category",
+                icon = Icons.Default.AccountTree,
+                accentColor = Color(0xFF12866A),
+                testTag = "add_sub_category_button",
+                onClick = {
+                    editCategoryId = null
+                    name = ""; kind = "expense"; parentId = expenseTree.firstOrNull()?.id; color = "#12866a"; icon = "tag"
+                    modalOpen = true
+                }
+            )
+        )
+    )
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -105,29 +136,6 @@ fun CategoriesScreen(
                 sub = "Bucket level tracking",
                 tone = BadgeTone.GOOD,
                 modifier = Modifier.weight(1f)
-            )
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PocketBtn(
-                text = "+ Main category",
-                modifier = Modifier.weight(1f),
-                testTag = "add_main_category_button",
-                onClick = {
-                    editCategoryId = null
-                    name = ""; kind = "expense"; parentId = null; color = "#0b6b54"; icon = "folder"
-                    modalOpen = true
-                }
-            )
-            PocketBtn(
-                text = "+ Sub-category",
-                variant = BtnVariant.OUTLINE,
-                modifier = Modifier.weight(1f),
-                onClick = {
-                    editCategoryId = null
-                    name = ""; kind = "expense"; parentId = expenseTree.firstOrNull()?.id; color = "#12866a"; icon = "tag"
-                    modalOpen = true
-                }
             )
         }
 
@@ -1400,9 +1408,11 @@ fun SettingsScreen(
         // ====================================================================
         // CATEGORY 4 — Preferences & Alerts
         // ====================================================================
+        val dockScreens by viewModel.bottomDockScreens.collectAsState()
+
         SettingsCategoryCard(
             title = "Preferences & Alerts",
-            sub = "Appearance, dark mode, currency, regional digits & notification permissions",
+            sub = "Appearance, bottom navigation shortcuts, currency, regional digits & notification permissions",
             iconVector = Icons.Default.Tune,
             badgeText = "${st.currency} · ${st.theme.replaceFirstChar { it.uppercase() }}",
             badgeTone = BadgeTone.NEUTRAL,
@@ -1436,6 +1446,20 @@ fun SettingsScreen(
                             SegmentOption("indigo", "Indigo"),
                             SegmentOption("rose", "Rose")
                         )
+                    )
+                }
+            )
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+            SettingsRow(
+                title = "Customize Bottom Menu",
+                sub = "Active 5 slots: ${dockScreens.joinToString(" · ") { it.shortDockLabel }} (or long-press bottom bar)",
+                right = {
+                    PocketBtn(
+                        text = "Customize",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.PRIMARY,
+                        testTag = "customize_bottom_menu_button",
+                        onClick = { viewModel.openCustomizeDockModal() }
                     )
                 }
             )

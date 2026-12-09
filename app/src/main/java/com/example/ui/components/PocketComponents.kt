@@ -1,12 +1,21 @@
 package com.example.ui.components
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -16,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
@@ -24,12 +34,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -1110,3 +1122,245 @@ fun PocketModal(
         }
     }
 }
+
+data class SpeedDialAction(
+    val label: String,
+    val subLabel: String? = null,
+    val icon: ImageVector = Icons.Default.Add,
+    val accentColor: Color? = null,
+    val testTag: String? = null,
+    val onClick: () -> Unit
+)
+
+class SpeedDialConfig(
+    val actionsProvider: () -> List<SpeedDialAction>,
+    val directClickProvider: () -> (() -> Unit)?,
+    val fabTestTag: String = "speed_dial_fab",
+    val contentDescription: String = "Primary action"
+)
+
+@Stable
+class SpeedDialState {
+    var config by mutableStateOf<SpeedDialConfig?>(null)
+}
+
+val LocalSpeedDialState = compositionLocalOf<SpeedDialState?> { null }
+
+@Composable
+fun PocketSpeedDialFab(
+    actions: List<SpeedDialAction> = emptyList(),
+    onDirectClick: (() -> Unit)? = null,
+    fabTestTag: String = "speed_dial_fab",
+    contentDescription: String = "Primary action"
+) {
+    val speedDialState = LocalSpeedDialState.current ?: return
+    val currentActions by rememberUpdatedState(actions)
+    val currentDirectClick by rememberUpdatedState(onDirectClick)
+
+    val config = remember(fabTestTag, contentDescription) {
+        SpeedDialConfig(
+            actionsProvider = { currentActions },
+            directClickProvider = { currentDirectClick },
+            fabTestTag = fabTestTag,
+            contentDescription = contentDescription
+        )
+    }
+
+    DisposableEffect(speedDialState, config) {
+        speedDialState.config = config
+        onDispose {
+            if (speedDialState.config === config) {
+                speedDialState.config = null
+            }
+        }
+    }
+}
+
+@Composable
+fun PocketSpeedDialFabOverlay(
+    config: SpeedDialConfig?,
+    screenKey: Any,
+    modifier: Modifier = Modifier
+) {
+    val c = PocketTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(screenKey) {
+        expanded = false
+    }
+
+    if (config == null) return
+    val actions = config.actionsProvider()
+    val directClick = config.directClickProvider()
+    if (actions.isEmpty() && directClick == null) return
+
+    val isMultiAction = directClick == null && actions.size > 1
+    val iconRotation by animateFloatAsState(
+        targetValue = if (expanded && isMultiAction) 45f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "speedDialIconRotation"
+    )
+
+    BackHandler(enabled = expanded && isMultiAction) {
+        expanded = false
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        // Soft dimming scrim when Speed Dial menu is expanded
+        AnimatedVisibility(
+            visible = expanded && isMultiAction,
+            enter = fadeIn(animationSpec = tween(180)),
+            exit = fadeOut(animationSpec = tween(150))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF040D0B).copy(alpha = 0.48f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        expanded = false
+                    }
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 18.dp, bottom = 18.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (isMultiAction) {
+                val total = actions.size
+                actions.forEachIndexed { index, action ->
+                    val staggerDelay = (total - 1 - index).coerceAtLeast(0) * 35
+                    val pillAccent = action.accentColor ?: c.brand600
+                    AnimatedVisibility(
+                        visible = expanded,
+                        enter = fadeIn(tween(durationMillis = 180, delayMillis = staggerDelay)) +
+                            slideInVertically(tween(durationMillis = 210, delayMillis = staggerDelay)) { it / 2 } +
+                            scaleIn(tween(durationMillis = 210, delayMillis = staggerDelay), initialScale = 0.86f),
+                        exit = fadeOut(tween(durationMillis = 120)) +
+                            slideOutVertically(tween(durationMillis = 130)) { it / 3 } +
+                            scaleOut(tween(durationMillis = 130), targetScale = 0.88f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .let { if (action.testTag != null) it.testTag(action.testTag) else it }
+                                .shadow(
+                                    elevation = 8.dp,
+                                    shape = RoundedCornerShape(16.dp),
+                                    ambientColor = Color.Black.copy(alpha = 0.32f),
+                                    spotColor = Color.Black.copy(alpha = 0.35f)
+                                )
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(c.paper50, c.paper100)
+                                    )
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = pillAccent.copy(alpha = 0.28f),
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                                .clickable {
+                                    expanded = false
+                                    action.onClick()
+                                }
+                                .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = action.label,
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = c.ink900
+                                )
+                                if (!action.subLabel.isNullOrBlank()) {
+                                    Text(
+                                        text = action.subLabel,
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 10.5.sp,
+                                        color = c.ink600
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            colors = listOf(pillAccent, pillAccent.copy(alpha = 0.82f))
+                                        )
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = action.icon,
+                                    contentDescription = action.label,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Primary Floating Action Button (Emerald 3D Rounded Square)
+            val fabShape = RoundedCornerShape(18.dp)
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .testTag(config.fabTestTag)
+                    .shadow(
+                        elevation = 10.dp,
+                        shape = fabShape,
+                        ambientColor = c.brand700.copy(alpha = 0.45f),
+                        spotColor = c.brand700.copy(alpha = 0.55f)
+                    )
+                    .clip(fabShape)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = if (expanded && isMultiAction) {
+                                listOf(c.ink800, c.ink950)
+                            } else {
+                                listOf(c.brand500, c.brand700)
+                            }
+                        )
+                    )
+                    .border(
+                        width = 1.2.dp,
+                        color = Color.White.copy(alpha = 0.24f),
+                        shape = fabShape
+                    )
+                    .clickable {
+                        if (isMultiAction) {
+                            expanded = !expanded
+                        } else {
+                            directClick?.invoke()
+                                ?: actions.firstOrNull()?.onClick?.invoke()
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = config.contentDescription,
+                    tint = Color.White,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .rotate(iconRotation)
+                )
+            }
+        }
+    }
+}
+
