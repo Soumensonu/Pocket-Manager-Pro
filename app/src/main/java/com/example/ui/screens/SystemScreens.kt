@@ -30,6 +30,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.domain.AutoPaymentDetectorConfig
 import com.example.domain.DigitStyle
 import com.example.domain.FormatUtils
 import com.example.ui.components.*
@@ -458,6 +462,50 @@ fun SettingsScreen(
     ) { granted ->
         hasNotifPermission = granted
         viewModel.showToast(if (granted) "Device notifications enabled" else "Notification permission not granted")
+    }
+
+    var detectorEnabled by remember {
+        mutableStateOf(AutoPaymentDetectorConfig.isDetectorEnabled(context))
+    }
+    var autoLogEnabled by remember {
+        mutableStateOf(AutoPaymentDetectorConfig.isAutoLogEnabled(context))
+    }
+    var notifListenerGranted by remember {
+        mutableStateOf(AutoPaymentDetectorConfig.isNotificationListenerEnabled(context))
+    }
+    var smsPermissionGranted by remember {
+        mutableStateOf(AutoPaymentDetectorConfig.hasSmsPermissions(context))
+    }
+
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val granted = (result[Manifest.permission.RECEIVE_SMS] == true) &&
+            (result[Manifest.permission.READ_SMS] == true)
+        smsPermissionGranted = granted || AutoPaymentDetectorConfig.hasSmsPermissions(context)
+        viewModel.showToast(
+            if (smsPermissionGranted) "Bank SMS auto-detection permission granted"
+            else "SMS permission denied — you can still use Notification Access",
+            if (smsPermissionGranted) com.example.viewmodel.ToastKind.SUCCESS else com.example.viewmodel.ToastKind.WARN
+        )
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifListenerGranted = AutoPaymentDetectorConfig.isNotificationListenerEnabled(context)
+                smsPermissionGranted = AutoPaymentDetectorConfig.hasSmsPermissions(context)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    hasNotifPermission = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val initials = remember(name) {
@@ -1494,6 +1542,164 @@ fun SettingsScreen(
                         SelectOption("telugu", DigitStyle.TELUGU.label),
                         SelectOption("kannada", DigitStyle.KANNADA.label)
                     )
+                )
+            }
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+
+            // Auto Payment Detector (Bank SMS & UPI Notification Listener)
+            val detectorLiveActive = detectorEnabled && (notifListenerGranted || smsPermissionGranted)
+            val detectorStatusLabel = when {
+                !detectorEnabled -> "Paused"
+                notifListenerGranted && smsPermissionGranted -> "Active (SMS + Notif)"
+                notifListenerGranted -> "Active (Notifications)"
+                smsPermissionGranted -> "Active (Bank SMS)"
+                else -> "Permission Needed"
+            }
+            val detectorStatusTone = when {
+                !detectorEnabled -> BadgeTone.NEUTRAL
+                detectorLiveActive -> BadgeTone.GOOD
+                else -> BadgeTone.WARN
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (detectorLiveActive) c.brand50.copy(alpha = 0.45f) else c.paper200.copy(alpha = 0.55f))
+                    .border(
+                        width = 1.dp,
+                        color = if (detectorLiveActive) c.brand600.copy(alpha = 0.28f) else c.ink900.copy(alpha = 0.1f),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (detectorLiveActive) c.brand600 else c.ink600,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Auto Payment Detector",
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = c.ink900
+                                )
+                                PocketBadge(text = detectorStatusLabel, tone = detectorStatusTone)
+                            }
+                            Text(
+                                text = "Detects HDFC, SBI, ICICI, Axis, Kotak, KGB, Federal, GPay, PhonePe & Paytm with strict duplicate protection",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 11.sp,
+                                color = c.ink600
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = detectorEnabled,
+                        onCheckedChange = { enabled ->
+                            detectorEnabled = enabled
+                            AutoPaymentDetectorConfig.setDetectorEnabled(context, enabled)
+                            viewModel.showToast(
+                                if (enabled) "Auto Payment Detector enabled" else "Auto Payment Detector paused",
+                                com.example.viewmodel.ToastKind.INFO
+                            )
+                        }
+                    )
+                }
+
+                HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+
+                SettingsRow(
+                    title = "Notification Listener Access",
+                    sub = if (notifListenerGranted) {
+                        "Connected — listens to UPI apps & SMS notifications"
+                    } else {
+                        "Disabled — enable Pocket Manager in Android Notification Access"
+                    },
+                    right = {
+                        PocketBtn(
+                            text = if (notifListenerGranted) "Manage" else "Enable Access",
+                            size = BtnSize.XS,
+                            variant = if (notifListenerGranted) BtnVariant.NEUTRAL else BtnVariant.PRIMARY,
+                            testTag = "open_notification_listener_settings_button",
+                            onClick = {
+                                AutoPaymentDetectorConfig.openNotificationListenerSettings(context)
+                            }
+                        )
+                    }
+                )
+
+                HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+
+                SettingsRow(
+                    title = "Direct Bank SMS Permission",
+                    sub = if (smsPermissionGranted) {
+                        "Granted — reads incoming bank debit/credit SMS directly"
+                    } else {
+                        "Optional fallback — grant SMS access for instant bank SMS capture"
+                    },
+                    right = {
+                        PocketBtn(
+                            text = if (smsPermissionGranted) "Granted" else "Allow SMS",
+                            size = BtnSize.XS,
+                            variant = if (smsPermissionGranted) BtnVariant.NEUTRAL else BtnVariant.PRIMARY,
+                            enabled = !smsPermissionGranted,
+                            testTag = "request_sms_permission_button",
+                            onClick = {
+                                smsPermissionLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.RECEIVE_SMS,
+                                        Manifest.permission.READ_SMS
+                                    )
+                                )
+                            }
+                        )
+                    }
+                )
+
+                HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+
+                SettingsRow(
+                    title = "Auto-log directly to ledger",
+                    sub = if (autoLogEnabled) {
+                        "Detected bank/UPI transactions are recorded automatically"
+                    } else {
+                        "Queues alerts for 1-tap review & approval (recommended)"
+                    },
+                    right = {
+                        Switch(
+                            checked = autoLogEnabled,
+                            enabled = detectorEnabled,
+                            onCheckedChange = { enabled ->
+                                autoLogEnabled = enabled
+                                AutoPaymentDetectorConfig.setAutoLogEnabled(context, enabled)
+                                viewModel.showToast(
+                                    if (enabled) "Auto-logging directly to ledger enabled"
+                                    else "Switched to 1-tap approval queue",
+                                    com.example.viewmodel.ToastKind.INFO
+                                )
+                            }
+                        )
+                    }
                 )
             }
 
