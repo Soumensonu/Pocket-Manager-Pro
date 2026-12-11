@@ -3,18 +3,26 @@ package com.example.viewmodel
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.InvalidationTracker
 import com.example.data.*
 import com.example.domain.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 
 enum class ToastKind { SUCCESS, ERROR, INFO, WARN }
@@ -166,6 +174,354 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _pendingDriveRestoreFile = MutableStateFlow<DriveBackupFileInfo?>(null)
     val pendingDriveRestoreFile: StateFlow<DriveBackupFileInfo?> = _pendingDriveRestoreFile.asStateFlow()
 
+    private val _driveSyncStatus = MutableStateFlow(
+        DriveSyncPrefs.snapshot(application, _activeProfile.value.id)
+    )
+    val driveSyncStatus: StateFlow<DriveSyncStatusSnapshot> = _driveSyncStatus.asStateFlow()
+
+    private val _newerCloudBackupAlert = MutableStateFlow<DriveBackupFileInfo?>(null)
+    val newerCloudBackupAlert: StateFlow<DriveBackupFileInfo?> = _newerCloudBackupAlert.asStateFlow()
+
+    private val _isRestoringCloudAlert = MutableStateFlow(false)
+    val isRestoringCloudAlert: StateFlow<Boolean> = _isRestoringCloudAlert.asStateFlow()
+
+    private val autoBackupSuppressCount = AtomicInteger(0)
+    private var autoBackupDebounceJob: Job? = null
+    private var activeRoomObserverDb: PocketDatabase? = null
+    private var activeRoomObserver: InvalidationTracker.Observer? = null
+    private var roomObserverWarmupUntilMs: Long = 0L
+    private var lastForegroundCloudCheckMs: Long = 0L
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    init {
+        attachRoomChangeObserver(_activeProfile.value)
+        viewModelScope.launch {
+            _activeProfile.drop(1).collect { profile ->
+                attachRoomChangeObserver(profile)
+                refreshDriveSyncStatus()
+                // Check if the newly switched workspace has a newer cloud backup
+                checkForNewerCloudBackupOnForeground(getApplication(), forceCheck = true)
+            }
+        }
+        registerNetworkRetryCallback()
+    }
+
+    private fun attachRoomChangeObserver(profile: ProfileMetadata) {
+        try {
+            activeRoomObserver?.let { obs ->
+                activeRoomObserverDb?.invalidationTracker?.removeObserver(obs)
+            }
+        } catch (_: Exception) {
+        }
+
+        val appCtx = getApplication<Application>()
+        val db = PocketDatabase.getDatabase(appCtx, profile.dbName)
+        roomObserverWarmupUntilMs = System.currentTimeMillis() + 2_500L
+
+        val watchedTables = arrayOf(
+            "accounts", "categories", "people", "recurring_payments",
+            "transactions", "budgets", "budget_items", "split_groups",
+            "group_participants", "group_expenses", "settlements",
+            "debts", "debt_payments", "sms_logs", "goals",
+            "goal_transactions", "reminders", "todos", "notes",
+            "checklists", "checklist_items", "app_settings"
+        )
+        val observer = object : InvalidationTracker.Observer(watchedTables) {
+            override fun onInvalidated(tables: Set<String>) {
+                onLocalDatabaseMutated(profile.id)
+            }
+        }
+        activeRoomObserverDb = db
+        activeRoomObserver = observer
+        try {
+            db.invalidationTracker.addObserver(observer)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun registerNetworkRetryCallback() {
+        val appCtx = getApplication<Application>()
+        try {
+            val cm = appCtx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    retryPendingAutoBackupIfNeeded(appCtx)
+                }
+            }
+            networkCallback = cb
+            cm.registerNetworkCallback(request, cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        autoBackupDebounceJob?.cancel()
+        try {
+            activeRoomObserver?.let { obs ->
+                activeRoomObserverDb?.invalidationTracker?.removeObserver(obs)
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            networkCallback?.let { cm?.unregisterNetworkCallback(it) }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun refreshDriveSyncStatus(isBgSyncing: Boolean = _driveSyncStatus.value.isBackgroundSyncing) {
+        val appCtx = getApplication<Application>()
+        _driveSyncStatus.value = DriveSyncPrefs.snapshot(
+            context = appCtx,
+            profileId = _activeProfile.value.id,
+            isBackgroundSyncing = isBgSyncing
+        )
+    }
+
+    private fun onLocalDatabaseMutated(profileId: String) {
+        if (autoBackupSuppressCount.get() > 0) return
+        if (System.currentTimeMillis() < roomObserverWarmupUntilMs) return
+        if (profileId != _activeProfile.value.id) return
+
+        val appCtx = getApplication<Application>()
+        val now = System.currentTimeMillis()
+        DriveSyncPrefs.setLocalLastModified(appCtx, profileId, now)
+        refreshDriveSyncStatus()
+
+        if (_userAuth.value.isGoogleConnected && DriveSyncPrefs.isAutoBackupEnabled(appCtx)) {
+            scheduleDebouncedAutoBackup(profileId)
+        }
+    }
+
+    private fun scheduleDebouncedAutoBackup(profileId: String) {
+        autoBackupDebounceJob?.cancel()
+        autoBackupDebounceJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(5_000L) // 5-second debounce window
+            performSilentAutoBackup(getApplication(), profileId)
+        }
+    }
+
+    private suspend fun performSilentAutoBackup(context: Context, profileId: String) {
+        val currentAuth = _userAuth.value
+        if (!currentAuth.isGoogleConnected) return
+        if (!DriveSyncPrefs.isAutoBackupEnabled(context)) return
+        if (_isDriveSyncing.value || _isRestoringCloudAlert.value) {
+            DriveSyncPrefs.setPendingCloudBackup(context, profileId, true)
+            refreshDriveSyncStatus()
+            return
+        }
+
+        if (!GoogleDriveBackupManager.isNetworkAvailable(context)) {
+            // Offline: fail silently and mark pending for automatic retry on resume / network return
+            DriveSyncPrefs.setPendingCloudBackup(context, profileId, true)
+            refreshDriveSyncStatus(isBgSyncing = false)
+            return
+        }
+
+        val targetProfile = _profiles.value.find { it.id == profileId } ?: _activeProfile.value
+        val targetDao = PocketDatabase.getDatabase(context, targetProfile.dbName).pocketDao()
+
+        refreshDriveSyncStatus(isBgSyncing = true)
+        try {
+            val nowMs = System.currentTimeMillis()
+            val deviceId = DriveSyncPrefs.getOrCreateDeviceId(context)
+            val deviceModel = DriveSyncPrefs.getDeviceModel()
+            val jsonContent = ExportBackupManager.exportBackupJson(targetDao)
+
+            val uploaded = GoogleDriveBackupManager.uploadProfileBackup(
+                context = context,
+                profileId = targetProfile.id,
+                jsonContent = jsonContent,
+                fallbackEmail = currentAuth.googleEmail,
+                deviceId = deviceId,
+                deviceModel = deviceModel,
+                updatedAtMillis = nowMs
+            )
+
+            val syncedTs = uploaded.effectiveTimestampMillis.takeIf { it > 0L } ?: nowMs
+            DriveSyncPrefs.setLastSyncedCloudMetadata(
+                context = context,
+                profileId = targetProfile.id,
+                timestampMs = syncedTs,
+                deviceModel = deviceModel
+            )
+            val stamp = uploaded.friendlyTimeLabel.ifBlank {
+                GoogleDriveBackupManager.formatFriendlyTimestamp(syncedTs)
+            }
+            val updatedAuth = userAuthManager.updateLastDriveBackupAt(stamp)
+            withContext(Dispatchers.Main) {
+                _userAuth.value = updatedAuth
+            }
+        } catch (_: Exception) {
+            // Silent failure: never annoy the user with error popups during background auto-backup
+            DriveSyncPrefs.setPendingCloudBackup(context, targetProfile.id, true)
+        } finally {
+            refreshDriveSyncStatus(isBgSyncing = false)
+        }
+    }
+
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        val appCtx = getApplication<Application>()
+        DriveSyncPrefs.setAutoBackupEnabled(appCtx, enabled)
+        refreshDriveSyncStatus()
+        showToast(
+            if (enabled) "Auto-Backup to Google Drive enabled" else "Auto-Backup paused (manual backup still available)",
+            ToastKind.INFO
+        )
+        if (enabled && _userAuth.value.isGoogleConnected) {
+            retryPendingAutoBackupIfNeeded(appCtx)
+        }
+    }
+
+    fun retryPendingAutoBackupIfNeeded(context: Context = getApplication()) {
+        val profileId = _activeProfile.value.id
+        if (!_userAuth.value.isGoogleConnected) return
+        if (!DriveSyncPrefs.isAutoBackupEnabled(context)) return
+        if (!DriveSyncPrefs.hasPendingCloudBackup(context, profileId)) return
+        if (!GoogleDriveBackupManager.isNetworkAvailable(context)) return
+        scheduleDebouncedAutoBackup(profileId)
+    }
+
+    fun onAppForegrounded(context: Context) {
+        val appCtx = context.applicationContext
+        if (!_userAuth.value.isGoogleConnected) return
+        retryPendingAutoBackupIfNeeded(appCtx)
+        checkForNewerCloudBackupOnForeground(appCtx, forceCheck = false)
+    }
+
+    fun checkForNewerCloudBackupOnForeground(context: Context, forceCheck: Boolean = false) {
+        val appCtx = context.applicationContext
+        val currentAuth = _userAuth.value
+        if (!currentAuth.isGoogleConnected) return
+        if (_isDriveSyncing.value || _isRestoringCloudAlert.value) return
+        if (_newerCloudBackupAlert.value != null) return
+
+        val now = System.currentTimeMillis()
+        if (!forceCheck && (now - lastForegroundCloudCheckMs) < 20_000L) return
+        if (!GoogleDriveBackupManager.isNetworkAvailable(appCtx)) return
+        lastForegroundCloudCheckMs = now
+
+        val activeProf = _activeProfile.value
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val cloudFile = GoogleDriveBackupManager.findProfileBackupFile(
+                    context = appCtx,
+                    profileId = activeProf.id,
+                    fallbackEmail = currentAuth.googleEmail
+                ) ?: return@launch
+
+                if (GoogleDriveBackupManager.shouldPromptForCloudBackup(appCtx, activeProf.id, cloudFile)) {
+                    withContext(Dispatchers.Main) {
+                        if (_activeProfile.value.id == activeProf.id) {
+                            _newerCloudBackupAlert.value = cloudFile
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Fail silently on startup/foreground check if offline or token needs manual consent
+            }
+        }
+    }
+
+    fun keepLocalDismissCloudBackupAlert() {
+        val cloudFile = _newerCloudBackupAlert.value
+        _newerCloudBackupAlert.value = null
+        if (cloudFile != null) {
+            val appCtx = getApplication<Application>()
+            DriveSyncPrefs.setDismissedCloudTimestamp(
+                context = appCtx,
+                profileId = _activeProfile.value.id,
+                timestampMs = cloudFile.effectiveTimestampMillis
+            )
+            showToast("Keeping local data on this device", ToastKind.INFO)
+        }
+    }
+
+    fun restoreNewerCloudBackupNow(
+        context: Context,
+        onAuthIntentNeeded: ((Intent) -> Unit)? = null
+    ) {
+        val cloudFile = _newerCloudBackupAlert.value ?: return
+        if (_isRestoringCloudAlert.value || _isDriveSyncing.value) return
+
+        val appCtx = context.applicationContext
+        val currentAuth = _userAuth.value
+        val activeProf = _activeProfile.value
+        _isRestoringCloudAlert.value = true
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val jsonContent = GoogleDriveBackupManager.downloadProfileBackup(
+                    context = appCtx,
+                    profileId = activeProf.id,
+                    knownFileId = cloudFile.id,
+                    fallbackEmail = currentAuth.googleEmail
+                )
+                val (jsonDeviceId, jsonDeviceModel, jsonUpdatedAt) =
+                    GoogleDriveBackupManager.extractSyncMetadataFromJson(jsonContent)
+
+                val importedCount = withAutoBackupSuppressed {
+                    ExportBackupManager.restoreBackupJson(dao, jsonContent)
+                }
+
+                val syncedTs = maxOf(
+                    cloudFile.effectiveTimestampMillis,
+                    jsonUpdatedAt,
+                    System.currentTimeMillis()
+                )
+                val resolvedDevice = cloudFile.deviceModel.ifBlank {
+                    jsonDeviceModel.ifBlank { "Cloud Backup" }
+                }
+                DriveSyncPrefs.setLastSyncedCloudMetadata(
+                    context = appCtx,
+                    profileId = activeProf.id,
+                    timestampMs = syncedTs,
+                    deviceModel = resolvedDevice
+                )
+                DriveSyncPrefs.setLocalLastModified(appCtx, activeProf.id, syncedTs)
+                val updatedAuth = userAuthManager.updateLastDriveBackupAt(
+                    GoogleDriveBackupManager.formatFriendlyTimestamp(syncedTs)
+                )
+
+                withContext(Dispatchers.Main) {
+                    _userAuth.value = updatedAuth
+                    _isRestoringCloudAlert.value = false
+                    _newerCloudBackupAlert.value = null
+                    refreshDriveSyncStatus()
+                    showToast(
+                        "Restored ${FormatUtils.bn(importedCount)} records from $resolvedDevice"
+                    )
+                }
+            } catch (e: DriveAuthPermissionException) {
+                withContext(Dispatchers.Main) {
+                    _isRestoringCloudAlert.value = false
+                    showToast(e.message ?: "Google Drive permission required", ToastKind.WARN)
+                    e.recoveryIntent?.let { onAuthIntentNeeded?.invoke(it) }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _isRestoringCloudAlert.value = false
+                    showToast(e.message ?: "Could not restore cloud backup", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
+    private suspend fun <T> withAutoBackupSuppressed(block: suspend () -> T): T {
+        autoBackupSuppressCount.incrementAndGet()
+        return try {
+            block()
+        } finally {
+            // Brief grace delay so Room's asynchronous invalidation notification finishes while suppressed
+            delay(400L)
+            autoBackupSuppressCount.decrementAndGet()
+        }
+    }
+
     // ---------------- Customizable 5-Slot Bottom Navigation Dock ----------------
     private fun loadSavedDockScreens(): List<AppScreen> {
         val raw = navPrefs.getString("bottom_dock_slots_v1", null)
@@ -293,6 +649,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             photoUrl = photoUrl.trim()
         )
         _userAuth.value = updated
+        DriveSyncPrefs.ensureEnabledDefaultOnGoogleConnect(getApplication())
+        refreshDriveSyncStatus()
         updateSettings { s ->
             s.copy(
                 profileName = s.profileName.ifBlank { updated.userName },
@@ -300,6 +658,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             )
         }
         showToast("Connected Google Account: $cleanEmail")
+        checkForNewerCloudBackupOnForeground(getApplication(), forceCheck = true)
     }
 
     fun disconnectGoogleAccount(context: Context) {
@@ -2460,7 +2819,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 val json = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
                     it.readText()
                 } ?: throw IllegalArgumentException("Could not read backup file")
-                val importedCount = ExportBackupManager.restoreBackupJson(dao, json)
+                val importedCount = withAutoBackupSuppressed {
+                    ExportBackupManager.restoreBackupJson(dao, json)
+                }
+                DriveSyncPrefs.setLocalLastModified(getApplication(), _activeProfile.value.id, System.currentTimeMillis())
+                refreshDriveSyncStatus()
                 withContext(Dispatchers.Main) {
                     showToast("Restore complete — ${FormatUtils.bn(importedCount)} records imported")
                 }
@@ -2489,21 +2852,35 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                val nowMs = System.currentTimeMillis()
+                val deviceId = DriveSyncPrefs.getOrCreateDeviceId(context)
+                val deviceModel = DriveSyncPrefs.getDeviceModel()
                 val jsonContent = ExportBackupManager.exportBackupJson(dao)
                 val uploadedFile = GoogleDriveBackupManager.uploadProfileBackup(
                     context = context,
                     profileId = activeProf.id,
                     jsonContent = jsonContent,
-                    fallbackEmail = currentAuth.googleEmail
+                    fallbackEmail = currentAuth.googleEmail,
+                    deviceId = deviceId,
+                    deviceModel = deviceModel,
+                    updatedAtMillis = nowMs
                 )
-                val stamp = uploadedFile.formattedModifiedTime.ifBlank {
-                    ExportBackupManager.formatBackupTimestamp()
+                val syncedTs = uploadedFile.effectiveTimestampMillis.takeIf { it > 0L } ?: nowMs
+                DriveSyncPrefs.setLastSyncedCloudMetadata(
+                    context = context,
+                    profileId = activeProf.id,
+                    timestampMs = syncedTs,
+                    deviceModel = deviceModel
+                )
+                val stamp = uploadedFile.friendlyTimeLabel.ifBlank {
+                    GoogleDriveBackupManager.formatFriendlyTimestamp(syncedTs)
                 }
                 val updatedAuth = userAuthManager.updateLastDriveBackupAt(stamp)
 
                 withContext(Dispatchers.Main) {
                     _userAuth.value = updatedAuth
                     _isDriveSyncing.value = false
+                    refreshDriveSyncStatus(isBgSyncing = false)
                     showToast("Cloud backup saved to Google Drive (${activeProf.name} profile)")
                 }
             } catch (e: DriveAuthPermissionException) {
@@ -2589,9 +2966,33 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     knownFileId = pendingFile?.id,
                     fallbackEmail = currentAuth.googleEmail
                 )
-                val importedCount = ExportBackupManager.restoreBackupJson(dao, jsonContent)
+                val (_, jsonDeviceModel, jsonUpdatedAt) =
+                    GoogleDriveBackupManager.extractSyncMetadataFromJson(jsonContent)
+                val importedCount = withAutoBackupSuppressed {
+                    ExportBackupManager.restoreBackupJson(dao, jsonContent)
+                }
+                val syncedTs = maxOf(
+                    pendingFile?.effectiveTimestampMillis ?: 0L,
+                    jsonUpdatedAt,
+                    System.currentTimeMillis()
+                )
+                val resolvedDevice = pendingFile?.deviceModel?.takeIf { it.isNotBlank() }
+                    ?: jsonDeviceModel.ifBlank { "Google Drive" }
+                DriveSyncPrefs.setLastSyncedCloudMetadata(
+                    context = context,
+                    profileId = activeProf.id,
+                    timestampMs = syncedTs,
+                    deviceModel = resolvedDevice
+                )
+                DriveSyncPrefs.setLocalLastModified(context, activeProf.id, syncedTs)
+                val updatedAuth = userAuthManager.updateLastDriveBackupAt(
+                    GoogleDriveBackupManager.formatFriendlyTimestamp(syncedTs)
+                )
+
                 withContext(Dispatchers.Main) {
+                    _userAuth.value = updatedAuth
                     _isDriveSyncing.value = false
+                    refreshDriveSyncStatus()
                     showToast(
                         "Restored ${FormatUtils.bn(importedCount)} records from Google Drive into '${activeProf.name}' profile"
                     )

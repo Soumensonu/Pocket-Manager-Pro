@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,6 +38,7 @@ import com.example.domain.AutoPaymentDetectorConfig
 import com.example.domain.DigitStyle
 import com.example.domain.FormatUtils
 import com.example.domain.GitHubUpdateManager
+import com.example.domain.GoogleDriveBackupManager
 import com.example.domain.OtaUpdateState
 import com.example.ui.components.*
 import com.example.ui.theme.PlusJakartaFontFamily
@@ -381,6 +383,7 @@ fun SettingsScreen(
 
     val auth = state.userAuth
     val isDriveSyncing by viewModel.isDriveSyncing.collectAsState()
+    val driveSyncStatus by viewModel.driveSyncStatus.collectAsState()
     val pendingDriveRestoreFile by viewModel.pendingDriveRestoreFile.collectAsState()
     val hasBiometricHw = remember { com.example.data.UserAuthManager.isBiometricHardwareAvailable(context) }
 
@@ -1191,18 +1194,55 @@ fun SettingsScreen(
         // ====================================================================
         // CATEGORY 3 — Cloud Backup, Export & Restore
         // ====================================================================
+        val anyDriveSyncActive = isDriveSyncing || driveSyncStatus.isBackgroundSyncing
+        val driveCategoryBadgeText = when {
+            !auth.isGoogleConnected -> "Local & Email"
+            anyDriveSyncActive -> "Syncing..."
+            driveSyncStatus.hasPendingBackup -> "Pending Sync"
+            driveSyncStatus.autoBackupEnabled -> "Auto-Backup On"
+            else -> "Drive Ready"
+        }
+        val driveCategoryBadgeTone = when {
+            !auth.isGoogleConnected -> BadgeTone.NEUTRAL
+            anyDriveSyncActive -> BadgeTone.BRAND
+            driveSyncStatus.hasPendingBackup -> BadgeTone.WARN
+            else -> BadgeTone.GOOD
+        }
+
         SettingsCategoryCard(
             title = "Cloud Backup, Export & Restore",
-            sub = "Google Drive cloud sync, 1-tap Email backup, JSON snapshots & CSV reports",
+            sub = "Google Drive auto-sync, 1-tap Email backup, JSON snapshots & CSV reports",
             iconVector = Icons.Default.CloudUpload,
-            badgeText = if (auth.isGoogleConnected) "Drive Ready" else "Local & Email",
-            badgeTone = if (auth.isGoogleConnected) BadgeTone.GOOD else BadgeTone.NEUTRAL,
+            badgeText = driveCategoryBadgeText,
+            badgeTone = driveCategoryBadgeTone,
             expanded = cat3CloudBackupExportExpanded,
             onToggle = { cat3CloudBackupExportExpanded = !cat3CloudBackupExportExpanded },
             testTag = "settings_category_cloud_backup_export"
         ) {
             // 1. Google Drive Cloud Backup Section
             if (auth.isGoogleConnected) {
+                val lastSyncedTimeStr = remember(driveSyncStatus.lastSyncedCloudMillis, auth.lastDriveBackupAt) {
+                    when {
+                        driveSyncStatus.lastSyncedCloudMillis > 0L ->
+                            GoogleDriveBackupManager.formatFriendlyTimestamp(driveSyncStatus.lastSyncedCloudMillis)
+                        auth.lastDriveBackupAt.isNotBlank() -> auth.lastDriveBackupAt
+                        else -> ""
+                    }
+                }
+                val lastSyncedDeviceStr = driveSyncStatus.lastSyncedDeviceModel.trim()
+                val syncStatusBadgeText = when {
+                    anyDriveSyncActive -> "Syncing with Drive..."
+                    driveSyncStatus.hasPendingBackup -> "Pending Offline Sync"
+                    driveSyncStatus.autoBackupEnabled -> "Auto-Backup Active"
+                    else -> "Manual Backup Only"
+                }
+                val syncStatusBadgeTone = when {
+                    anyDriveSyncActive -> BadgeTone.BRAND
+                    driveSyncStatus.hasPendingBackup -> BadgeTone.WARN
+                    driveSyncStatus.autoBackupEnabled -> BadgeTone.GOOD
+                    else -> BadgeTone.NEUTRAL
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1224,7 +1264,7 @@ fun SettingsScreen(
                                 .background(c.brand600),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (isDriveSyncing) {
+                            if (anyDriveSyncActive) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
@@ -1232,26 +1272,44 @@ fun SettingsScreen(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.Default.CloudDone,
+                                    imageVector = if (driveSyncStatus.hasPendingBackup) Icons.Default.CloudQueue else Icons.Default.CloudDone,
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Google Drive Sync (${state.activeProfile.name})",
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = c.ink900,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                PocketBadge(
+                                    text = syncStatusBadgeText,
+                                    tone = syncStatusBadgeTone
+                                )
+                            }
                             Text(
-                                text = "Google Drive Cloud Backup (${state.activeProfile.name})",
-                                fontFamily = SoraFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp,
-                                color = c.ink900
-                            )
-                            Text(
-                                text = if (auth.lastDriveBackupAt.isNotBlank()) {
-                                    "Last Drive backup: ${auth.lastDriveBackupAt}"
+                                text = if (lastSyncedTimeStr.isNotBlank()) {
+                                    buildString {
+                                        append("Last synced: $lastSyncedTimeStr")
+                                        if (lastSyncedDeviceStr.isNotBlank()) {
+                                            append(" · $lastSyncedDeviceStr")
+                                        }
+                                    }
                                 } else {
-                                    "Not backed up to Drive yet"
+                                    "Not synced to Google Drive yet"
                                 },
                                 fontFamily = PlusJakartaFontFamily,
                                 fontSize = 11.5.sp,
@@ -1266,16 +1324,55 @@ fun SettingsScreen(
                         }
                     }
 
+                    // Auto-Backup on Change toggle row
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.paper50.copy(alpha = 0.85f))
+                            .border(1.dp, c.ink900.copy(alpha = 0.07f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-Backup on Change",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.5.sp,
+                                color = c.ink900
+                            )
+                            Text(
+                                text = if (driveSyncStatus.hasPendingBackup) {
+                                    "Waiting for internet — pending changes will sync automatically when back online."
+                                } else {
+                                    "Silently syncs to Google Drive 5s after any edit and alerts you on other devices."
+                                },
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 11.sp,
+                                color = c.ink600
+                            )
+                        }
+                        Switch(
+                            checked = driveSyncStatus.autoBackupEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.setAutoBackupEnabled(enabled)
+                            },
+                            modifier = Modifier.testTag("auto_backup_on_change_switch")
+                        )
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         PocketBtn(
-                            text = if (isDriveSyncing) "Syncing with Drive..." else "Backup to Drive",
+                            text = if (anyDriveSyncActive) "Syncing..." else "Backup Now",
                             size = BtnSize.SM,
                             variant = BtnVariant.PRIMARY,
-                            enabled = !isDriveSyncing,
+                            enabled = !anyDriveSyncActive,
                             testTag = "backup_to_drive_button",
                             onClick = {
                                 viewModel.backupToGoogleDrive(context) { recoveryIntent ->
@@ -1284,10 +1381,10 @@ fun SettingsScreen(
                             }
                         )
                         PocketBtn(
-                            text = "Restore from Drive",
+                            text = "Restore Now",
                             size = BtnSize.SM,
                             variant = BtnVariant.AMBER,
-                            enabled = !isDriveSyncing,
+                            enabled = !anyDriveSyncActive,
                             testTag = "restore_from_drive_button",
                             onClick = {
                                 viewModel.restoreFromGoogleDrive(context) { recoveryIntent ->

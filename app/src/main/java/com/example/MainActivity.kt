@@ -3,8 +3,10 @@ package com.example
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
@@ -94,6 +96,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.onAppForegrounded(this)
+    }
+
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
@@ -140,9 +147,20 @@ fun PocketManagerShell(
     val searchOpen by viewModel.globalSearchOpen.collectAsStateWithLifecycle()
     val notifOpen by viewModel.notificationCenterOpen.collectAsStateWithLifecycle()
     val otaState by GitHubUpdateManager.state.collectAsStateWithLifecycle()
+    val newerCloudBackupAlert by viewModel.newerCloudBackupAlert.collectAsStateWithLifecycle()
+    val isRestoringCloudAlert by viewModel.isRestoringCloudAlert.collectAsStateWithLifecycle()
+
+    val cloudAlertDriveAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            viewModel.restoreNewerCloudBackupNow(context)
+        }
+    }
 
     LaunchedEffect(Unit) {
         GitHubUpdateManager.checkForUpdatesOnStartup(context)
+        viewModel.onAppForegrounded(context)
     }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -345,6 +363,20 @@ fun PocketManagerShell(
                         message,
                         if (isError) ToastKind.WARN else ToastKind.INFO
                     )
+                }
+            )
+
+            NewerCloudBackupDialog(
+                cloudFile = newerCloudBackupAlert,
+                activeProfileName = state.activeProfile.name,
+                isRestoring = isRestoringCloudAlert,
+                onRestoreNow = {
+                    viewModel.restoreNewerCloudBackupNow(context) { recoveryIntent ->
+                        cloudAlertDriveAuthLauncher.launch(recoveryIntent)
+                    }
+                },
+                onKeepLocal = {
+                    viewModel.keepLocalDismissCloudBackupAlert()
                 }
             )
         }
