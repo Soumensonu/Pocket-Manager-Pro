@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.FormatUtils
+import com.example.domain.GitHubUpdateManager
 import com.example.ui.components.*
 import com.example.ui.screens.*
 import com.example.ui.theme.*
@@ -128,6 +130,7 @@ fun PocketManagerShell(
     viewModel: PocketManagerViewModel
 ) {
     val c = PocketTheme.colors
+    val context = LocalContext.current
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
     val dockScreens by viewModel.bottomDockScreens.collectAsStateWithLifecycle()
     val customizeDockOpen by viewModel.customizeDockModalOpen.collectAsStateWithLifecycle()
@@ -136,6 +139,11 @@ fun PocketManagerShell(
     val quickMode by viewModel.quickAddMode.collectAsStateWithLifecycle()
     val searchOpen by viewModel.globalSearchOpen.collectAsStateWithLifecycle()
     val notifOpen by viewModel.notificationCenterOpen.collectAsStateWithLifecycle()
+    val otaState by GitHubUpdateManager.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        GitHubUpdateManager.checkForUpdatesOnStartup(context)
+    }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -328,6 +336,16 @@ fun PocketManagerShell(
                 onMoveSlot = { fromIdx, toIdx -> viewModel.moveBottomDockSlot(fromIdx, toIdx) },
                 onResetDefault = { viewModel.resetBottomDockToDefault() },
                 onClose = { viewModel.closeCustomizeDockModal() }
+            )
+
+            GitHubOtaUpdateDialog(
+                otaState = otaState,
+                onToast = { message, isError ->
+                    viewModel.showToast(
+                        message,
+                        if (isError) ToastKind.WARN else ToastKind.INFO
+                    )
+                }
             )
         }
     }

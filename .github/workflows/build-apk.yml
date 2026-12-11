@@ -47,6 +47,9 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Build Debug APK
+        env:
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
         run: ./gradlew assembleDebug --stacktrace
 
       - name: Upload Debug APK Artifact
@@ -65,7 +68,7 @@ jobs:
           files: app/build/outputs/apk/debug/app-debug.apk
           make_latest: true
           body: |
-            Automated build from commit ${{ github.sha }}.
-            Download `app-debug.apk` below to install directly on your Android device.
+            Automated build **v1.0.${{ github.run_number }}** (Build #${{ github.run_number }}) from commit `${{ github.sha }}`.
+            Update directly inside Pocket Manager via **Check for Updates**, or download `app-debug.apk` below.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -36,6 +36,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.domain.AutoPaymentDetectorConfig
 import com.example.domain.DigitStyle
 import com.example.domain.FormatUtils
+import com.example.domain.GitHubUpdateManager
+import com.example.domain.OtaUpdateState
 import com.example.ui.components.*
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.PocketTheme
@@ -1449,6 +1451,68 @@ fun SettingsScreen(
                             onClick = { viewModel.shareExportFile(context, "goals") }
                         )
                     }
+                }
+            )
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
+
+            // 5. App Info & GitHub Releases In-App OTA Updates
+            val otaState by GitHubUpdateManager.state.collectAsState()
+            val updateSubLine = when (val s = otaState) {
+                is OtaUpdateState.Checking ->
+                    "Installed v${GitHubUpdateManager.installedVersionName} (Build #${GitHubUpdateManager.installedVersionCode}) · Checking GitHub Releases..."
+                is OtaUpdateState.UpdateAvailable ->
+                    "Installed v${GitHubUpdateManager.installedVersionName} · New update ${s.release.tagName} ready!"
+                is OtaUpdateState.Downloading ->
+                    "Downloading ${s.release.tagName} (${s.progressPercent}%)..."
+                is OtaUpdateState.ReadyToInstall ->
+                    "${s.release.tagName} downloaded · Tap to install seamlessly"
+                is OtaUpdateState.UpToDate ->
+                    "Installed v${GitHubUpdateManager.installedVersionName} (Build #${GitHubUpdateManager.installedVersionCode}) · Up to date"
+                is OtaUpdateState.Error ->
+                    "Installed v${GitHubUpdateManager.installedVersionName} · ${s.message}"
+                is OtaUpdateState.Idle ->
+                    "Installed v${GitHubUpdateManager.installedVersionName} (Build #${GitHubUpdateManager.installedVersionCode}) · ${GitHubUpdateManager.repositorySlug}"
+            }
+
+            SettingsRow(
+                title = "Check for Updates",
+                sub = updateSubLine,
+                right = {
+                    val isChecking = otaState is OtaUpdateState.Checking
+                    val hasUpdate = otaState is OtaUpdateState.UpdateAvailable || otaState is OtaUpdateState.ReadyToInstall
+                    val btnLabel = when (val s = otaState) {
+                        is OtaUpdateState.Checking -> "Checking..."
+                        is OtaUpdateState.Downloading -> "${s.progressPercent}%"
+                        is OtaUpdateState.UpdateAvailable -> "Update ${s.release.tagName}"
+                        is OtaUpdateState.ReadyToInstall -> "Install Now"
+                        else -> "Check for Updates"
+                    }
+                    PocketBtn(
+                        text = btnLabel,
+                        size = BtnSize.SM,
+                        variant = if (hasUpdate) BtnVariant.PRIMARY else BtnVariant.OUTLINE,
+                        enabled = !isChecking && otaState !is OtaUpdateState.Downloading,
+                        testTag = "check_for_updates_button",
+                        onClick = {
+                            when (val s = otaState) {
+                                is OtaUpdateState.UpdateAvailable -> {
+                                    GitHubUpdateManager.reopenAvailableUpdateDialog()
+                                }
+                                is OtaUpdateState.ReadyToInstall -> {
+                                    GitHubUpdateManager.launchApkInstaller(context, s.apkFilePath)
+                                }
+                                else -> {
+                                    GitHubUpdateManager.checkForUpdates(context, manual = true) { msg, isErr ->
+                                        viewModel.showToast(
+                                            msg,
+                                            if (isErr) com.example.viewmodel.ToastKind.WARN else com.example.viewmodel.ToastKind.INFO
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    )
                 }
             )
         }

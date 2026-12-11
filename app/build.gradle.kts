@@ -8,6 +8,33 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val resolvedGitHubRepo: Pair<String, String> = run {
+  val envRepo = System.getenv("GITHUB_REPOSITORY")?.trim().orEmpty()
+  val fromEnv = envRepo.split("/").takeIf { it.size == 2 && it[0].isNotBlank() && it[1].isNotBlank() }
+    ?.let { it[0].trim() to it[1].trim() }
+  if (fromEnv != null) {
+    fromEnv
+  } else {
+    val gitConfig = rootProject.file(".git/config")
+    val parsedFromGit = if (gitConfig.exists()) {
+      val regex = Regex("""github\.com[:/]([^/\s]+)/([^/\s.]+?)(?:\.git)?\s*$""", RegexOption.MULTILINE)
+      regex.find(gitConfig.readText())?.let { m ->
+        m.groupValues[1].trim() to m.groupValues[2].trim()
+      }
+    } else null
+    parsedFromGit ?: ("Soumensonu" to "Pocket-Manager-Pro")
+  }
+}
+
+val resolvedVersionCode: Int =
+  System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(1)
+    ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceAtLeast(1)
+    ?: 1
+
+val resolvedVersionName: String =
+  System.getenv("APP_VERSION_NAME")?.trim()?.takeIf { it.isNotBlank() }
+    ?: "1.0.$resolvedVersionCode"
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -16,8 +43,11 @@ android {
     applicationId = "com.aistudio.pocketmanager.pmfcos"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
+
+    buildConfigField("String", "GITHUB_OWNER", "\"${resolvedGitHubRepo.first}\"")
+    buildConfigField("String", "GITHUB_REPO", "\"${resolvedGitHubRepo.second}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
