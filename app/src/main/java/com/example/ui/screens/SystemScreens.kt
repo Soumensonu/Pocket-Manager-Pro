@@ -41,6 +41,7 @@ import com.example.domain.DigitStyle
 import com.example.domain.FormatUtils
 import com.example.domain.GitHubUpdateManager
 import com.example.domain.GoogleDriveBackupManager
+import com.example.domain.InstallLaunchResult
 import com.example.domain.OtaUpdateState
 import com.example.domain.ReminderLanguage
 import com.example.domain.ReminderTemplates
@@ -2147,108 +2148,425 @@ fun SettingsScreen(
 
                 SettingsSection.ABOUT_UPDATES -> {
                     Panel {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Row(
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            // App Identity, Version & Package ID Hero Card
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(c.brand50.copy(alpha = 0.55f))
                                     .border(1.dp, c.brand600.copy(alpha = 0.22f), RoundedCornerShape(14.dp))
                                     .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .background(c.brand600),
-                                    contentAlignment = Alignment.Center
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AccountBalanceWallet,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Pocket Manager",
-                                        fontFamily = SoraFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 16.sp,
-                                        color = c.ink900
-                                    )
-                                    Text(
-                                        text = "Version ${GitHubUpdateManager.installedVersionName} (Build #${FormatUtils.bn(GitHubUpdateManager.installedVersionCode)})",
-                                        fontFamily = PlusJakartaFontFamily,
-                                        fontSize = 12.sp,
-                                        color = c.ink700
-                                    )
-                                }
-                                PocketBadge(
-                                    text = if (hasOtaUpdate) "Update Ready" else "Up to Date",
-                                    tone = if (hasOtaUpdate) BadgeTone.GOOD else BadgeTone.BRAND
-                                )
-                            }
-
-                            val updateSubLine = when (val s = otaState) {
-                                is OtaUpdateState.Checking ->
-                                    "Installed v${GitHubUpdateManager.installedVersionName} (Build #${GitHubUpdateManager.installedVersionCode}) · Checking GitHub Releases..."
-                                is OtaUpdateState.UpdateAvailable ->
-                                    "Installed v${GitHubUpdateManager.installedVersionName} · New update ${s.release.tagName} ready!"
-                                is OtaUpdateState.Downloading ->
-                                    "Downloading ${s.release.tagName} (${s.progressPercent}%)..."
-                                is OtaUpdateState.ReadyToInstall ->
-                                    "${s.release.tagName} downloaded · Tap to install seamlessly"
-                                is OtaUpdateState.UpToDate ->
-                                    "Installed v${GitHubUpdateManager.installedVersionName} (Build #${GitHubUpdateManager.installedVersionCode}) · Up to date"
-                                is OtaUpdateState.Error ->
-                                    "Installed v${GitHubUpdateManager.installedVersionName} · ${s.message}"
-                                is OtaUpdateState.Idle ->
-                                    "Installed v${GitHubUpdateManager.installedVersionName} (Build #${GitHubUpdateManager.installedVersionCode}) · ${GitHubUpdateManager.repositorySlug}"
-                            }
-
-                            SettingsRow(
-                                title = "Check for Updates",
-                                sub = updateSubLine,
-                                right = {
-                                    val isChecking = otaState is OtaUpdateState.Checking
-                                    val btnLabel = when (val s = otaState) {
-                                        is OtaUpdateState.Checking -> "Checking..."
-                                        is OtaUpdateState.Downloading -> "${s.progressPercent}%"
-                                        is OtaUpdateState.UpdateAvailable -> "Update ${s.release.tagName}"
-                                        is OtaUpdateState.ReadyToInstall -> "Install Now"
-                                        else -> "Check for Updates"
+                                    Box(
+                                        modifier = Modifier
+                                            .size(46.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(c.brand600),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.SystemUpdate,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(23.dp)
+                                        )
                                     }
-                                    PocketBtn(
-                                        text = btnLabel,
-                                        size = BtnSize.SM,
-                                        variant = if (hasOtaUpdate) BtnVariant.PRIMARY else BtnVariant.OUTLINE,
-                                        enabled = !isChecking && otaState !is OtaUpdateState.Downloading,
-                                        testTag = "check_for_updates_button",
-                                        onClick = {
-                                            when (val s = otaState) {
-                                                is OtaUpdateState.UpdateAvailable -> {
-                                                    GitHubUpdateManager.reopenAvailableUpdateDialog()
-                                                }
-                                                is OtaUpdateState.ReadyToInstall -> {
-                                                    GitHubUpdateManager.launchApkInstaller(context, s.apkFilePath)
-                                                }
-                                                else -> {
-                                                    GitHubUpdateManager.checkForUpdates(context, manual = true) { msg, isErr ->
-                                                        viewModel.showToast(
-                                                            msg,
-                                                            if (isErr) com.example.viewmodel.ToastKind.WARN else com.example.viewmodel.ToastKind.INFO
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Pocket Manager",
+                                            fontFamily = SoraFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 16.sp,
+                                            color = c.ink900
+                                        )
+                                        Text(
+                                            text = "Version v${GitHubUpdateManager.installedVersionName} (Build #${FormatUtils.bn(GitHubUpdateManager.installedVersionCode)})",
+                                            fontFamily = SpaceGroteskFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.5.sp,
+                                            color = c.brand700
+                                        )
+                                    }
+                                    PocketBadge(
+                                        text = when (otaState) {
+                                            is OtaUpdateState.UpdateAvailable,
+                                            is OtaUpdateState.ReadyToInstall -> "Update Ready"
+                                            is OtaUpdateState.Downloading -> "Downloading"
+                                            is OtaUpdateState.Checking -> "Checking..."
+                                            is OtaUpdateState.Error -> "Check Failed"
+                                            else -> "v${GitHubUpdateManager.installedVersionName}"
+                                        },
+                                        tone = when (otaState) {
+                                            is OtaUpdateState.UpdateAvailable,
+                                            is OtaUpdateState.ReadyToInstall -> BadgeTone.GOOD
+                                            is OtaUpdateState.Error -> BadgeTone.BAD
+                                            else -> BadgeTone.BRAND
                                         }
                                     )
                                 }
+
+                                HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Package ID",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 11.5.sp,
+                                        color = c.ink600
+                                    )
+                                    Text(
+                                        text = GitHubUpdateManager.packageId,
+                                        fontFamily = SpaceGroteskFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                        color = c.ink900
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Release Channel",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 11.5.sp,
+                                        color = c.ink600
+                                    )
+                                    Text(
+                                        text = "GitHub · ${GitHubUpdateManager.repositorySlug}",
+                                        fontFamily = SpaceGroteskFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                        color = c.ink900
+                                    )
+                                }
+                            }
+
+                            // Prominent Direct "Check for Updates" Button (bypasses cooldown & cache)
+                            val isCheckingNow = otaState is OtaUpdateState.Checking
+                            val isDownloadingNow = otaState is OtaUpdateState.Downloading
+                            PocketBtn(
+                                text = if (isCheckingNow) "Checking GitHub Releases..." else "Check for Updates",
+                                size = BtnSize.MD,
+                                variant = BtnVariant.PRIMARY,
+                                enabled = !isCheckingNow && !isDownloadingNow,
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "check_for_updates_button",
+                                icon = {
+                                    if (isCheckingNow) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color.White
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    GitHubUpdateManager.checkForUpdates(context, manual = true) { msg, isErr ->
+                                        viewModel.showToast(
+                                            msg,
+                                            if (isErr) com.example.viewmodel.ToastKind.WARN else com.example.viewmodel.ToastKind.INFO
+                                        )
+                                    }
+                                }
                             )
+
+                            // Live Update Result & Action Card
+                            when (val s = otaState) {
+                                is OtaUpdateState.Checking -> {
+                                    WellBox(padding = 12.dp) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = c.brand600
+                                            )
+                                            Text(
+                                                text = "Querying GitHub Releases (${GitHubUpdateManager.repositorySlug}/releases/latest)...",
+                                                fontFamily = PlusJakartaFontFamily,
+                                                fontSize = 12.sp,
+                                                color = c.ink700
+                                            )
+                                        }
+                                    }
+                                }
+
+                                is OtaUpdateState.UpToDate -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(c.brand50.copy(alpha = 0.7f))
+                                            .border(1.dp, c.brand600.copy(alpha = 0.28f), RoundedCornerShape(13.dp))
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = c.brand600,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "Up to date",
+                                                fontFamily = SoraFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.5.sp,
+                                                color = c.brand700
+                                            )
+                                            Text(
+                                                text = buildString {
+                                                    append("Installed v${s.currentVersionName} (Build #${FormatUtils.bn(s.currentVersionCode)})")
+                                                    if (!s.latestTag.isNullOrBlank()) {
+                                                        append(" · Latest GitHub tag: ${s.latestTag}")
+                                                    }
+                                                },
+                                                fontFamily = PlusJakartaFontFamily,
+                                                fontSize = 11.5.sp,
+                                                color = c.ink700
+                                            )
+                                        }
+                                    }
+                                }
+
+                                is OtaUpdateState.UpdateAvailable -> {
+                                    val rel = s.release
+                                    val sizeLabel = GitHubUpdateManager.formatBytes(rel.apkSizeBytes)
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(c.brand50)
+                                            .border(1.5.dp, c.brand600.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "New update available",
+                                                    fontFamily = SoraFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 14.sp,
+                                                    color = c.brand700
+                                                )
+                                                Text(
+                                                    text = buildString {
+                                                        append("${rel.tagName} · ${rel.apkFileName}")
+                                                        if (sizeLabel.isNotBlank()) append(" ($sizeLabel)")
+                                                    },
+                                                    fontFamily = SpaceGroteskFontFamily,
+                                                    fontSize = 11.5.sp,
+                                                    color = c.ink700
+                                                )
+                                            }
+                                            PocketBadge(text = rel.tagName, tone = BadgeTone.GOOD)
+                                        }
+                                        Text(
+                                            text = rel.releaseNotes.replace("**", "").replace("`", "").trim(),
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 16.5.sp,
+                                            color = c.ink800
+                                        )
+                                        PocketBtn(
+                                            text = "Download & Install APK",
+                                            size = BtnSize.MD,
+                                            variant = BtnVariant.PRIMARY,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            testTag = "settings_download_install_apk_button",
+                                            icon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.Download,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                GitHubUpdateManager.downloadAndInstall(context, rel) { res ->
+                                                    when (res) {
+                                                        InstallLaunchResult.LAUNCHED ->
+                                                            viewModel.showToast("APK downloaded — launching system installer", com.example.viewmodel.ToastKind.INFO)
+                                                        InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION ->
+                                                            viewModel.showToast("Allow 'Install unknown apps' for Pocket Manager, then tap Install", com.example.viewmodel.ToastKind.WARN)
+                                                        InstallLaunchResult.ERROR ->
+                                                            viewModel.showToast("Could not launch Android installer", com.example.viewmodel.ToastKind.ERROR)
+                                                        InstallLaunchResult.FILE_MISSING -> Unit
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+
+                                is OtaUpdateState.Downloading -> {
+                                    WellBox(padding = 12.dp) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Downloading ${s.release.tagName}...",
+                                                fontFamily = SoraFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                color = c.ink900
+                                            )
+                                            Text(
+                                                text = "${s.progressPercent}%",
+                                                fontFamily = SpaceGroteskFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                color = c.brand600
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        PocketBar(value = s.progressPercent.toDouble(), color = c.brand600, height = 8.dp)
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            val dl = GitHubUpdateManager.formatBytes(s.downloadedBytes).ifBlank { "0 KB" }
+                                            val tot = GitHubUpdateManager.formatBytes(s.totalBytes)
+                                            Text(
+                                                text = if (tot.isNotBlank()) "$dl of $tot" else dl,
+                                                fontFamily = PlusJakartaFontFamily,
+                                                fontSize = 11.sp,
+                                                color = c.ink600
+                                            )
+                                            PocketBtn(
+                                                text = "Cancel",
+                                                size = BtnSize.XS,
+                                                variant = BtnVariant.GHOST,
+                                                onClick = { GitHubUpdateManager.cancelDownload() }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                is OtaUpdateState.ReadyToInstall -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(c.brand50)
+                                            .border(1.5.dp, c.brand600.copy(alpha = 0.45f), RoundedCornerShape(13.dp))
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "APK Ready to Install (${s.release.tagName})",
+                                            fontFamily = SoraFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp,
+                                            color = c.brand700
+                                        )
+                                        Text(
+                                            text = "Your existing accounts, transactions, and settings stay 100% intact during in-place upgrade.",
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontSize = 11.5.sp,
+                                            color = c.ink700
+                                        )
+                                        PocketBtn(
+                                            text = "Install Downloaded APK",
+                                            size = BtnSize.MD,
+                                            variant = BtnVariant.PRIMARY,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            testTag = "settings_install_ready_apk_button",
+                                            onClick = {
+                                                when (GitHubUpdateManager.launchApkInstaller(context, s.apkFilePath)) {
+                                                    InstallLaunchResult.LAUNCHED ->
+                                                        viewModel.showToast("Opening Android package installer...", com.example.viewmodel.ToastKind.INFO)
+                                                    InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION ->
+                                                        viewModel.showToast("Enable 'Allow from this source' and return to install", com.example.viewmodel.ToastKind.WARN)
+                                                    InstallLaunchResult.FILE_MISSING ->
+                                                        GitHubUpdateManager.downloadAndInstall(context, s.release) {}
+                                                    InstallLaunchResult.ERROR ->
+                                                        viewModel.showToast("Could not launch installer on this device", com.example.viewmodel.ToastKind.ERROR)
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+
+                                is OtaUpdateState.Error -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(c.coralSoft)
+                                            .border(1.dp, c.coral.copy(alpha = 0.35f), RoundedCornerShape(13.dp))
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = c.coral,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(
+                                                text = "Update check failed",
+                                                fontFamily = SoraFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                color = c.coral
+                                            )
+                                            Text(
+                                                text = s.message,
+                                                fontFamily = PlusJakartaFontFamily,
+                                                fontSize = 11.5.sp,
+                                                lineHeight = 16.sp,
+                                                color = c.ink800
+                                            )
+                                        }
+                                    }
+                                }
+
+                                is OtaUpdateState.Idle -> {
+                                    WellBox(padding = 12.dp) {
+                                        Text(
+                                            text = "Tap Check for Updates above to query GitHub Releases directly and download the latest signed APK in-app.",
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 16.sp,
+                                            color = c.ink700
+                                        )
+                                    }
+                                }
+                            }
 
                             HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
 

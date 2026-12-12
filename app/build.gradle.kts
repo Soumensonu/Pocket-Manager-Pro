@@ -26,14 +26,18 @@ val resolvedGitHubRepo: Pair<String, String> = run {
   }
 }
 
+val baseLocalVersionCode = 2
+val baseMinorSeries = "1.2"
+
 val resolvedVersionCode: Int =
-  System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(1)
-    ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.coerceAtLeast(1)
-    ?: 1
+  System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(baseLocalVersionCode)
+    ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.let { 100 + it }
+    ?: baseLocalVersionCode
 
 val resolvedVersionName: String =
   System.getenv("APP_VERSION_NAME")?.trim()?.takeIf { it.isNotBlank() }
-    ?: "1.0.$resolvedVersionCode"
+    ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.let { "$baseMinorSeries.$it" }
+    ?: "$baseMinorSeries.0"
 
 android {
   namespace = "com.example"

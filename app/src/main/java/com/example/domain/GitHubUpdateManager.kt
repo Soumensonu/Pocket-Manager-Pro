@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
@@ -84,10 +85,8 @@ sealed class OtaUpdateState {
  */
 object GitHubUpdateManager {
     private const val PREFS_NAME = "pocket_ota_update_prefs"
-    private const val KEY_DISMISSED_TAG = "dismissed_release_tag"
-    private const val KEY_DISMISSED_AT = "dismissed_release_at_ms"
     private const val KEY_LAST_CHECK_AT = "last_auto_check_at_ms"
-    private const val AUTO_CHECK_COOLDOWN_MS = 10L * 60L * 1000L // 10 minutes between silent auto-checks
+    private const val STARTUP_RETRY_DEBOUNCE_MS = 15_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -95,7 +94,13 @@ object GitHubUpdateManager {
     val state: StateFlow<OtaUpdateState> = _state.asStateFlow()
 
     @Volatile
-    private var hasTriggeredStartupCheck = false
+    private var hasCompletedStartupCheck = false
+
+    @Volatile
+    private var lastStartupAttemptMs = 0L
+
+    @Volatile
+    private var dismissedTagInSession: String? = null
 
     @Volatile
     private var downloadJob: Job? = null
@@ -106,24 +111,38 @@ object GitHubUpdateManager {
     val installedVersionCode: Int
         get() = BuildConfig.VERSION_CODE
 
+    val packageId: String
+        get() = BuildConfig.APPLICATION_ID
+
     val repositorySlug: String
         get() = "${BuildConfig.GITHUB_OWNER}/${BuildConfig.GITHUB_REPO}"
 
+    /**
+     * Runs automatically on app startup. Retries cleanly on resume if an earlier startup
+     * attempt failed offline, and immediately shows the update popup when a newer GitHub
+     * release APK is detected (unless dismissed with "Later" during the current session).
+     */
     fun checkForUpdatesOnStartup(context: Context) {
-        if (hasTriggeredStartupCheck) return
-        hasTriggeredStartupCheck = true
-
-        val appCtx = context.applicationContext
-        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val lastCheck = prefs.getLong(KEY_LAST_CHECK_AT, 0L)
-        val now = System.currentTimeMillis()
-        // If already checked very recently during a quick relaunch, still allow if state is Idle and > 10m
-        if (lastCheck > 0L && (now - lastCheck) < AUTO_CHECK_COOLDOWN_MS && _state.value !is OtaUpdateState.Idle) {
+        if (hasCompletedStartupCheck) return
+        val current = _state.value
+        if (current is OtaUpdateState.Checking ||
+            current is OtaUpdateState.Downloading ||
+            current is OtaUpdateState.ReadyToInstall
+        ) {
             return
         }
-        checkForUpdates(appCtx, manual = false)
+        val now = System.currentTimeMillis()
+        if (now - lastStartupAttemptMs < STARTUP_RETRY_DEBOUNCE_MS) {
+            return
+        }
+        lastStartupAttemptMs = now
+        checkForUpdates(context.applicationContext, manual = false)
     }
 
+    /**
+     * Queries GitHub Releases `releases/latest` directly.
+     * When [manual] is true, bypasses all cooldowns, caches, and in-session dismissals.
+     */
     fun checkForUpdates(
         context: Context,
         manual: Boolean,
@@ -139,16 +158,28 @@ object GitHubUpdateManager {
         val repo = BuildConfig.GITHUB_REPO.trim()
         if (owner.isBlank() || repo.isBlank()) {
             if (manual) {
-                val msg = "GitHub repository is not configured for OTA updates."
+                val msg = "GitHub repository owner/name is not configured."
                 _state.value = OtaUpdateState.Error(msg, manual = true)
                 onFinishedToast?.invoke(msg, true)
             }
             return
         }
 
+        if (manual) {
+            dismissedTagInSession = null
+        }
+
         _state.value = OtaUpdateState.Checking(manual = manual)
 
         scope.launch {
+            suspend fun notifyToast(msg: String, isErr: Boolean) {
+                if (onFinishedToast != null) {
+                    withContext(Dispatchers.Main) {
+                        onFinishedToast(msg, isErr)
+                    }
+                }
+            }
+
             try {
                 val apiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
                 val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
@@ -156,7 +187,11 @@ object GitHubUpdateManager {
                     connectTimeout = 12_000
                     readTimeout = 15_000
                     instanceFollowRedirects = true
+                    useCaches = false
                     setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                    setRequestProperty("Cache-Control", "no-cache")
+                    setRequestProperty("Pragma", "no-cache")
                     setRequestProperty("User-Agent", "PocketManager-Android/${BuildConfig.VERSION_NAME}")
                 }
 
@@ -169,10 +204,10 @@ object GitHubUpdateManager {
                 }
 
                 if (code == 404) {
-                    val msg = "No published GitHub Releases found yet for $owner/$repo."
+                    val msg = "No published Latest Release found (HTTP 404 at $owner/$repo/releases/latest). Ensure the release is published and not a draft or pre-release."
                     if (manual) {
-                        _state.value = OtaUpdateState.UpToDate(installedVersionName, installedVersionCode, null)
-                        onFinishedToast?.invoke(msg, false)
+                        _state.value = OtaUpdateState.Error(msg, manual = true)
+                        notifyToast(msg, true)
                     } else {
                         _state.value = OtaUpdateState.Idle
                     }
@@ -180,14 +215,17 @@ object GitHubUpdateManager {
                 }
 
                 if (code !in 200..299 || responseText.isBlank()) {
-                    val msg = if (code == 403) {
-                        "GitHub API rate limit reached. Try again in a few minutes."
-                    } else {
-                        "Could not check GitHub Releases (HTTP $code)."
+                    val apiMessage = runCatching { JSONObject(responseText).optString("message").trim() }
+                        .getOrDefault("")
+                        .takeIf { it.isNotBlank() }
+                    val msg = when {
+                        code == 403 -> "GitHub API rate limit reached (HTTP 403). Please try again in a few minutes."
+                        apiMessage != null -> "GitHub Releases error (HTTP $code): $apiMessage"
+                        else -> "Could not query GitHub Releases (HTTP $code) for $owner/$repo."
                     }
                     if (manual) {
                         _state.value = OtaUpdateState.Error(msg, manual = true)
-                        onFinishedToast?.invoke(msg, true)
+                        notifyToast(msg, true)
                     } else {
                         _state.value = OtaUpdateState.Idle
                     }
@@ -222,24 +260,26 @@ object GitHubUpdateManager {
 
                 val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 prefs.edit().putLong(KEY_LAST_CHECK_AT, System.currentTimeMillis()).apply()
+                hasCompletedStartupCheck = true
 
-                val cleanVersion = normalizeVersionString(tagName)
-                val remoteVersionCode = extractBuildNumber(cleanVersion)
-
-                if (tagName.isBlank() || apkUrl.isBlank()) {
+                if (tagName.isBlank()) {
+                    val msg = "Latest GitHub Release is missing a valid version tag."
                     if (manual) {
-                        val msg = "Latest release ($tagName) does not contain an APK asset yet."
-                        _state.value = OtaUpdateState.UpToDate(installedVersionName, installedVersionCode, tagName.ifBlank { null })
-                        onFinishedToast?.invoke(msg, false)
+                        _state.value = OtaUpdateState.Error(msg, manual = true)
+                        notifyToast(msg, true)
                     } else {
                         _state.value = OtaUpdateState.Idle
                     }
                     return@launch
                 }
 
+                val cleanVersion = normalizeVersionString(tagName)
+                val explicitBuildCode = extractExplicitBuildCode(releaseName, body)
+                val estimatedCode = explicitBuildCode ?: extractFallbackBuildNumber(cleanVersion)
+
                 val isNewer = isRemoteVersionNewer(
                     remoteVersion = cleanVersion,
-                    remoteBuildCode = remoteVersionCode,
+                    remoteExplicitBuildCode = explicitBuildCode,
                     installedVersion = installedVersionName,
                     installedBuildCode = installedVersionCode
                 )
@@ -251,7 +291,18 @@ object GitHubUpdateManager {
                         latestTag = tagName
                     )
                     if (manual) {
-                        onFinishedToast?.invoke("You're on the latest version (v$installedVersionName)", false)
+                        notifyToast("Up to date — installed v$installedVersionName (latest tag: $tagName)", false)
+                    }
+                    return@launch
+                }
+
+                if (apkUrl.isBlank()) {
+                    val msg = "Newer tag $tagName found on GitHub, but no .apk asset is attached to that release yet."
+                    if (manual) {
+                        _state.value = OtaUpdateState.Error(msg, manual = true)
+                        notifyToast(msg, true)
+                    } else {
+                        _state.value = OtaUpdateState.Idle
                     }
                     return@launch
                 }
@@ -259,7 +310,7 @@ object GitHubUpdateManager {
                 val release = GitHubReleaseInfo(
                     tagName = tagName,
                     versionName = cleanVersion,
-                    estimatedVersionCode = remoteVersionCode,
+                    estimatedVersionCode = estimatedCode,
                     releaseName = releaseName,
                     releaseNotes = body.ifBlank {
                         "A new Pocket Manager update ($tagName) is ready to install with the latest improvements and fixes."
@@ -271,18 +322,20 @@ object GitHubUpdateManager {
                     publishedAt = publishedAt
                 )
 
-                val dismissedTag = prefs.getString(KEY_DISMISSED_TAG, null)
-                val shouldShowDialog = manual || dismissedTag != tagName
-
+                val shouldShowDialog = manual || dismissedTagInSession != tagName
                 _state.value = OtaUpdateState.UpdateAvailable(
                     release = release,
                     showDialog = shouldShowDialog
                 )
-            } catch (e: Exception) {
                 if (manual) {
-                    val msg = "Offline or unable to reach GitHub. Check your internet connection."
+                    notifyToast("New update available: $tagName", false)
+                }
+            } catch (e: Exception) {
+                val detail = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unable to reach api.github.com"
+                val msg = "Network error (${e.javaClass.simpleName}): $detail"
+                if (manual) {
                     _state.value = OtaUpdateState.Error(msg, manual = true)
-                    onFinishedToast?.invoke(msg, true)
+                    notifyToast(msg, true)
                 } else {
                     _state.value = OtaUpdateState.Idle
                 }
@@ -299,11 +352,7 @@ object GitHubUpdateManager {
             else -> null
         }
         if (release != null) {
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_DISMISSED_TAG, release.tagName)
-                .putLong(KEY_DISMISSED_AT, System.currentTimeMillis())
-                .apply()
+            dismissedTagInSession = release.tagName
             _state.value = OtaUpdateState.UpdateAvailable(release = release, showDialog = false)
         } else {
             _state.value = OtaUpdateState.Idle
@@ -408,7 +457,9 @@ object GitHubUpdateManager {
                     apkFilePath = targetApk.absolutePath,
                     needsInstallPermissionHint = installResult == InstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION
                 )
-                onInstallResult(installResult)
+                withContext(Dispatchers.Main) {
+                    onInstallResult(installResult)
+                }
             } catch (_: CancellationException) {
                 runCatching { if (tempApk.exists()) tempApk.delete() }
                 _state.value = OtaUpdateState.UpdateAvailable(release = release, showDialog = true)
@@ -419,7 +470,9 @@ object GitHubUpdateManager {
                     manual = true,
                     release = release
                 )
-                onInstallResult(InstallLaunchResult.ERROR)
+                withContext(Dispatchers.Main) {
+                    onInstallResult(InstallLaunchResult.ERROR)
+                }
             } finally {
                 runCatching { conn?.disconnect() }
                 downloadJob = null
@@ -483,6 +536,7 @@ object GitHubUpdateManager {
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 instanceFollowRedirects = false
+                useCaches = false
                 setRequestProperty("User-Agent", "PocketManager-Android/${BuildConfig.VERSION_NAME}")
                 setRequestProperty("Accept", "application/octet-stream, */*")
             }
@@ -506,16 +560,39 @@ object GitHubUpdateManager {
         throw IllegalStateException("Too many redirects while downloading APK")
     }
 
-    private fun normalizeVersionString(tag: String): String {
-        return tag.trim().removePrefix("v").removePrefix("V").trim()
+    /**
+     * Strips leading `"v"`, `"V"`, or tag prefixes (e.g. `"release-v1.2.0"` -> `"1.2.0"`).
+     */
+    internal fun normalizeVersionString(tag: String): String {
+        val trimmed = tag.trim()
+        val firstDigitIdx = trimmed.indexOfFirst { it.isDigit() }
+        if (firstDigitIdx < 0) return trimmed.removePrefix("v").removePrefix("V").trim()
+        return trimmed.substring(firstDigitIdx).trim()
     }
 
-    private fun parseVersionParts(version: String): List<Int> {
-        return Regex("""\d+""").findAll(version).mapNotNull { it.value.toIntOrNull() }.toList()
+    /**
+     * Extracts numeric semantic version components from the core version segment
+     * (e.g., `"v1.2.15"` -> `[1, 2, 15]`, `"1.2.0-beta.1"` -> `[1, 2, 0]`).
+     */
+    internal fun parseSemanticVersionParts(version: String): List<Int> {
+        val normalized = normalizeVersionString(version)
+        val coreSegment = Regex("""^\d+(?:\.\d+)*""").find(normalized)?.value
+            ?: return Regex("""\d+""").findAll(normalized).mapNotNull { it.value.toIntOrNull() }.toList()
+        return coreSegment.split(".").mapNotNull { it.toIntOrNull() }
     }
 
-    private fun extractBuildNumber(cleanVersion: String): Int {
-        val parts = parseVersionParts(cleanVersion)
+    /**
+     * Parses explicit Android versionCode / Build number from release notes or title
+     * (e.g., `"Build #116"` or `"versionCode: 116"`).
+     */
+    internal fun extractExplicitBuildCode(releaseName: String, releaseBody: String): Int? {
+        val combined = "$releaseName\n$releaseBody"
+        val match = Regex("""(?i)(?:build\s*#|versionCode\s*[:=#]?\s*)(\d+)""").find(combined)
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
+
+    private fun extractFallbackBuildNumber(cleanVersion: String): Int {
+        val parts = parseSemanticVersionParts(cleanVersion)
         return when {
             parts.size >= 3 -> parts[2]
             parts.size == 1 -> parts[0]
@@ -523,14 +600,18 @@ object GitHubUpdateManager {
         }
     }
 
+    /**
+     * Semantically compares remote release tag against installed app version (stripping any
+     * leading `"v"` prefix) and falls back to explicit `versionCode` comparison on ties.
+     */
     internal fun isRemoteVersionNewer(
         remoteVersion: String,
-        remoteBuildCode: Int,
+        remoteExplicitBuildCode: Int?,
         installedVersion: String,
         installedBuildCode: Int
     ): Boolean {
-        val remoteParts = parseVersionParts(remoteVersion)
-        val localParts = parseVersionParts(installedVersion)
+        val remoteParts = parseSemanticVersionParts(remoteVersion)
+        val localParts = parseSemanticVersionParts(installedVersion)
         val maxLen = maxOf(remoteParts.size, localParts.size)
         for (i in 0 until maxLen) {
             val r = remoteParts.getOrElse(i) { 0 }
@@ -538,6 +619,6 @@ object GitHubUpdateManager {
             if (r > l) return true
             if (r < l) return false
         }
-        return remoteBuildCode > installedBuildCode
+        return remoteExplicitBuildCode != null && remoteExplicitBuildCode > installedBuildCode
     }
 }

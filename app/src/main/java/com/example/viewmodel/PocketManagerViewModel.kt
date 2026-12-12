@@ -122,8 +122,8 @@ enum class SettingsSection(
         subtitle = "Selectively clear individual modules or run a full factory reset"
     ),
     ABOUT_UPDATES(
-        title = "About & App Updates",
-        subtitle = "Installed version, GitHub Releases in-app OTA updater & local privacy overview"
+        title = "App Updates & About",
+        subtitle = "Installed version, Package ID, GitHub Releases OTA updater & privacy overview"
     )
 }
 

@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.onAppForegrounded(this)
+        GitHubUpdateManager.checkForUpdatesOnStartup(this)
     }
 
     override fun onStop() {
