@@ -3,16 +3,22 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,11 +26,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.AccountBalance
+import com.example.domain.CustomDropdownKeys
 import com.example.domain.FormatUtils
 import com.example.ui.components.*
 import com.example.ui.theme.PlusJakartaFontFamily
@@ -35,11 +45,288 @@ import com.example.ui.theme.parseHexColor
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.QuickMode
+import java.util.Date
 import kotlin.math.max
 
 private val ACCOUNT_COLORS = listOf("#0b6b54", "#e2574c", "#e8a33d", "#7c3aed", "#0e7490", "#2b5049", "#be123c", "#1d4ed8")
 private val ACCOUNT_ICONS = listOf("wallet", "banknote", "landmark", "smartphone", "credit-card")
 private val ACCOUNT_TYPES = listOf("cash", "bank", "mobile", "wallet", "card")
+
+private enum class AccountHistoryFilter(val key: String, val label: String) {
+    ALL("all", "All"),
+    MONEY_IN("in", "Money In"),
+    MONEY_OUT("out", "Money Out"),
+    TRANSFERS("transfers", "Transfers")
+}
+
+private data class AccountLedgerItem(
+    val key: String,
+    val date: String,
+    val sortTimestamp: Long,
+    val title: String,
+    val subtitle: String,
+    val note: String?,
+    val badge: String,
+    val badgeTone: BadgeTone,
+    val amount: Double,
+    val isCredit: Boolean,
+    val isTransfer: Boolean,
+    val iconName: String,
+    val accentHex: String
+)
+
+private fun buildAccountLedgerItems(
+    accountId: Int,
+    state: AppUiState
+): List<AccountLedgerItem> {
+    val items = ArrayList<AccountLedgerItem>()
+
+    // 1. Standard Transactions & Transfers
+    state.txs.forEach { t ->
+        when (t.type) {
+            "income" -> if (t.accountId == accountId) {
+                val subParts = listOfNotNull(
+                    t.parentName?.takeIf { it.isNotBlank() && it != t.categoryName },
+                    t.personName?.takeIf { it.isNotBlank() } ?: t.party?.takeIf { it.isNotBlank() }
+                )
+                items.add(
+                    AccountLedgerItem(
+                        key = "tx_inc_${t.id}",
+                        date = t.date,
+                        sortTimestamp = t.entity.createdAt,
+                        title = t.categoryName ?: t.party ?: "Income",
+                        subtitle = subParts.joinToString(" · "),
+                        note = t.note?.takeIf { it.isNotBlank() },
+                        badge = "Income",
+                        badgeTone = BadgeTone.GOOD,
+                        amount = t.amount,
+                        isCredit = true,
+                        isTransfer = false,
+                        iconName = t.categoryIcon.ifBlank { "arrow-down-left" },
+                        accentHex = t.categoryColor.ifBlank { "#0b6b54" }
+                    )
+                )
+            }
+
+            "expense" -> if (t.accountId == accountId) {
+                val subParts = listOfNotNull(
+                    t.parentName?.takeIf { it.isNotBlank() && it != t.categoryName },
+                    t.personName?.takeIf { it.isNotBlank() } ?: t.party?.takeIf { it.isNotBlank() }
+                )
+                items.add(
+                    AccountLedgerItem(
+                        key = "tx_exp_${t.id}",
+                        date = t.date,
+                        sortTimestamp = t.entity.createdAt,
+                        title = t.categoryName ?: t.party ?: "Expense",
+                        subtitle = subParts.joinToString(" · "),
+                        note = t.note?.takeIf { it.isNotBlank() },
+                        badge = "Expense",
+                        badgeTone = BadgeTone.BAD,
+                        amount = t.amount,
+                        isCredit = false,
+                        isTransfer = false,
+                        iconName = t.categoryIcon.ifBlank { "arrow-up-right" },
+                        accentHex = t.categoryColor.ifBlank { "#e2574c" }
+                    )
+                )
+            }
+
+            else -> {
+                if (t.accountId == accountId) {
+                    items.add(
+                        AccountLedgerItem(
+                            key = "tx_tr_out_${t.id}",
+                            date = t.date,
+                            sortTimestamp = t.entity.createdAt,
+                            title = "Transfer to ${t.toAccountName ?: "Account"}",
+                            subtitle = listOfNotNull(
+                                t.personName?.takeIf { it.isNotBlank() } ?: t.party?.takeIf { it.isNotBlank() }
+                            ).joinToString(" · "),
+                            note = t.note?.takeIf { it.isNotBlank() },
+                            badge = "Transfer Out",
+                            badgeTone = BadgeTone.WARN,
+                            amount = t.amount,
+                            isCredit = false,
+                            isTransfer = true,
+                            iconName = "arrow-left-right",
+                            accentHex = "#0e7490"
+                        )
+                    )
+                }
+                if (t.toAccountId == accountId) {
+                    items.add(
+                        AccountLedgerItem(
+                            key = "tx_tr_in_${t.id}",
+                            date = t.date,
+                            sortTimestamp = t.entity.createdAt,
+                            title = "Transfer from ${t.accountName ?: "Account"}",
+                            subtitle = listOfNotNull(
+                                t.personName?.takeIf { it.isNotBlank() } ?: t.party?.takeIf { it.isNotBlank() }
+                            ).joinToString(" · "),
+                            note = t.note?.takeIf { it.isNotBlank() },
+                            badge = "Transfer In",
+                            badgeTone = BadgeTone.BRAND,
+                            amount = t.amount,
+                            isCredit = true,
+                            isTransfer = true,
+                            iconName = "arrow-left-right",
+                            accentHex = "#0b6b54"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    // 2. Goal Deposits & Withdrawals
+    state.goals.forEach { goal ->
+        goal.txns.forEach { g ->
+            if (g.type == "deposit" && g.entity.fromAccountId == accountId) {
+                items.add(
+                    AccountLedgerItem(
+                        key = "goal_dep_${g.id}",
+                        date = g.date,
+                        sortTimestamp = g.entity.createdAt,
+                        title = "Goal Deposit · ${goal.name}",
+                        subtitle = "Savings goal contribution",
+                        note = g.note?.takeIf { it.isNotBlank() },
+                        badge = "Goal Deposit",
+                        badgeTone = BadgeTone.WARN,
+                        amount = g.amount,
+                        isCredit = false,
+                        isTransfer = false,
+                        iconName = goal.icon.ifBlank { "target" },
+                        accentHex = goal.color.ifBlank { "#b45309" }
+                    )
+                )
+            } else if (g.type == "withdraw" && g.entity.toAccountId == accountId) {
+                items.add(
+                    AccountLedgerItem(
+                        key = "goal_wd_${g.id}",
+                        date = g.date,
+                        sortTimestamp = g.entity.createdAt,
+                        title = "Goal Withdrawal · ${goal.name}",
+                        subtitle = "Returned from savings goal",
+                        note = g.note?.takeIf { it.isNotBlank() },
+                        badge = "Goal Withdraw",
+                        badgeTone = BadgeTone.GOOD,
+                        amount = g.amount,
+                        isCredit = true,
+                        isTransfer = false,
+                        iconName = goal.icon.ifBlank { "target" },
+                        accentHex = "#0b6b54"
+                    )
+                )
+            }
+        }
+    }
+
+    // 3. Debts (Initial Disbursement + Debt Settlements)
+    state.debts.forEach { debt ->
+        if (debt.affectAccountBalance && debt.accountId == accountId) {
+            val debtDate = FormatUtils.todayStr(Date(debt.entity.createdAt))
+            val isReceivable = debt.kind == "receivable"
+            items.add(
+                AccountLedgerItem(
+                    key = "debt_init_${debt.id}",
+                    date = debtDate,
+                    sortTimestamp = debt.entity.createdAt,
+                    title = if (isReceivable) "Lent to ${debt.partyName}" else "Borrowed from ${debt.partyName}",
+                    subtitle = if (isReceivable) "Receivable created" else "Payable recorded",
+                    note = debt.reason?.takeIf { it.isNotBlank() },
+                    badge = if (isReceivable) "Lent" else "Borrowed",
+                    badgeTone = if (isReceivable) BadgeTone.BAD else BadgeTone.GOOD,
+                    amount = debt.amount,
+                    isCredit = !isReceivable,
+                    isTransfer = false,
+                    iconName = "hand-coins",
+                    accentHex = if (isReceivable) "#e2574c" else "#0b6b54"
+                )
+            )
+        }
+        debt.payments.forEach { p ->
+            if (p.entity.accountId == accountId) {
+                val isReceivable = debt.kind == "receivable"
+                items.add(
+                    AccountLedgerItem(
+                        key = "debt_pay_${p.id}",
+                        date = p.date,
+                        sortTimestamp = 0L,
+                        title = if (isReceivable) "Debt Collected · ${debt.partyName}" else "Debt Repaid · ${debt.partyName}",
+                        subtitle = "Via ${p.method.uppercase()}",
+                        note = p.note?.takeIf { it.isNotBlank() },
+                        badge = "Debt Settlement",
+                        badgeTone = if (isReceivable) BadgeTone.GOOD else BadgeTone.BAD,
+                        amount = p.amount,
+                        isCredit = isReceivable,
+                        isTransfer = false,
+                        iconName = "hand-coins",
+                        accentHex = if (isReceivable) "#0b6b54" else "#e2574c"
+                    )
+                )
+            }
+        }
+    }
+
+    // 4. Split Group Expenses & Settlements
+    state.groups.forEach { group ->
+        group.expenses.forEach { ge ->
+            if (ge.entity.accountId == accountId) {
+                val subParts = listOfNotNull(
+                    group.name,
+                    ge.categoryName?.takeIf { it.isNotBlank() },
+                    ge.paidByName?.takeIf { it.isNotBlank() }?.let { "Paid by $it" }
+                )
+                items.add(
+                    AccountLedgerItem(
+                        key = "grp_exp_${ge.id}",
+                        date = ge.date,
+                        sortTimestamp = ge.entity.createdAt,
+                        title = ge.title,
+                        subtitle = subParts.joinToString(" · "),
+                        note = ge.note?.takeIf { it.isNotBlank() },
+                        badge = "Split Expense",
+                        badgeTone = BadgeTone.BAD,
+                        amount = ge.amount,
+                        isCredit = false,
+                        isTransfer = false,
+                        iconName = "users",
+                        accentHex = "#7c3aed"
+                    )
+                )
+            }
+        }
+        group.settlements.forEach { s ->
+            if (s.entity.accountId == accountId) {
+                val isReceived = s.direction == "received"
+                items.add(
+                    AccountLedgerItem(
+                        key = "grp_stl_${s.id}",
+                        date = s.date,
+                        sortTimestamp = 0L,
+                        title = if (isReceived) "Split Received · ${s.participantName}" else "Split Paid · ${s.participantName}",
+                        subtitle = "${group.name} · ${s.method.uppercase()}",
+                        note = s.entity.note?.takeIf { it.isNotBlank() },
+                        badge = "Split Settlement",
+                        badgeTone = if (isReceived) BadgeTone.GOOD else BadgeTone.BAD,
+                        amount = s.amount,
+                        isCredit = isReceived,
+                        isTransfer = false,
+                        iconName = "users",
+                        accentHex = if (isReceived) "#0b6b54" else "#e2574c"
+                    )
+                )
+            }
+        }
+    }
+
+    return items.sortedWith(
+        compareByDescending<AccountLedgerItem> { it.date }
+            .thenByDescending { it.sortTimestamp }
+            .thenByDescending { it.key }
+    )
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -56,6 +343,11 @@ fun AccountsScreen(
     var openingBalance by remember { mutableStateOf("") }
     var color by remember { mutableStateOf("#0b6b54") }
     var icon by remember { mutableStateOf("smartphone") }
+    var selectedHistoryAccountId by remember { mutableStateOf<Int?>(null) }
+
+    val selectedHistoryAccount = remember(state.accounts, selectedHistoryAccountId) {
+        selectedHistoryAccountId?.let { id -> state.accounts.find { it.id == id } }
+    }
 
     val total = state.accounts.sumOf { it.balance }
     val monthIn = state.accounts.sumOf { it.monthIn }
@@ -138,10 +430,16 @@ fun AccountsScreen(
         // Account cards
         state.accounts.forEach { a ->
             val share = if (total > 0) (max(0.0, a.balance) / maxPositive) * 100.0 else 0.0
-            val count = state.txs.count { it.accountId == a.id || it.toAccountId == a.id }
+            val count = remember(a.id, state.txs, state.goals, state.debts, state.groups) {
+                buildAccountLedgerItems(a.id, state).size
+            }
             val accColor = parseHexColor(a.color)
 
-            Panel(padded = false) {
+            Panel(
+                modifier = Modifier.testTag("account_card_${a.id}"),
+                padded = false,
+                onClick = { selectedHistoryAccountId = a.id }
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -179,7 +477,7 @@ fun AccountsScreen(
                                     fontSize = 15.sp,
                                     color = c.ink900
                                 )
-                                val typeLabel = FormatUtils.ACCOUNT_TYPE_LABEL[a.type] ?: a.type
+                                val typeLabel = FormatUtils.accountTypeLabel(a.type)
                                 Text(
                                     text = if (!a.institution.isNullOrBlank()) "$typeLabel · ${a.institution}" else typeLabel,
                                     fontFamily = PlusJakartaFontFamily,
@@ -188,11 +486,26 @@ fun AccountsScreen(
                                 )
                             }
                         }
-                        Row {
-                            IconButton(onClick = { openEdit(a) }, modifier = Modifier.size(32.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            IconButton(
+                                onClick = { openEdit(a) },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("edit_account_${a.id}")
+                            ) {
                                 Icon(Icons.Default.Edit, contentDescription = "Edit account", tint = c.ink600, modifier = Modifier.size(16.dp))
                             }
-                            IconButton(onClick = { viewModel.deleteAccount(a.id) }, modifier = Modifier.size(32.dp)) {
+                            IconButton(
+                                onClick = {
+                                    if (selectedHistoryAccountId == a.id) {
+                                        selectedHistoryAccountId = null
+                                    }
+                                    viewModel.deleteAccount(a.id)
+                                },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("delete_account_${a.id}")
+                            ) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete account", tint = c.coral, modifier = Modifier.size(16.dp))
                             }
                         }
@@ -240,33 +553,29 @@ fun AccountsScreen(
                             color = c.coral
                         )
                     }
-                    PocketBadge(text = "${FormatUtils.bn(count)} Transactions")
-                }
-            }
-        }
-
-        // Account Guide
-        Panel {
-            PanelHead(
-                title = "Account guide",
-                sub = "How balances are calculated",
-                icon = { PocketIco(name = "wallet", tint = c.brand600) }
-            )
-            val rules = listOf(
-                "Opening balance + Income − Expense = Account Balance",
-                "A transfer debits the source account and credits the destination",
-                "A goal deposit lowers the account balance, a withdrawal raises it",
-                "Collecting a receivable credits an account, repaying a debt debits it",
-                "A group expense is deducted from whichever account paid for it"
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                rules.forEach { r ->
-                    WellBox(padding = 10.dp) {
-                        Text(text = "• $r", fontFamily = PlusJakartaFontFamily, fontSize = 12.sp, color = c.ink700)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        PocketBadge(text = "${FormatUtils.bn(count)} Transactions")
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = "View account history",
+                            tint = c.ink600,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
         }
+    }
+
+    if (selectedHistoryAccount != null) {
+        AccountTransactionHistoryDialog(
+            account = selectedHistoryAccount,
+            state = state,
+            onDismiss = { selectedHistoryAccountId = null }
+        )
     }
 
     PocketModal(
@@ -303,10 +612,34 @@ fun AccountsScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Type", modifier = Modifier.weight(1f)) {
-                PocketSelect(
+                val (accountTypeOptions, customAccountTypes) = buildStringDropdownOptions(
+                    standard = FormatUtils.STANDARD_ACCOUNT_TYPES,
+                    customValues = state.settings.customDropdownOptions[CustomDropdownKeys.ACCOUNT_TYPE].orEmpty(),
+                    currentValue = type,
+                    labelResolver = FormatUtils::accountTypeLabel
+                )
+                CustomizableDropdownField(
                     value = type,
                     onValueChange = { type = it },
-                    options = ACCOUNT_TYPES.map { SelectOption(it, FormatUtils.ACCOUNT_TYPE_LABEL[it] ?: it) }
+                    options = accountTypeOptions,
+                    customValues = customAccountTypes,
+                    onDeleteCustomOption = { removed ->
+                        viewModel.removeCustomDropdownOption(CustomDropdownKeys.ACCOUNT_TYPE, removed)
+                        if (type.equals(removed, ignoreCase = true)) {
+                            type = "bank_savings"
+                        }
+                    },
+                    addActionLabel = "+ Add Custom",
+                    addDialogTitle = "Add Account Type",
+                    addDialogSubtitle = "Save a custom account type for future accounts",
+                    addInputLabel = "Account Type Name",
+                    addInputPlaceholder = "e.g. Demat / Investment, Forex Card",
+                    onAddCustom = { label, _ ->
+                        viewModel.addCustomDropdownOption(CustomDropdownKeys.ACCOUNT_TYPE, label)?.let { created ->
+                            type = created
+                        }
+                    },
+                    testTag = "account_type_dropdown"
                 )
             }
             PocketField(label = "Institution / Note", modifier = Modifier.weight(1f)) {
@@ -352,6 +685,470 @@ fun AccountsScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         PocketIco(name = ic, size = 16.dp, tint = if (icon == ic) c.brand700 else c.ink600)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountTransactionHistoryDialog(
+    account: AccountBalance,
+    state: AppUiState,
+    onDismiss: () -> Unit
+) {
+    val c = PocketTheme.colors
+    val accColor = parseHexColor(account.color)
+    val typeLabel = FormatUtils.ACCOUNT_TYPE_LABEL[account.type] ?: account.type
+
+    var activeFilter by remember(account.id) { mutableStateOf(AccountHistoryFilter.ALL) }
+
+    val allItems = remember(account.id, state.txs, state.goals, state.debts, state.groups) {
+        buildAccountLedgerItems(account.id, state)
+    }
+
+    val totalIn = remember(allItems) { allItems.filter { it.isCredit }.sumOf { it.amount } }
+    val totalOut = remember(allItems) { allItems.filter { !it.isCredit }.sumOf { it.amount } }
+    val inCount = remember(allItems) { allItems.count { it.isCredit } }
+    val outCount = remember(allItems) { allItems.count { !it.isCredit } }
+    val transferCount = remember(allItems) { allItems.count { it.isTransfer } }
+
+    val filteredItems = remember(allItems, activeFilter) {
+        when (activeFilter) {
+            AccountHistoryFilter.ALL -> allItems
+            AccountHistoryFilter.MONEY_IN -> allItems.filter { it.isCredit }
+            AccountHistoryFilter.MONEY_OUT -> allItems.filter { !it.isCredit }
+            AccountHistoryFilter.TRANSFERS -> allItems.filter { it.isTransfer }
+        }
+    }
+
+    val groupedByDate = remember(filteredItems) {
+        filteredItems.groupBy { it.date }.entries.toList()
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = c.paper100
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            ) {
+                // Top Bar with Back & Close controls
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(c.paper100)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("account_history_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to Accounts",
+                            tint = c.ink900
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = account.name,
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            color = c.ink900,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (!account.institution.isNullOrBlank()) {
+                                "$typeLabel · ${account.institution}"
+                            } else {
+                                "$typeLabel · Account History"
+                            },
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.5.sp,
+                            color = c.ink600,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("account_history_close_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close account history",
+                            tint = c.ink700
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .weight(1f),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Account Summary Hero Card
+                    item(key = "account_summary_hero") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            Color(0xFF0E2C24),
+                                            Color(0xFF071612),
+                                            accColor.copy(alpha = 0.45f)
+                                        )
+                                    )
+                                )
+                                .border(
+                                    1.dp,
+                                    Color(0xFF4EE0B0).copy(alpha = 0.24f),
+                                    RoundedCornerShape(20.dp)
+                                )
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(accColor)
+                                        .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    PocketIco(name = account.icon, size = 20.dp, tint = Color.White)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "CURRENT BALANCE",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        letterSpacing = 1.1.sp,
+                                        color = Color.White.copy(alpha = 0.68f)
+                                    )
+                                    Text(
+                                        text = FormatUtils.money(account.balance),
+                                        fontFamily = SpaceGroteskFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 28.sp,
+                                        color = Color.White
+                                    )
+                                }
+                                PocketBadge(
+                                    text = "${FormatUtils.bn(allItems.size)} Entries",
+                                    tone = BadgeTone.BRAND
+                                )
+                            }
+
+                            if (account.openingBalance != 0.0) {
+                                Text(
+                                    text = "Opening balance: ${FormatUtils.money(account.openingBalance)}",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 11.sp,
+                                    color = Color.White.copy(alpha = 0.72f)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                                            contentDescription = null,
+                                            tint = Color(0xFF4EE0B0),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "TOTAL MONEY IN",
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 9.5.sp,
+                                            letterSpacing = 0.7.sp,
+                                            color = Color.White.copy(alpha = 0.7f)
+                                        )
+                                    }
+                                    Text(
+                                        text = "+${FormatUtils.money(totalIn)}",
+                                        fontFamily = SpaceGroteskFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.5.sp,
+                                        color = Color(0xFF4EE0B0),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.TrendingDown,
+                                            contentDescription = null,
+                                            tint = Color(0xFFFF8A80),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "TOTAL MONEY OUT",
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 9.5.sp,
+                                            letterSpacing = 0.7.sp,
+                                            color = Color.White.copy(alpha = 0.7f)
+                                        )
+                                    }
+                                    Text(
+                                        text = "−${FormatUtils.money(totalOut)}",
+                                        fontFamily = SpaceGroteskFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.5.sp,
+                                        color = Color(0xFFFF8A80),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Quick Filter Chips
+                    item(key = "account_filter_chips") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AccountHistoryFilter.entries.forEach { filter ->
+                                val selected = activeFilter == filter
+                                val chipCount = when (filter) {
+                                    AccountHistoryFilter.ALL -> allItems.size
+                                    AccountHistoryFilter.MONEY_IN -> inCount
+                                    AccountHistoryFilter.MONEY_OUT -> outCount
+                                    AccountHistoryFilter.TRANSFERS -> transferCount
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (selected) c.brand600 else c.paper50)
+                                        .border(
+                                            1.dp,
+                                            if (selected) c.brand600 else c.ink900.copy(alpha = 0.12f),
+                                            RoundedCornerShape(999.dp)
+                                        )
+                                        .clickable { activeFilter = filter }
+                                        .testTag("account_history_filter_${filter.key}")
+                                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                                ) {
+                                    Text(
+                                        text = "${filter.label} (${FormatUtils.bn(chipCount)})",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        color = if (selected) Color.White else c.ink700
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (filteredItems.isEmpty()) {
+                        item(key = "account_empty_history") {
+                            EmptyStateBox(
+                                title = if (allItems.isEmpty()) {
+                                    "No activity recorded yet"
+                                } else {
+                                    "No matching ${activeFilter.label.lowercase()} entries"
+                                },
+                                sub = if (allItems.isEmpty()) {
+                                    "Transactions, transfers, goal movements, and debt settlements using ${account.name} will appear here."
+                                } else {
+                                    "Switch to All above to see every movement for ${account.name}."
+                                }
+                            )
+                        }
+                    } else {
+                        groupedByDate.forEach { (dateStr, dayEntries) ->
+                            item(key = "date_header_$dateStr") {
+                                val rel = FormatUtils.relativeDay(dateStr)
+                                val formatted = FormatUtils.formatDate(dateStr, withDay = true)
+                                val headerText = if (rel == "Today" || rel == "Yesterday") {
+                                    "$rel · $formatted"
+                                } else {
+                                    formatted
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp, bottom = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = headerText.uppercase(),
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.5.sp,
+                                        letterSpacing = 0.9.sp,
+                                        color = c.ink600
+                                    )
+                                    Text(
+                                        text = "${FormatUtils.bn(dayEntries.size)} ${if (dayEntries.size == 1) "entry" else "entries"}",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 10.5.sp,
+                                        color = c.ink600
+                                    )
+                                }
+                            }
+
+                            items(items = dayEntries, key = { it.key }) { item ->
+                                val itemColor = parseHexColor(item.accentHex)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(c.paper50)
+                                        .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(itemColor.copy(alpha = 0.14f))
+                                            .border(1.dp, itemColor.copy(alpha = 0.28f), RoundedCornerShape(11.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        PocketIco(
+                                            name = item.iconName,
+                                            size = 18.dp,
+                                            tint = itemColor
+                                        )
+                                    }
+
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            fontFamily = SoraFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp,
+                                            color = c.ink900,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            PocketBadge(text = item.badge, tone = item.badgeTone)
+                                            if (item.subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = item.subtitle,
+                                                    fontFamily = PlusJakartaFontFamily,
+                                                    fontSize = 11.sp,
+                                                    color = c.ink600,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        if (!item.note.isNullOrBlank()) {
+                                            Text(
+                                                text = item.note,
+                                                fontFamily = PlusJakartaFontFamily,
+                                                fontSize = 11.sp,
+                                                color = c.ink600,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    Column(
+                                        horizontalAlignment = Alignment.End,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "${if (item.isCredit) "+" else "−"}${FormatUtils.money(item.amount)}",
+                                            fontFamily = SpaceGroteskFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                            color = if (item.isCredit) c.brand600 else c.coral
+                                        )
+                                        Text(
+                                            text = FormatUtils.shortDate(item.date),
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontSize = 10.sp,
+                                            color = c.ink600
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "history_bottom_spacer") {
+                        Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
             }

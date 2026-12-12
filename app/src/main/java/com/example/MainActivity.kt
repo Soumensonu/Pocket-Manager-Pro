@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -104,7 +105,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations) {
-            viewModel.lockAppNow()
+            viewModel.onAppBackgrounded()
         }
     }
 }
@@ -139,6 +140,8 @@ fun PocketManagerShell(
     val c = PocketTheme.colors
     val context = LocalContext.current
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
+    val activeSettingsSection by viewModel.activeSettingsSection.collectAsStateWithLifecycle()
+    val isInSettingsSubPage = currentScreen == AppScreen.SETTINGS && activeSettingsSection != null
     val dockScreens by viewModel.bottomDockScreens.collectAsStateWithLifecycle()
     val customizeDockOpen by viewModel.customizeDockModalOpen.collectAsStateWithLifecycle()
     val canGoBack by viewModel.canNavigateBack.collectAsStateWithLifecycle()
@@ -166,7 +169,7 @@ fun PocketManagerShell(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
-    BackHandler(enabled = drawerState.isOpen || canGoBack || currentScreen != AppScreen.DASHBOARD) {
+    BackHandler(enabled = drawerState.isOpen || isInSettingsSubPage || canGoBack || currentScreen != AppScreen.DASHBOARD) {
         if (drawerState.isOpen) {
             scope.launch { drawerState.close() }
         } else {
@@ -234,19 +237,27 @@ fun PocketManagerShell(
                     containerColor = c.paper100,
                     contentWindowInsets = WindowInsets.safeDrawing,
                     topBar = {
-                        TopAppBarHeader(
-                            currentScreen = currentScreen,
-                            state = state,
-                            showMenuButton = !isExpandedScreen,
-                            onOpenDrawer = { scope.launch { drawerState.open() } },
-                            onNavigate = { viewModel.navigateTo(it) },
-                            onOpenSearch = { viewModel.openGlobalSearch() },
-                            onOpenNotifications = { viewModel.openNotificationCenter() },
-                            onOpenQuickAdd = { viewModel.openQuickAdd(QuickMode.EXPENSE) }
-                        )
+                        val subPage = activeSettingsSection
+                        if (currentScreen == AppScreen.SETTINGS && subPage != null) {
+                            SettingsSubPageTopBar(
+                                section = subPage,
+                                onBack = { viewModel.closeSettingsSection() }
+                            )
+                        } else {
+                            TopAppBarHeader(
+                                currentScreen = currentScreen,
+                                state = state,
+                                showMenuButton = !isExpandedScreen,
+                                onOpenDrawer = { scope.launch { drawerState.open() } },
+                                onNavigate = { viewModel.navigateTo(it) },
+                                onOpenSearch = { viewModel.openGlobalSearch() },
+                                onOpenNotifications = { viewModel.openNotificationCenter() },
+                                onOpenQuickAdd = { viewModel.openQuickAdd(QuickMode.EXPENSE) }
+                            )
+                        }
                     },
                     bottomBar = {
-                        if (!isExpandedScreen) {
+                        if (!isExpandedScreen && !isInSettingsSubPage) {
                             BottomNavigationDock(
                                 dockScreens = dockScreens,
                                 currentScreen = currentScreen,
@@ -267,7 +278,7 @@ fun PocketManagerShell(
                                 .padding(innerPadding)
                         ) {
                             val scrollState = rememberScrollState()
-                            LaunchedEffect(currentScreen) {
+                            LaunchedEffect(currentScreen, activeSettingsSection) {
                                 scrollState.scrollTo(0)
                             }
 
@@ -380,6 +391,68 @@ fun PocketManagerShell(
                 }
             )
         }
+    }
+}
+
+@Composable
+private fun SettingsSubPageTopBar(
+    section: SettingsSection,
+    onBack: () -> Unit
+) {
+    val c = PocketTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(c.paper100.copy(alpha = 0.96f))
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("settings_subpage_back_button")
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Brush.verticalGradient(listOf(c.paper50, c.paper200)))
+                    .border(1.dp, c.ink900.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to Settings",
+                    tint = c.ink900,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "SETTINGS",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.5.sp,
+                    letterSpacing = 1.2.sp,
+                    color = c.brand600,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = section.title,
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = c.ink900,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
     }
 }
 

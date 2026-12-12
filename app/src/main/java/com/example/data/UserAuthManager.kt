@@ -13,6 +13,22 @@ import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 
+enum class AppLockTimeout(
+    val seconds: Int,
+    val label: String,
+    val shortLabel: String
+) {
+    IMMEDIATELY(0, "Immediately", "Immediate"),
+    SECONDS_30(30, "30 Seconds", "30 sec"),
+    MINUTE_1(60, "1 Minute", "1 min"),
+    MINUTES_5(300, "5 Minutes", "5 min");
+
+    companion object {
+        fun fromSeconds(seconds: Int): AppLockTimeout =
+            entries.firstOrNull { it.seconds == seconds } ?: SECONDS_30
+    }
+}
+
 data class UserAuthState(
     val isRegistered: Boolean = false,
     val userName: String = "",
@@ -21,6 +37,7 @@ data class UserAuthState(
     val appLockEnabled: Boolean = false,
     val securityPin: String = "",
     val biometricEnabled: Boolean = true,
+    val appLockTimeoutSeconds: Int = AppLockTimeout.SECONDS_30.seconds,
     val lastBackupSentAt: String = "",
     val lastDriveBackupAt: String = "",
     val isGoogleConnected: Boolean = false,
@@ -30,6 +47,9 @@ data class UserAuthState(
 ) {
     val hasValidPin: Boolean
         get() = securityPin.length == 4 && securityPin.all { it.isDigit() }
+
+    val appLockTimeout: AppLockTimeout
+        get() = AppLockTimeout.fromSeconds(appLockTimeoutSeconds)
 }
 
 class UserAuthManager private constructor(private val appContext: Context) {
@@ -49,6 +69,7 @@ class UserAuthManager private constructor(private val appContext: Context) {
             appLockEnabled = lockEnabled,
             securityPin = pin,
             biometricEnabled = prefs.getBoolean(KEY_BIOMETRIC_ENABLED, true),
+            appLockTimeoutSeconds = prefs.getInt(KEY_APP_LOCK_TIMEOUT_SECONDS, AppLockTimeout.SECONDS_30.seconds),
             lastBackupSentAt = prefs.getString(KEY_LAST_BACKUP_SENT_AT, "").orEmpty(),
             lastDriveBackupAt = prefs.getString(KEY_LAST_DRIVE_BACKUP_AT, "").orEmpty(),
             isGoogleConnected = gConnected,
@@ -204,6 +225,27 @@ class UserAuthManager private constructor(private val appContext: Context) {
     }
 
     @Synchronized
+    fun setAppLockTimeoutSeconds(seconds: Int): UserAuthState {
+        val valid = AppLockTimeout.fromSeconds(seconds).seconds
+        prefs.edit()
+            .putInt(KEY_APP_LOCK_TIMEOUT_SECONDS, valid)
+            .apply()
+        return getAuthState()
+    }
+
+    @Synchronized
+    fun setLastBackgroundedTimestamp(timestampMs: Long) {
+        prefs.edit()
+            .putLong(KEY_LAST_BACKGROUNDED_MS, timestampMs)
+            .apply()
+    }
+
+    @Synchronized
+    fun getLastBackgroundedTimestamp(): Long {
+        return prefs.getLong(KEY_LAST_BACKGROUNDED_MS, 0L)
+    }
+
+    @Synchronized
     fun verifyPin(inputPin: String): Boolean {
         val saved = prefs.getString(KEY_SECURITY_PIN, "").orEmpty()
         return saved.length == 4 && saved == inputPin.trim()
@@ -218,6 +260,8 @@ class UserAuthManager private constructor(private val appContext: Context) {
         private const val KEY_APP_LOCK_ENABLED = "app_lock_enabled"
         private const val KEY_SECURITY_PIN = "security_pin"
         private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
+        private const val KEY_APP_LOCK_TIMEOUT_SECONDS = "app_lock_timeout_seconds"
+        private const val KEY_LAST_BACKGROUNDED_MS = "last_backgrounded_ms"
         private const val KEY_LAST_BACKUP_SENT_AT = "last_backup_sent_at"
         private const val KEY_LAST_DRIVE_BACKUP_AT = "last_drive_backup_at"
         private const val KEY_IS_GOOGLE_CONNECTED = "is_google_connected"

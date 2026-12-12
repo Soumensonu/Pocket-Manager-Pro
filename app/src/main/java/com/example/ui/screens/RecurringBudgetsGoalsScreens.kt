@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.BudgetDetail
+import com.example.domain.CustomDropdownKeys
 import com.example.domain.FinanceEngine
 import com.example.domain.FormatUtils
 import com.example.domain.GoalDetail
@@ -321,10 +322,34 @@ fun RecurringScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Type", modifier = Modifier.weight(1f)) {
-                PocketSelect(
+                val (recurringOptions, customRecurring) = buildStringDropdownOptions(
+                    standard = FormatUtils.RECURRING_KIND_LABEL.toList(),
+                    customValues = state.settings.customDropdownOptions[CustomDropdownKeys.RECURRING_TYPE].orEmpty(),
+                    currentValue = kind,
+                    labelResolver = FormatUtils::recurringKindLabel
+                )
+                CustomizableDropdownField(
                     value = kind,
                     onValueChange = { kind = it },
-                    options = FormatUtils.RECURRING_KIND_LABEL.map { (k, v) -> SelectOption(k, v) }
+                    options = recurringOptions,
+                    customValues = customRecurring,
+                    onDeleteCustomOption = { removed ->
+                        viewModel.removeCustomDropdownOption(CustomDropdownKeys.RECURRING_TYPE, removed)
+                        if (kind.equals(removed, ignoreCase = true)) {
+                            kind = "subscription"
+                        }
+                    },
+                    addActionLabel = "+ Add Custom",
+                    addDialogTitle = "Add Recurring Payment Type",
+                    addDialogSubtitle = "Saved for all future recurring bills & subscriptions",
+                    addInputLabel = "Payment Type Name",
+                    addInputPlaceholder = "e.g. Gym Membership, Society Dues",
+                    onAddCustom = { label, _ ->
+                        viewModel.addCustomDropdownOption(CustomDropdownKeys.RECURRING_TYPE, label)?.let { created ->
+                            kind = created
+                        }
+                    },
+                    testTag = "recurring_type_dropdown"
                 )
             }
             PocketField(label = "Amount", modifier = Modifier.weight(1f)) {
@@ -694,7 +719,7 @@ fun BudgetsScreen(
                 )
             }
             PocketField(label = "Main category", modifier = Modifier.weight(1f)) {
-                PocketSelect(
+                CustomizableDropdownField(
                     value = bCategoryId,
                     onValueChange = { newCatId ->
                         bCategoryId = newCatId
@@ -703,7 +728,24 @@ fun BudgetsScreen(
                             PocketManagerViewModel.BudgetItemInput(it.name, it.id, 0.0)
                         } ?: emptyList()
                     },
-                    options = expenseCats.map { SelectOption<Int?>(it.id, it.name) }
+                    options = expenseCats.map { SelectOption<Int?>(it.id, it.name) },
+                    placeholder = "Select category",
+                    addActionLabel = "+ Add Custom",
+                    addDialogTitle = "Add Expense Category",
+                    addDialogSubtitle = "Creates a new expense category and selects it for this budget",
+                    addInputLabel = "Category Name",
+                    addInputPlaceholder = "e.g. Festival Shopping, Home Renovation",
+                    onAddCustom = { catName, _ ->
+                        viewModel.addQuickCategory(
+                            name = catName,
+                            kind = "expense",
+                            parentId = null
+                        ) { newCatId ->
+                            bCategoryId = newCatId
+                            bItems = emptyList()
+                        }
+                    },
+                    testTag = "budget_category_dropdown"
                 )
             }
         }
@@ -807,6 +849,7 @@ fun GoalsScreen(
     var gColor by remember { mutableStateOf("#b45309") }
     var gIcon by remember { mutableStateOf("target") }
     var gPlan by remember { mutableStateOf("goal_spend") }
+    var gCategory by remember { mutableStateOf("Emergency Fund") }
     var gInitDep by remember { mutableStateOf("") }
     var gFromAcc by remember { mutableStateOf<Int?>(null) }
     var gNote by remember { mutableStateOf("") }
@@ -841,7 +884,7 @@ fun GoalsScreen(
                 testTag = "new_goal_button",
                 onClick = {
                     gName = ""; gTarget = ""; gDeadline = FormatUtils.addDays(FormatUtils.todayStr(), 90)
-                    gColor = "#b45309"; gIcon = "target"; gPlan = "goal_spend"
+                    gColor = "#b45309"; gIcon = "target"; gPlan = "goal_spend"; gCategory = "Emergency Fund"
                     gInitDep = ""; gFromAcc = state.accounts.firstOrNull()?.id; gNote = ""
                     createOpen = true
                 }
@@ -1189,6 +1232,13 @@ fun GoalsScreen(
                         viewModel.showToast("Please enter a valid deadline date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
                         return@PocketBtn
                     }
+                    val combinedNote = buildString {
+                        if (gCategory.isNotBlank()) append("Category: $gCategory")
+                        if (gNote.isNotBlank()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(gNote.trim())
+                        }
+                    }
                     viewModel.createGoal(
                         name = gName,
                         targetAmount = gTarget.toDoubleOrNull() ?: 0.0,
@@ -1196,7 +1246,7 @@ fun GoalsScreen(
                         color = gColor,
                         icon = gIcon,
                         fulfillmentPlan = gPlan,
-                        note = gNote,
+                        note = combinedNote,
                         initialDeposit = gInitDep.toDoubleOrNull() ?: 0.0,
                         fromAccountId = gFromAcc
                     )
@@ -1218,6 +1268,36 @@ fun GoalsScreen(
                 PocketMoneyInput(value = gTarget, onValueChange = { gTarget = it })
             }
         }
+        PocketField(label = "Goal category / type") {
+            val (goalCatOptions, customGoalCats) = buildStringDropdownOptions(
+                standard = FormatUtils.STANDARD_GOAL_CATEGORIES.map { it to it },
+                customValues = state.settings.customDropdownOptions[CustomDropdownKeys.GOAL_CATEGORY].orEmpty(),
+                currentValue = gCategory
+            )
+            CustomizableDropdownField(
+                value = gCategory,
+                onValueChange = { gCategory = it },
+                options = goalCatOptions,
+                customValues = customGoalCats,
+                onDeleteCustomOption = { removed ->
+                    viewModel.removeCustomDropdownOption(CustomDropdownKeys.GOAL_CATEGORY, removed)
+                    if (gCategory.equals(removed, ignoreCase = true)) {
+                        gCategory = "Emergency Fund"
+                    }
+                },
+                addActionLabel = "+ Add Custom",
+                addDialogTitle = "Add Goal Category",
+                addDialogSubtitle = "Save a custom savings goal category for reuse",
+                addInputLabel = "Category Name",
+                addInputPlaceholder = "e.g. Startup Fund, Parents' Gift",
+                onAddCustom = { label, _ ->
+                    viewModel.addCustomDropdownOption(CustomDropdownKeys.GOAL_CATEGORY, label)?.let { created ->
+                        gCategory = created
+                    }
+                },
+                testTag = "goal_category_dropdown"
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Deadline (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
                 PocketDateInput(
@@ -1226,10 +1306,34 @@ fun GoalsScreen(
                 )
             }
             PocketField(label = "When goal is met", modifier = Modifier.weight(1f)) {
-                PocketSelect(
+                val (planOptions, customPlans) = buildStringDropdownOptions(
+                    standard = FormatUtils.FULFILLMENT_LABEL.toList(),
+                    customValues = state.settings.customDropdownOptions[CustomDropdownKeys.GOAL_FULFILLMENT].orEmpty(),
+                    currentValue = gPlan,
+                    labelResolver = FormatUtils::fulfillmentLabel
+                )
+                CustomizableDropdownField(
                     value = gPlan,
                     onValueChange = { gPlan = it },
-                    options = FormatUtils.FULFILLMENT_LABEL.map { (k, v) -> SelectOption(k, v) }
+                    options = planOptions,
+                    customValues = customPlans,
+                    onDeleteCustomOption = { removed ->
+                        viewModel.removeCustomDropdownOption(CustomDropdownKeys.GOAL_FULFILLMENT, removed)
+                        if (gPlan.equals(removed, ignoreCase = true)) {
+                            gPlan = "goal_spend"
+                        }
+                    },
+                    addActionLabel = "+ Add Custom",
+                    addDialogTitle = "Add Fulfillment Plan",
+                    addDialogSubtitle = "Customize what happens when this goal is achieved",
+                    addInputLabel = "Fulfillment Plan",
+                    addInputPlaceholder = "e.g. Reinvest in FD, Gift to Family",
+                    onAddCustom = { label, _ ->
+                        viewModel.addCustomDropdownOption(CustomDropdownKeys.GOAL_FULFILLMENT, label)?.let { created ->
+                            gPlan = created
+                        }
+                    },
+                    testTag = "goal_fulfillment_dropdown"
                 )
             }
         }

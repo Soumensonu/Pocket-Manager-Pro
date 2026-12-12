@@ -1028,6 +1028,254 @@ fun <T> PocketSelect(
     }
 }
 
+fun buildStringDropdownOptions(
+    standard: List<Pair<String, String>>,
+    customValues: List<String>,
+    currentValue: String? = null,
+    labelResolver: (String) -> String = { it }
+): Pair<List<SelectOption<String>>, Set<String>> {
+    val result = mutableListOf<SelectOption<String>>()
+    val seenKeys = mutableSetOf<String>()
+    val customSet = linkedSetOf<String>()
+
+    standard.forEach { (key, label) ->
+        if (seenKeys.add(key.lowercase())) {
+            result.add(SelectOption(key, label))
+        }
+    }
+
+    customValues.forEach { raw ->
+        val clean = raw.trim()
+        if (clean.isNotBlank() && seenKeys.add(clean.lowercase())) {
+            result.add(SelectOption(clean, clean))
+            customSet.add(clean)
+        }
+    }
+
+    if (!currentValue.isNullOrBlank() && seenKeys.add(currentValue.lowercase())) {
+        result.add(SelectOption(currentValue, labelResolver(currentValue)))
+    }
+
+    return result to customSet
+}
+
+@Composable
+fun <T> CustomizableDropdownField(
+    value: T,
+    onValueChange: (T) -> Unit,
+    options: List<SelectOption<T>>,
+    onAddCustom: (primary: String, secondary: String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "Select",
+    customValues: Set<T> = emptySet(),
+    onDeleteCustomOption: ((T) -> Unit)? = null,
+    addActionLabel: String = "+ Add Custom",
+    addDialogTitle: String = "Add Custom Option",
+    addDialogSubtitle: String? = null,
+    addInputLabel: String = "Custom Name",
+    addInputPlaceholder: String = "Enter custom option",
+    secondaryInputLabel: String? = null,
+    secondaryInputPlaceholder: String = "+91 98765 43210",
+    secondaryKeyboardType: KeyboardType = KeyboardType.Phone,
+    testTag: String? = null
+) {
+    val c = PocketTheme.colors
+    var expanded by remember { mutableStateOf(false) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var primaryInput by remember { mutableStateOf("") }
+    var secondaryInput by remember { mutableStateOf("") }
+
+    val selectedLabel = options.find { it.value == value }?.label ?: placeholder
+    val triggerModifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 48.dp)
+        .let { m -> if (!testTag.isNullOrBlank()) m.testTag(testTag) else m }
+        .clip(RoundedCornerShape(12.dp))
+        .background(c.paper50)
+        .border(1.dp, c.ink900.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+        .clickable { expanded = true }
+        .padding(horizontal = 12.dp, vertical = 10.dp)
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = triggerModifier,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = selectedLabel,
+                fontFamily = PlusJakartaFontFamily,
+                fontSize = 13.5.sp,
+                color = if (options.any { it.value == value }) c.ink900 else c.ink600,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = "Select option",
+                tint = c.ink600
+            )
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier
+                .background(c.paper50)
+                .heightIn(max = 340.dp)
+        ) {
+            options.forEach { opt ->
+                val isSelected = opt.value == value
+                val isCustom = opt.value in customValues
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = opt.label,
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 13.sp,
+                                    color = if (isSelected) c.brand700 else c.ink900,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (isCustom) {
+                                    Text(
+                                        text = "Custom",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.brand700,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(c.brand50)
+                                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            if (isCustom && onDeleteCustomOption != null) {
+                                IconButton(
+                                    onClick = {
+                                        onDeleteCustomOption(opt.value)
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Remove custom option ${opt.label}",
+                                        tint = c.ink600,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    onClick = {
+                        onValueChange(opt.value)
+                        expanded = false
+                    }
+                )
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 4.dp),
+                color = c.ink900.copy(alpha = 0.08f)
+            )
+
+            DropdownMenuItem(
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = addActionLabel,
+                            tint = c.brand700,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = addActionLabel.removePrefix("+ ").let { "+ $it" },
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.brand700
+                        )
+                    }
+                },
+                onClick = {
+                    expanded = false
+                    primaryInput = ""
+                    secondaryInput = ""
+                    showAddDialog = true
+                },
+                modifier = Modifier.testTag("${testTag ?: "custom_dropdown"}_add_custom")
+            )
+        }
+    }
+
+    PocketModal(
+        open = showAddDialog,
+        onClose = { showAddDialog = false },
+        title = addDialogTitle,
+        sub = addDialogSubtitle,
+        footer = {
+            PocketBtn(
+                text = "Cancel",
+                onClick = { showAddDialog = false },
+                variant = BtnVariant.GHOST
+            )
+            PocketBtn(
+                text = "Save & Select",
+                onClick = {
+                    val cleanPrimary = primaryInput.trim()
+                    if (cleanPrimary.isNotBlank()) {
+                        onAddCustom(cleanPrimary, secondaryInput.trim())
+                        showAddDialog = false
+                    }
+                },
+                enabled = primaryInput.trim().isNotBlank(),
+                variant = BtnVariant.PRIMARY,
+                testTag = "${testTag ?: "custom_dropdown"}_save_btn"
+            )
+        }
+    ) {
+        PocketField(label = addInputLabel) {
+            PocketInput(
+                value = primaryInput,
+                onValueChange = { primaryInput = it },
+                placeholder = addInputPlaceholder,
+                capitalization = KeyboardCapitalization.Words,
+                modifier = Modifier.testTag("${testTag ?: "custom_dropdown"}_primary_input")
+            )
+        }
+        if (!secondaryInputLabel.isNullOrBlank()) {
+            PocketField(label = secondaryInputLabel) {
+                PocketInput(
+                    value = secondaryInput,
+                    onValueChange = { secondaryInput = it },
+                    placeholder = secondaryInputPlaceholder,
+                    keyboardType = secondaryKeyboardType,
+                    capitalization = KeyboardCapitalization.None,
+                    autoCapitalize = false,
+                    modifier = Modifier.testTag("${testTag ?: "custom_dropdown"}_secondary_input")
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun PocketModal(
     open: Boolean,

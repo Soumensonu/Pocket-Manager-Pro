@@ -18,17 +18,50 @@ object ExportBackupManager {
             val appearance = root.optJSONObject("appearance")
             val locale = root.optJSONObject("locale")
             val sms = root.optJSONObject("sms")
+            val customObj = root.optJSONObject("customDropdownOptions")
+            val customMap = linkedMapOf<String, List<String>>()
+            if (customObj != null) {
+                val keys = customObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val arr = customObj.optJSONArray(key)
+                    if (arr != null) {
+                        val list = mutableListOf<String>()
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optString(i, "").trim()
+                            if (item.isNotBlank() && list.none { it.equals(item, ignoreCase = true) }) {
+                                list.add(item)
+                            }
+                        }
+                        if (list.isNotEmpty()) {
+                            customMap[key] = list
+                        }
+                    }
+                }
+            }
+            val customTemplatesArr = root.optJSONArray("customReminderTemplates")
+            val customTemplates = if (customTemplatesArr != null) {
+                ReminderTemplates.decodeCustomTemplatesJson(customTemplatesArr.toString())
+            } else {
+                emptyList()
+            }
             AppSettingsModel(
                 profileName = profile?.optString("name", "") ?: "",
                 profileEmail = profile?.optString("email", "") ?: "",
                 profilePhone = profile?.optString("phone", "") ?: "",
+                businessSubtitle = profile?.optString("businessSubtitle", "") ?: "",
                 avatarColor = profile?.optString("avatarColor", "#0b6b54")?.takeIf { it.isNotBlank() } ?: "#0b6b54",
                 theme = appearance?.optString("theme", "light") ?: "light",
                 accent = appearance?.optString("accent", "emerald") ?: "emerald",
                 currency = locale?.optString("currency", "INR") ?: "INR",
                 digits = locale?.optString("digits", "western") ?: "western",
                 smsAlertDaysBefore = sms?.optInt("alertDaysBefore", 3) ?: 3,
-                autoAlerts = sms?.optBoolean("autoAlerts", true) ?: true
+                autoAlerts = sms?.optBoolean("autoAlerts", true) ?: true,
+                defaultReminderLanguage = ReminderLanguage.fromCode(
+                    sms?.optString("defaultReminderLanguage", "en")
+                ).code,
+                customReminderTemplates = customTemplates,
+                customDropdownOptions = customMap
             )
         } catch (_: Exception) {
             AppSettingsModel()
@@ -41,6 +74,7 @@ object ExportBackupManager {
             put("name", model.profileName)
             put("email", model.profileEmail)
             put("phone", model.profilePhone)
+            put("businessSubtitle", model.businessSubtitle)
             put("avatarColor", model.avatarColor)
         })
         root.put("appearance", JSONObject().apply {
@@ -56,7 +90,26 @@ object ExportBackupManager {
             put("senderId", "")
             put("alertDaysBefore", model.smsAlertDaysBefore)
             put("autoAlerts", model.autoAlerts)
+            put("defaultReminderLanguage", ReminderLanguage.fromCode(model.defaultReminderLanguage).code)
         })
+        if (model.customReminderTemplates.isNotEmpty()) {
+            root.put(
+                "customReminderTemplates",
+                JSONArray(ReminderTemplates.encodeCustomTemplatesJson(model.customReminderTemplates))
+            )
+        }
+        if (model.customDropdownOptions.isNotEmpty()) {
+            val customObj = JSONObject()
+            model.customDropdownOptions.forEach { (key, values) ->
+                val cleaned = values.map { it.trim() }.filter { it.isNotBlank() }
+                if (cleaned.isNotEmpty()) {
+                    val arr = JSONArray()
+                    cleaned.forEach { arr.put(it) }
+                    customObj.put(key, arr)
+                }
+            }
+            root.put("customDropdownOptions", customObj)
+        }
         return root.toString()
     }
 
@@ -367,6 +420,8 @@ object ExportBackupManager {
                     put("categoryId", ge.categoryId ?: JSONObject.NULL)
                     put("date", ge.date)
                     put("note", ge.note ?: JSONObject.NULL)
+                    put("splitMode", ge.splitMode)
+                    put("splitSharesJson", ge.splitSharesJson ?: JSONObject.NULL)
                 })
             }
         })
@@ -402,6 +457,7 @@ object ExportBackupManager {
                     put("status", d.status)
                     put("alertEnabled", d.alertEnabled)
                     put("alertDaysBefore", d.alertDaysBefore)
+                    put("affectAccountBalance", d.affectAccountBalance)
                 })
             }
         })
@@ -777,7 +833,9 @@ object ExportBackupManager {
                     accountId = o.optNullableInt("accountId"),
                     categoryId = o.optNullableInt("categoryId"),
                     date = o.optString("date", FormatUtils.todayStr()).take(10),
-                    note = o.optNullableString("note")
+                    note = o.optNullableString("note"),
+                    splitMode = o.optString("splitMode", "legacy").ifBlank { "legacy" },
+                    splitSharesJson = o.optNullableString("splitSharesJson")
                 )
             }
             dao.insertGroupExpenses(list)
@@ -818,7 +876,8 @@ object ExportBackupManager {
                     dueDate = o.optNullableString("dueDate")?.take(10),
                     status = o.optString("status", "open"),
                     alertEnabled = o.optBoolean("alertEnabled", true),
-                    alertDaysBefore = o.optInt("alertDaysBefore", 3)
+                    alertDaysBefore = o.optInt("alertDaysBefore", 3),
+                    affectAccountBalance = o.optBoolean("affectAccountBalance", true)
                 )
             }
             dao.insertDebts(list)

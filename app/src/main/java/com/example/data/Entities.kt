@@ -137,7 +137,9 @@ data class GroupExpenseEntity(
     val categoryId: Int? = null,
     val date: String, // YYYY-MM-DD
     val note: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val splitMode: String = "equal", // equal, percentage, exclude, legacy
+    val splitSharesJson: String? = null // JSON array of {id, included, percent}
 )
 
 @Entity(tableName = "settlements")
@@ -167,7 +169,8 @@ data class DebtEntity(
     val status: String = "open", // open, partial, paid
     val alertEnabled: Boolean = true,
     val alertDaysBefore: Int = 3,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val affectAccountBalance: Boolean = true
 )
 
 @Entity(tableName = "debt_payments")

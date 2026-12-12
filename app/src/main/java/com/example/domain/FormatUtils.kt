@@ -19,6 +19,7 @@ enum class DigitStyle(val label: String, val zeroChar: Char) {
     WESTERN("Western — 1234", '0'),
     BENGALI("Bengali — ১২৩৪", '০'),
     HINDI("Hindi — १२३४", '०'),
+    ODIA("Odia — ୧୨୩୪", '୦'),
     MALAYALAM("Malayalam — ൧൨൩൪", '൦'),
     TAMIL("Tamil — ௧௨௩௪", '௦'),
     TELUGU("Telugu — ౧౨౩౪", '౦'),
@@ -28,6 +29,7 @@ enum class DigitStyle(val label: String, val zeroChar: Char) {
         fun fromCode(code: String): DigitStyle = when (code.lowercase()) {
             "bengali" -> BENGALI
             "hindi" -> HINDI
+            "odia", "oriya" -> ODIA
             "malayalam" -> MALAYALAM
             "tamil" -> TAMIL
             "telugu" -> TELUGU
@@ -281,11 +283,26 @@ object FormatUtils {
 
     val ACCOUNT_TYPE_LABEL = mapOf(
         "cash" to "Cash",
+        "bank_savings" to "Bank - Savings",
+        "bank_current" to "Bank - Current",
         "bank" to "Bank",
-        "mobile" to "Mobile wallet",
+        "mobile" to "Mobile Wallet",
         "wallet" to "Wallet",
-        "card" to "Card"
+        "card" to "Credit Card",
+        "fd_rd" to "Fixed / Recurring Deposit"
     )
+
+    val STANDARD_ACCOUNT_TYPES = listOf(
+        "cash" to "Cash",
+        "bank_savings" to "Bank - Savings",
+        "bank_current" to "Bank - Current",
+        "mobile" to "Mobile Wallet",
+        "card" to "Credit Card",
+        "fd_rd" to "Fixed / Recurring Deposit"
+    )
+
+    fun accountTypeLabel(key: String): String =
+        ACCOUNT_TYPE_LABEL[key] ?: key.ifBlank { "Account" }
 
     val PERIOD_LABEL = mapOf(
         "monthly" to "Monthly",
@@ -302,17 +319,39 @@ object FormatUtils {
         "other" to "Other"
     )
 
+    fun groupTypeLabel(key: String): String =
+        GROUP_TYPE_LABEL[key] ?: key.ifBlank { "Group" }
+
     val DEBT_KIND_LABEL = mapOf(
         "receivable" to "Receivable",
         "payable" to "Debt"
     )
 
     val METHOD_LABEL = mapOf(
+        "upi" to "UPI",
         "cash" to "Cash",
-        "bank" to "Bank",
-        "mobile" to "Mobile wallet",
+        "debit_card" to "Debit Card",
+        "credit_card" to "Credit Card",
+        "net_banking" to "Net Banking",
+        "bank_transfer" to "Bank Transfer",
+        "cheque" to "Cheque",
+        "bank" to "Bank Transfer",
+        "mobile" to "UPI / Mobile Wallet",
         "other" to "Other"
     )
+
+    val STANDARD_PAYMENT_METHODS = listOf(
+        "upi" to "UPI",
+        "cash" to "Cash",
+        "debit_card" to "Debit Card",
+        "credit_card" to "Credit Card",
+        "net_banking" to "Net Banking",
+        "bank_transfer" to "Bank Transfer",
+        "cheque" to "Cheque"
+    )
+
+    fun methodLabel(key: String): String =
+        METHOD_LABEL[key] ?: key.ifBlank { "Cash" }
 
     val FULFILLMENT_LABEL = mapOf(
         "goal_spend" to "Spend it on the goal",
@@ -320,13 +359,45 @@ object FormatUtils {
         "both" to "Partly spend, partly withdraw"
     )
 
+    fun fulfillmentLabel(key: String): String =
+        FULFILLMENT_LABEL[key] ?: key.ifBlank { "Spend it on the goal" }
+
+    val STANDARD_GOAL_CATEGORIES = listOf(
+        "Emergency Fund",
+        "Travel & Vacation",
+        "Gadgets & Tech",
+        "Home & Property",
+        "Education",
+        "Wedding & Events",
+        "Vehicle",
+        "Investments",
+        "Other"
+    )
+
+    val STANDARD_NOTE_TAGS = listOf(
+        "Personal",
+        "Work",
+        "Finance",
+        "Idea",
+        "Renewal",
+        "Home",
+        "Health"
+    )
+
     val RECURRING_KIND_LABEL = mapOf(
         "subscription" to "Subscription",
         "emi" to "EMI",
         "premium" to "Insurance premium",
         "bill" to "Household bill",
+        "rent" to "Rent / Lease",
+        "sip" to "SIP / Investment",
+        "tuition" to "School / Tuition Fee",
+        "maintenance" to "Maintenance / Service",
         "other" to "Other"
     )
+
+    fun recurringKindLabel(key: String): String =
+        RECURRING_KIND_LABEL[key] ?: key.ifBlank { "Other" }
 
     val RECURRING_FREQ_LABEL = mapOf(
         "weekly" to "Weekly",

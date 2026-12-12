@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.NoteEntity
 import com.example.data.ReminderEntity
 import com.example.data.TodoEntity
+import com.example.domain.CustomDropdownKeys
 import com.example.domain.FormatUtils
 import com.example.ui.components.*
 import com.example.ui.theme.PlusJakartaFontFamily
@@ -867,6 +868,47 @@ fun NotesScreen(
         }
         PocketField(label = "Note") {
             PocketInput(value = content, onValueChange = { content = it }, placeholder = "Write anything you want to remember...", singleLine = false)
+        }
+        PocketField(label = "Category / Tag", hint = "Quick-pick or add a custom tag") {
+            val currentTags = tagsInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            val activeTag = currentTags.firstOrNull() ?: ""
+            val (noteTagOptions, customNoteTags) = buildStringDropdownOptions(
+                standard = listOf("" to "Choose a category / tag") + FormatUtils.STANDARD_NOTE_TAGS.map { it to it },
+                customValues = state.settings.customDropdownOptions[CustomDropdownKeys.NOTE_TAG].orEmpty(),
+                currentValue = activeTag.takeIf { it.isNotBlank() }
+            )
+            fun appendNoteTag(tag: String) {
+                val clean = tag.trim()
+                if (clean.isBlank()) return
+                val existing = tagsInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                if (existing.none { it.equals(clean, ignoreCase = true) }) {
+                    tagsInput = (listOf(clean) + existing).joinToString(", ")
+                }
+            }
+            CustomizableDropdownField(
+                value = activeTag,
+                onValueChange = { chosen ->
+                    if (chosen.isNotBlank()) {
+                        appendNoteTag(chosen)
+                    }
+                },
+                options = noteTagOptions,
+                customValues = customNoteTags,
+                onDeleteCustomOption = { removed ->
+                    viewModel.removeCustomDropdownOption(CustomDropdownKeys.NOTE_TAG, removed)
+                },
+                addActionLabel = "+ Add Custom",
+                addDialogTitle = "Add Custom Note Tag",
+                addDialogSubtitle = "Saved for quick selection on future notes",
+                addInputLabel = "Tag / Category Name",
+                addInputPlaceholder = "e.g. Tax, Recipe, Project X",
+                onAddCustom = { label, _ ->
+                    viewModel.addCustomDropdownOption(CustomDropdownKeys.NOTE_TAG, label)?.let { created ->
+                        appendNoteTag(created)
+                    }
+                },
+                testTag = "note_category_tag_dropdown"
+            )
         }
         PocketField(label = "Tags", hint = "Comma-separated") {
             PocketInput(value = tagsInput, onValueChange = { tagsInput = it }, placeholder = "renewal, home, idea")

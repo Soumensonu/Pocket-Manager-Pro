@@ -4,7 +4,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -12,6 +14,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,17 +23,27 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.CustomDropdownKeys
+import com.example.domain.CustomReminderTemplate
 import com.example.domain.DebtDetail
 import com.example.domain.DebtPaymentDetail
+import com.example.domain.ExpenseSplitEntry
 import com.example.domain.FinanceEngine
 import com.example.domain.FormatUtils
 import com.example.domain.GroupDetail
 import com.example.domain.GroupExpenseDetail
 import com.example.domain.ParticipantDetail
+import com.example.domain.ReminderDraftContext
+import com.example.domain.ReminderLanguage
+import com.example.domain.ReminderTemplatePrefs
+import com.example.domain.ReminderTemplateStyle
+import com.example.domain.ReminderTemplates
 import com.example.domain.SettlementDetail
 import com.example.ui.components.*
 import com.example.ui.theme.PlusJakartaFontFamily
@@ -44,6 +57,44 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+private fun formatSplitPct(pct: Double): String {
+    val r = FinanceEngine.round2(pct)
+    return if (r == r.toLong().toDouble()) {
+        r.toLong().toString()
+    } else {
+        String.format(java.util.Locale.US, "%.2f", r).trimEnd('0').trimEnd('.')
+    }
+}
+
+private fun sanitizePercentInput(raw: String): String {
+    if (raw.isEmpty()) return ""
+    val sb = StringBuilder()
+    var hasDot = false
+    var decimals = 0
+    for (ch in raw) {
+        if (ch in '0'..'9') {
+            if (hasDot) {
+                if (decimals < 2) {
+                    sb.append(ch)
+                    decimals++
+                }
+            } else {
+                sb.append(ch)
+            }
+        } else if (ch == '.' && !hasDot) {
+            if (sb.isEmpty()) sb.append('0')
+            sb.append('.')
+            hasDot = true
+        }
+    }
+    var out = sb.toString()
+    // Prevent unwanted leading zero like "05" -> "5" while allowing "0." or "0"
+    while (out.length > 1 && out[0] == '0' && out[1] != '.') {
+        out = out.substring(1)
+    }
+    return out
+}
+
 @Composable
 fun DebtsScreen(
     state: AppUiState,
@@ -55,11 +106,13 @@ fun DebtsScreen(
     var tab by remember { mutableStateOf("all") } // all, receivable, payable, overdue
     var createOpen by remember { mutableStateOf(false) }
     var editId by remember { mutableStateOf<Int?>(null) }
+    var selectedPersonId by remember { mutableStateOf<Int?>(null) }
     var partyName by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
     var kind by remember { mutableStateOf("receivable") }
     var amount by remember { mutableStateOf("") }
     var debtAccountId by remember { mutableStateOf<Int?>(null) }
+    var affectAccountBalance by remember { mutableStateOf(true) }
     var reason by remember { mutableStateOf("") }
     var dueDate by remember { mutableStateOf("") }
     var alertEnabled by remember { mutableStateOf(true) }
@@ -72,7 +125,6 @@ fun DebtsScreen(
     var payDate by remember { mutableStateOf(FormatUtils.todayStr()) }
 
     var smsFor by remember { mutableStateOf<DebtDetail?>(null) }
-    var smsText by remember { mutableStateOf("") }
     var expandedId by remember { mutableStateOf<Int?>(null) }
     var confirmDeletePayment by remember { mutableStateOf<Pair<Int, DebtPaymentDetail>?>(null) }
 
@@ -92,14 +144,21 @@ fun DebtsScreen(
 
     fun openCreate(defaultKind: String = "receivable") {
         editId = null
-        partyName = ""; phone = ""; kind = defaultKind; amount = ""; debtAccountId = null; reason = ""; dueDate = ""
+        selectedPersonId = null
+        partyName = ""; phone = ""; kind = defaultKind; amount = ""
+        affectAccountBalance = true
+        debtAccountId = state.accounts.firstOrNull()?.id
+        reason = ""; dueDate = ""
         alertEnabled = true; alertDaysBefore = 3
         createOpen = true
     }
 
     fun openEdit(d: DebtDetail) {
         editId = d.id
-        partyName = d.partyName; phone = d.phone ?: ""; kind = d.kind; amount = d.amount.toString(); debtAccountId = d.accountId
+        selectedPersonId = d.personId
+        partyName = d.partyName; phone = d.phone ?: ""; kind = d.kind; amount = d.amount.toString()
+        affectAccountBalance = d.affectAccountBalance
+        debtAccountId = d.accountId
         reason = d.reason ?: ""; dueDate = d.dueDate ?: ""
         alertEnabled = d.alertEnabled; alertDaysBefore = d.alertDaysBefore
         createOpen = true
@@ -191,11 +250,11 @@ fun DebtsScreen(
                         text = "Send Reminder",
                         size = BtnSize.SM,
                         variant = BtnVariant.AMBER,
+                        testTag = "debts_banner_send_reminder_button",
                         onClick = {
                             val target = overdue.firstOrNull() ?: upcoming.firstOrNull()
                             if (target != null) {
                                 smsFor = target
-                                smsText = FinanceEngine.smsTemplate(target)
                             }
                         }
                     )
@@ -254,6 +313,9 @@ fun DebtsScreen(
                                         text = FormatUtils.DEBT_KIND_LABEL[d.kind] ?: d.kind,
                                         tone = if (d.kind == "receivable") BadgeTone.GOOD else BadgeTone.BAD
                                     )
+                                    if (!d.affectAccountBalance) {
+                                        PocketBadge(text = "Ledger Only", tone = BadgeTone.NEUTRAL)
+                                    }
                                     if (clear) {
                                         PocketBadge(text = "Settled", tone = BadgeTone.GOOD)
                                     } else if (d.isOverdue) {
@@ -265,7 +327,7 @@ fun DebtsScreen(
                                 val sub = buildString {
                                     if (!d.phone.isNullOrBlank()) append("📞 ${FormatUtils.bn(d.phone)}  ")
                                     if (!d.dueDate.isNullOrBlank()) append("Due: ${FormatUtils.formatDate(d.dueDate)}  ")
-                                    if (!d.accountName.isNullOrBlank()) append("· ${d.accountName}  ")
+                                    if (d.affectAccountBalance && !d.accountName.isNullOrBlank()) append("· ${d.accountName}  ")
                                     if (!d.reason.isNullOrBlank()) append("· ${d.reason}")
                                 }
                                 if (sub.isNotBlank()) {
@@ -341,10 +403,9 @@ fun DebtsScreen(
                             text = "SMS / WhatsApp",
                             size = BtnSize.SM,
                             variant = BtnVariant.OUTLINE,
-                            enabled = !d.phone.isNullOrBlank(),
+                            testTag = "debt_remind_button_${d.id}",
                             onClick = {
                                 smsFor = d
-                                smsText = FinanceEngine.smsTemplate(d)
                             }
                         )
                         Spacer(modifier = Modifier.weight(1f))
@@ -455,7 +516,7 @@ fun DebtsScreen(
                     viewModel.saveDebt(
                         editId = editId,
                         partyName = partyName,
-                        personId = null,
+                        personId = selectedPersonId,
                         phone = phone,
                         kind = kind,
                         amount = amount.toDoubleOrNull() ?: 0.0,
@@ -463,13 +524,55 @@ fun DebtsScreen(
                         dueDate = dueDate,
                         alertEnabled = alertEnabled,
                         alertDaysBefore = alertDaysBefore,
-                        accountId = debtAccountId
+                        accountId = if (affectAccountBalance) debtAccountId else null,
+                        affectAccountBalance = affectAccountBalance
                     )
                     createOpen = false
                 }
             )
         }
     ) {
+        PocketField(label = "Select person", hint = "Choose from saved contacts or add a new person") {
+            CustomizableDropdownField(
+                value = selectedPersonId,
+                onValueChange = { newId ->
+                    selectedPersonId = newId
+                    val person = state.people.find { it.id == newId }
+                    if (person != null) {
+                        partyName = person.name
+                        person.phone?.takeIf { it.isNotBlank() }?.let { pPhone ->
+                            phone = pPhone
+                        }
+                    }
+                },
+                options = listOf(SelectOption<Int?>(null, "Manual entry")) +
+                    state.people.map { p ->
+                        SelectOption<Int?>(
+                            p.id,
+                            if (!p.phone.isNullOrBlank()) "${p.name} · ${p.phone}" else p.name
+                        )
+                    },
+                addActionLabel = "+ Add New Person",
+                addDialogTitle = "Add New Person",
+                addDialogSubtitle = "Saves to People and fills in Name & Phone automatically",
+                addInputLabel = "Full Name",
+                addInputPlaceholder = "e.g. Rahul Das",
+                secondaryInputLabel = "Mobile Number (optional)",
+                onAddCustom = { personName, personPhone ->
+                    viewModel.addQuickPerson(
+                        name = personName,
+                        phone = personPhone
+                    ) { newId, cleanName, cleanPhone ->
+                        selectedPersonId = newId
+                        partyName = cleanName
+                        if (cleanPhone.isNotBlank()) {
+                            phone = cleanPhone
+                        }
+                    }
+                },
+                testTag = "debt_person_dropdown"
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Name / Institution", modifier = Modifier.weight(1f)) {
                 PocketInput(
@@ -503,16 +606,81 @@ fun DebtsScreen(
         PocketField(label = "Amount") {
             PocketMoneyInput(value = amount, onValueChange = { amount = it })
         }
-        PocketField(
-            label = "Account (optional — adjusts balance)",
-            hint = if (kind == "receivable") "Lent from this account (deducts principal)" else "Borrowed into this account (credits principal)"
-        ) {
-            PocketSelect(
-                value = debtAccountId,
-                onValueChange = { debtAccountId = it },
-                options = listOf(SelectOption<Int?>(null, "None / Don't affect account")) +
-                    state.accounts.map { SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") }
-            )
+        WellBox(padding = 12.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Affect Account Balance",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = c.ink900
+                    )
+                    Text(
+                        text = "Turn OFF for old/pre-existing debts recorded before using this app so your current account balance isn't deducted",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 11.sp,
+                        lineHeight = 15.5.sp,
+                        color = c.ink600
+                    )
+                }
+                Switch(
+                    checked = affectAccountBalance,
+                    onCheckedChange = { enabled ->
+                        affectAccountBalance = enabled
+                        if (enabled && debtAccountId == null) {
+                            debtAccountId = state.accounts.firstOrNull()?.id
+                        }
+                    },
+                    modifier = Modifier.testTag("debt_affect_account_balance_switch")
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            if (affectAccountBalance) {
+                PocketField(
+                    label = "Linked Account",
+                    hint = if (kind == "receivable") "Lent from this account (deducts principal)" else "Borrowed into this account (credits principal)"
+                ) {
+                    PocketSelect(
+                        value = debtAccountId,
+                        onValueChange = { debtAccountId = it },
+                        options = listOf(SelectOption<Int?>(null, "Select account (optional)")) +
+                            state.accounts.map { SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") }
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.brand50.copy(alpha = 0.65f))
+                        .border(1.dp, c.brand600.copy(alpha = 0.2f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = c.brand600,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Recorded in ledger only — your current account balance won't change. You can still pick an account when settling later.",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = c.ink800
+                    )
+                }
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Reason", modifier = Modifier.weight(1f)) {
@@ -578,10 +746,34 @@ fun DebtsScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Method", modifier = Modifier.weight(1f)) {
-                PocketSelect(
+                val (methodOptions, customMethods) = buildStringDropdownOptions(
+                    standard = FormatUtils.STANDARD_PAYMENT_METHODS,
+                    customValues = state.settings.customDropdownOptions[CustomDropdownKeys.PAYMENT_METHOD].orEmpty(),
+                    currentValue = payMethod,
+                    labelResolver = FormatUtils::methodLabel
+                )
+                CustomizableDropdownField(
                     value = payMethod,
                     onValueChange = { payMethod = it },
-                    options = FormatUtils.METHOD_LABEL.map { (k, v) -> SelectOption(k, v) }
+                    options = methodOptions,
+                    customValues = customMethods,
+                    onDeleteCustomOption = { removed ->
+                        viewModel.removeCustomDropdownOption(CustomDropdownKeys.PAYMENT_METHOD, removed)
+                        if (payMethod.equals(removed, ignoreCase = true)) {
+                            payMethod = "upi"
+                        }
+                    },
+                    addActionLabel = "+ Add Custom",
+                    addDialogTitle = "Add Payment Method",
+                    addDialogSubtitle = "Saved for future payments & settlements",
+                    addInputLabel = "Payment Mode Name",
+                    addInputPlaceholder = "e.g. Amazon Pay, NEFT, Voucher",
+                    onAddCustom = { label, _ ->
+                        viewModel.addCustomDropdownOption(CustomDropdownKeys.PAYMENT_METHOD, label)?.let { created ->
+                            payMethod = created
+                        }
+                    },
+                    testTag = "debt_payment_method_dropdown"
                 )
             }
             PocketField(label = "Date", modifier = Modifier.weight(1f)) {
@@ -604,46 +796,37 @@ fun DebtsScreen(
         }
     }
 
-    // SMS / WhatsApp Reminder Modal
-    PocketModal(
-        open = smsFor != null,
-        onClose = { smsFor = null },
-        title = "Send Reminder",
-        sub = smsFor?.let { "${it.partyName} · ${it.phone ?: ""}" },
-        footer = {
-            PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { smsFor = null })
-            PocketBtn(
-                text = "WhatsApp",
-                variant = BtnVariant.PRIMARY,
-                onClick = {
-                    val d = smsFor ?: return@PocketBtn
-                    viewModel.sendNativeReminder(context, d, smsText, viaWhatsApp = true)
-                    smsFor = null
-                }
-            )
-            PocketBtn(
-                text = "Native SMS",
-                variant = BtnVariant.AMBER,
-                onClick = {
-                    val d = smsFor ?: return@PocketBtn
-                    viewModel.sendNativeReminder(context, d, smsText, viaWhatsApp = false)
-                    smsFor = null
-                }
-            )
-        }
-    ) {
-        WellBox(padding = 10.dp) {
-            Text(
-                text = "Edit the reminder message below and choose Native SMS or WhatsApp. Your sent reminder will be saved in the record's log.",
-                fontFamily = PlusJakartaFontFamily,
-                fontSize = 11.5.sp,
-                color = c.ink700
-            )
-        }
-        PocketField(label = "Message") {
-            PocketInput(value = smsText, onValueChange = { smsText = it }, singleLine = false)
-        }
+    // Multi-Language Payment Reminder Preview Modal (Receivables & Debts)
+    val debtReminderDraft = smsFor?.let { d ->
+        ReminderDraftContext(
+            recipientName = d.partyName,
+            phone = d.phone.orEmpty(),
+            amount = d.remaining,
+            dueDate = d.dueDate,
+            purpose = d.reason,
+            isOverdue = d.isOverdue,
+            isDueToday = d.daysLeft == 0,
+            isPayable = d.kind != "receivable",
+            debtId = d.id
+        )
     }
+    PaymentReminderPreviewModal(
+        draft = debtReminderDraft,
+        state = state,
+        viewModel = viewModel,
+        onClose = { smsFor = null },
+        onSend = { finalPhone, finalMessage, viaWhatsApp ->
+            val targetDebt = smsFor ?: return@PaymentReminderPreviewModal
+            viewModel.sendNativeReminder(
+                context = context,
+                debt = targetDebt,
+                message = finalMessage,
+                viaWhatsApp = viaWhatsApp,
+                overridePhone = finalPhone
+            )
+            smsFor = null
+        }
+    )
 
     // Confirm Delete Debt Payment Modal
     PocketModal(
@@ -677,14 +860,17 @@ fun DebtsScreen(
 // SPLIT & SHARES SCREEN
 // ============================================================================
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SplitScreen(
     state: AppUiState,
     viewModel: PocketManagerViewModel
 ) {
     val c = PocketTheme.colors
+    val context = LocalContext.current
     var tab by remember { mutableStateOf("all") } // all, unsettled
     var expandedId by remember(state.groups) { mutableStateOf(state.groups.firstOrNull()?.id) }
+    var remindSplitTarget by remember { mutableStateOf<Pair<GroupDetail, ParticipantDetail>?>(null) }
 
     // Create / Edit group modal state
     var groupOpen by remember { mutableStateOf(false) }
@@ -702,14 +888,62 @@ fun SplitScreen(
         )
     }
 
-    // Add Expense modal state
+    // Add / Edit Expense modal state
     var expenseFor by remember { mutableStateOf<GroupDetail?>(null) }
+    var editExpenseId by remember { mutableStateOf<Int?>(null) }
     var exTitle by remember { mutableStateOf("") }
     var exAmount by remember { mutableStateOf("") }
     var exPaidBy by remember { mutableStateOf<Int?>(null) }
     var exAccount by remember { mutableStateOf<Int?>(null) }
     var exCategory by remember { mutableStateOf<Int?>(null) }
     var exNote by remember { mutableStateOf("") }
+    var exSplitMode by remember { mutableStateOf("equal") } // equal, percentage, exclude
+    var exIncludedMap by remember { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
+    var exPercentInputMap by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+
+    fun openCreateExpense(g: GroupDetail) {
+        expenseFor = g
+        editExpenseId = null
+        exTitle = ""
+        exAmount = ""
+        exNote = ""
+        exPaidBy = g.participants.find { it.isSelf }?.id ?: g.participants.firstOrNull()?.id
+        exAccount = null
+        exCategory = null
+        exSplitMode = "equal"
+        exIncludedMap = g.participants.associate { it.id to true }
+        exPercentInputMap = g.participants.associate { it.id to "" }
+    }
+
+    fun openEditExpense(g: GroupDetail, e: GroupExpenseDetail) {
+        expenseFor = g
+        editExpenseId = e.id
+        exTitle = e.title
+        exAmount = if (e.amount == e.amount.toLong().toDouble()) e.amount.toLong().toString() else e.amount.toString()
+        exNote = e.note.orEmpty()
+        exPaidBy = e.entity.paidByParticipantId ?: g.participants.firstOrNull()?.id
+        exAccount = e.entity.accountId
+        exCategory = e.entity.categoryId
+        val hasExcluded = e.memberShares.any { !it.included }
+        exSplitMode = when (e.splitMode) {
+            "percentage" -> "percentage"
+            "exclude" -> "exclude"
+            else -> if (hasExcluded) "exclude" else "equal"
+        }
+        val shareById = e.memberShares.associateBy { it.participantId }
+        exIncludedMap = g.participants.associate { p ->
+            p.id to (shareById[p.id]?.included ?: true)
+        }
+        exPercentInputMap = g.participants.associate { p ->
+            val ms = shareById[p.id]
+            val text = if (e.splitMode == "percentage" && ms != null && ms.included && ms.percent > 0.0) {
+                formatSplitPct(ms.percent)
+            } else {
+                ""
+            }
+            p.id to text
+        }
+    }
 
     // Settle modal state
     var settleFor by remember { mutableStateOf<GroupDetail?>(null) }
@@ -935,12 +1169,8 @@ fun SplitScreen(
                                     PocketBtn(
                                         text = "+ Expense",
                                         size = BtnSize.XS,
-                                        onClick = {
-                                            expenseFor = g
-                                            exTitle = ""; exAmount = ""; exNote = ""
-                                            exPaidBy = g.participants.find { it.isSelf }?.id ?: g.participants.firstOrNull()?.id
-                                            exAccount = null; exCategory = null
-                                        }
+                                        testTag = "add_group_expense_${g.id}",
+                                        onClick = { openCreateExpense(g) }
                                     )
                                 }
                             }
@@ -957,6 +1187,12 @@ fun SplitScreen(
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 Text(p.name, fontFamily = PlusJakartaFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.ink900)
                                                 if (p.isSelf) PocketBadge(text = "Me", tone = BadgeTone.BRAND)
+                                                if (g.expenses.isNotEmpty() && p.excludedExpenseCount > 0) {
+                                                    PocketBadge(
+                                                        text = if (p.includedExpenseCount == 0) "Excluded" else "${FormatUtils.bn(p.excludedExpenseCount)} Excl.",
+                                                        tone = BadgeTone.NEUTRAL
+                                                    )
+                                                }
                                             }
                                             Text(
                                                 text = "Paid ${FormatUtils.money(p.paid)} / Share ${FormatUtils.money(p.owed)} (${FormatUtils.pct(p.sharePercent, 1)})",
@@ -964,6 +1200,14 @@ fun SplitScreen(
                                                 fontSize = 11.sp,
                                                 color = c.ink600
                                             )
+                                            if (g.expenses.isNotEmpty() && p.excludedExpenseCount > 0) {
+                                                Text(
+                                                    text = "Included in ${FormatUtils.bn(p.includedExpenseCount)} · Excluded from ${FormatUtils.bn(p.excludedExpenseCount)} expense${if (p.excludedExpenseCount == 1) "" else "s"}",
+                                                    fontFamily = PlusJakartaFontFamily,
+                                                    fontSize = 10.5.sp,
+                                                    color = c.ink600
+                                                )
+                                            }
                                         }
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             PocketBadge(
@@ -972,21 +1216,6 @@ fun SplitScreen(
                                                 else "Clear",
                                                 tone = if (owes) BadgeTone.BAD else BadgeTone.GOOD
                                             )
-                                            if (owes) {
-                                                PocketBtn(
-                                                    text = "Settle",
-                                                    size = BtnSize.XS,
-                                                    variant = BtnVariant.INK,
-                                                    onClick = {
-                                                        settleFor = g
-                                                        stParticipantId = p.id
-                                                        stAmount = (-p.net).roundToInt().toString()
-                                                        stDirection = "received"
-                                                        stMethod = "mobile"
-                                                        stAccountId = null
-                                                    }
-                                                )
-                                            }
                                         }
                                     }
                                     Spacer(modifier = Modifier.height(6.dp))
@@ -995,6 +1224,37 @@ fun SplitScreen(
                                         color = if (owes) c.coral else c.brand600,
                                         height = 5.dp
                                     )
+                                    if (owes) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (!p.isSelf) {
+                                                PocketBtn(
+                                                    text = "Remind (WA / SMS)",
+                                                    size = BtnSize.XS,
+                                                    variant = BtnVariant.OUTLINE,
+                                                    testTag = "split_remind_member_${p.id}",
+                                                    onClick = { remindSplitTarget = g to p }
+                                                )
+                                            }
+                                            PocketBtn(
+                                                text = "Settle",
+                                                size = BtnSize.XS,
+                                                variant = BtnVariant.INK,
+                                                onClick = {
+                                                    settleFor = g
+                                                    stParticipantId = p.id
+                                                    stAmount = (-p.net).roundToInt().toString()
+                                                    stDirection = "received"
+                                                    stMethod = "upi"
+                                                    stAccountId = null
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -1004,22 +1264,114 @@ fun SplitScreen(
                                 Text("No expenses added yet", fontFamily = PlusJakartaFontFamily, fontSize = 11.5.sp, color = c.ink600)
                             } else {
                                 g.expenses.forEach { e ->
-                                    Row(
+                                    val excludedCount = e.memberShares.count { !it.included }
+                                    val splitModeBadge = when {
+                                        e.splitMode == "percentage" -> "Percentage %"
+                                        excludedCount > 0 -> "Equal · $excludedCount Excluded"
+                                        else -> "Equal Split"
+                                    }
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(c.paper100.copy(alpha = 0.6f))
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(c.paper100.copy(alpha = 0.7f))
+                                            .border(1.dp, c.ink900.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(e.title, fontFamily = PlusJakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, color = c.ink900)
-                                            Text("Paid by: ${e.paidByName ?: "—"}${e.accountName?.let { " · $it" } ?: ""}", fontFamily = PlusJakartaFontFamily, fontSize = 10.5.sp, color = c.ink600)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = e.title,
+                                                        fontFamily = PlusJakartaFontFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 13.sp,
+                                                        color = c.ink900
+                                                    )
+                                                    PocketBadge(
+                                                        text = splitModeBadge,
+                                                        tone = if (e.splitMode == "percentage") BadgeTone.BRAND else if (excludedCount > 0) BadgeTone.WARN else BadgeTone.NEUTRAL
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "Paid by: ${e.paidByName ?: "—"}${e.accountName?.let { " · $it" } ?: ""} · ${FormatUtils.shortDate(e.date)}",
+                                                    fontFamily = PlusJakartaFontFamily,
+                                                    fontSize = 10.5.sp,
+                                                    color = c.ink600
+                                                )
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = FormatUtils.money(e.amount),
+                                                    fontFamily = SpaceGroteskFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.5.sp,
+                                                    color = c.ink900
+                                                )
+                                                IconButton(
+                                                    onClick = { openEditExpense(g, e) },
+                                                    modifier = Modifier
+                                                        .size(30.dp)
+                                                        .testTag("edit_group_expense_${e.id}")
+                                                ) {
+                                                    Icon(Icons.Default.Edit, contentDescription = "Edit expense", tint = c.ink600, modifier = Modifier.size(15.dp))
+                                                }
+                                                IconButton(
+                                                    onClick = { confirmDeleteExpense = e },
+                                                    modifier = Modifier.size(30.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "Delete expense", tint = c.coral, modifier = Modifier.size(15.dp))
+                                                }
+                                            }
                                         }
-                                        Text(FormatUtils.money(e.amount), fontFamily = SpaceGroteskFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = c.ink900)
-                                        IconButton(onClick = { confirmDeleteExpense = e }, modifier = Modifier.size(28.dp)) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Delete expense", tint = c.coral, modifier = Modifier.size(15.dp))
+
+                                        if (e.memberShares.isNotEmpty()) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                e.memberShares.forEach { ms ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(
+                                                                if (ms.included) c.brand50.copy(alpha = 0.7f)
+                                                                else c.paper200.copy(alpha = 0.8f)
+                                                            )
+                                                            .border(
+                                                                1.dp,
+                                                                if (ms.included) c.brand600.copy(alpha = 0.2f)
+                                                                else c.ink900.copy(alpha = 0.08f),
+                                                                RoundedCornerShape(8.dp)
+                                                            )
+                                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = if (ms.included) {
+                                                                "${ms.participantName}: ${FormatUtils.money(ms.amount)} (${formatSplitPct(ms.percent)}%)"
+                                                            } else {
+                                                                "${ms.participantName}: Excluded"
+                                                            },
+                                                            fontFamily = if (ms.included) SpaceGroteskFontFamily else PlusJakartaFontFamily,
+                                                            fontWeight = if (ms.included) FontWeight.SemiBold else FontWeight.Medium,
+                                                            fontSize = 10.5.sp,
+                                                            textDecoration = if (ms.included) TextDecoration.None else TextDecoration.LineThrough,
+                                                            color = if (ms.included) c.brand700 else c.ink600
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1049,7 +1401,7 @@ fun SplitScreen(
                                                 color = c.ink900
                                             )
                                             Text(
-                                                text = "${FormatUtils.formatDate(st.date)} · ${FormatUtils.METHOD_LABEL[st.method] ?: st.method}${st.accountName?.let { " · $it" } ?: ""}",
+                                                text = "${FormatUtils.formatDate(st.date)} · ${FormatUtils.methodLabel(st.method)}${st.accountName?.let { " · $it" } ?: ""}",
                                                 fontFamily = PlusJakartaFontFamily,
                                                 fontSize = 10.5.sp,
                                                 color = c.ink600
@@ -1128,10 +1480,34 @@ fun SplitScreen(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Type", modifier = Modifier.weight(1f)) {
-                PocketSelect(
+                val (groupTypeOptions, customGroupTypes) = buildStringDropdownOptions(
+                    standard = FormatUtils.GROUP_TYPE_LABEL.toList(),
+                    customValues = state.settings.customDropdownOptions[CustomDropdownKeys.GROUP_TYPE].orEmpty(),
+                    currentValue = gType,
+                    labelResolver = FormatUtils::groupTypeLabel
+                )
+                CustomizableDropdownField(
                     value = gType,
                     onValueChange = { gType = it },
-                    options = FormatUtils.GROUP_TYPE_LABEL.map { (k, v) -> SelectOption(k, v) }
+                    options = groupTypeOptions,
+                    customValues = customGroupTypes,
+                    onDeleteCustomOption = { removed ->
+                        viewModel.removeCustomDropdownOption(CustomDropdownKeys.GROUP_TYPE, removed)
+                        if (gType.equals(removed, ignoreCase = true)) {
+                            gType = "friends"
+                        }
+                    },
+                    addActionLabel = "+ Add Custom",
+                    addDialogTitle = "Add Group Type",
+                    addDialogSubtitle = "Save a custom group category for Split & Shares",
+                    addInputLabel = "Group Type Name",
+                    addInputPlaceholder = "e.g. Flatmates, Event, Road Trip",
+                    onAddCustom = { label, _ ->
+                        viewModel.addCustomDropdownOption(CustomDropdownKeys.GROUP_TYPE, label)?.let { created ->
+                            gType = created
+                        }
+                    },
+                    testTag = "split_group_type_dropdown"
                 )
             }
             PocketField(label = "Date", modifier = Modifier.weight(1f)) {
@@ -1198,28 +1574,86 @@ fun SplitScreen(
         }
     }
 
-    // Add Expense Modal
+    // Add / Edit Expense Modal with Multi-Mode Split (Equal, Percentage %, Exclude Member)
+    val modalGroup = expenseFor?.let { ef -> state.groups.find { it.id == ef.id } ?: ef }
+    val modalParticipants = modalGroup?.participants ?: emptyList()
+    val parsedExpenseAmt = exAmount.toDoubleOrNull() ?: 0.0
+    val includedMembers = modalParticipants.filter { exIncludedMap[it.id] != false }
+    val excludedMembersCount = modalParticipants.size - includedMembers.size
+    val totalAllocatedPct = includedMembers.sumOf { p ->
+        exPercentInputMap[p.id]?.toDoubleOrNull() ?: 0.0
+    }
+    val pctDiffFrom100 = FinanceEngine.round2(100.0 - totalAllocatedPct)
+    val isPctValid = exSplitMode != "percentage" || (includedMembers.isNotEmpty() && abs(pctDiffFrom100) <= 0.01)
+
     PocketModal(
-        open = expenseFor != null,
-        onClose = { expenseFor = null },
-        title = "Add group expense",
-        sub = expenseFor?.name,
+        open = modalGroup != null,
+        onClose = {
+            expenseFor = null
+            editExpenseId = null
+        },
+        title = if (editExpenseId != null) "Edit group expense" else "Add group expense",
+        sub = modalGroup?.name,
         footer = {
-            PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { expenseFor = null })
             PocketBtn(
-                text = "Add expense",
+                text = "Cancel",
+                variant = BtnVariant.GHOST,
+                onClick = {
+                    expenseFor = null
+                    editExpenseId = null
+                }
+            )
+            PocketBtn(
+                text = if (editExpenseId != null) "Save changes" else "Add expense",
+                testTag = "save_group_expense_button",
                 onClick = {
                     val g = expenseFor ?: return@PocketBtn
-                    viewModel.addGroupExpense(
+                    if (exTitle.isBlank() || parsedExpenseAmt <= 0.0) {
+                        viewModel.showToast("Enter an expense title and valid amount", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
+                    if (includedMembers.isEmpty()) {
+                        viewModel.showToast("Include at least one member in this expense", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
+                    if (exSplitMode == "percentage" && abs(pctDiffFrom100) > 0.01) {
+                        val msg = if (pctDiffFrom100 > 0) {
+                            "Percentages total ${formatSplitPct(totalAllocatedPct)}% — allocate ${formatSplitPct(pctDiffFrom100)}% more to reach 100%"
+                        } else {
+                            "Percentages total ${formatSplitPct(totalAllocatedPct)}% — reduce by ${formatSplitPct(-pctDiffFrom100)}% to equal 100%"
+                        }
+                        viewModel.showToast(msg, com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
+                    val equalPct = 100.0 / includedMembers.size
+                    val splitEntries = g.participants.map { p ->
+                        val inc = exIncludedMap[p.id] != false
+                        val pct = when {
+                            !inc -> 0.0
+                            exSplitMode == "percentage" -> exPercentInputMap[p.id]?.toDoubleOrNull() ?: 0.0
+                            else -> FinanceEngine.round2(equalPct)
+                        }
+                        ExpenseSplitEntry(
+                            participantId = p.id,
+                            included = inc,
+                            percent = pct
+                        )
+                    }
+                    val effectiveMode = if (exSplitMode == "percentage") "percentage" else if (excludedMembersCount > 0) "exclude" else "equal"
+                    viewModel.saveGroupExpense(
+                        editId = editExpenseId,
                         groupId = g.id,
                         title = exTitle,
-                        amount = exAmount.toDoubleOrNull() ?: 0.0,
+                        amount = parsedExpenseAmt,
                         paidByParticipantId = exPaidBy,
                         accountId = exAccount,
                         categoryId = exCategory,
-                        note = exNote
+                        note = exNote,
+                        splitMode = effectiveMode,
+                        splitSharesJson = FinanceEngine.encodeExpenseSplitConfig(splitEntries)
                     )
                     expenseFor = null
+                    editExpenseId = null
                 }
             )
         }
@@ -1232,13 +1666,266 @@ fun SplitScreen(
                 PocketMoneyInput(value = exAmount, onValueChange = { exAmount = it })
             }
             PocketField(label = "Paid by", modifier = Modifier.weight(1f)) {
-                PocketSelect(
+                CustomizableDropdownField(
                     value = exPaidBy,
                     onValueChange = { exPaidBy = it },
-                    options = expenseFor?.participants?.map { SelectOption<Int?>(it.id, it.name) } ?: emptyList()
+                    options = modalParticipants.map {
+                        SelectOption<Int?>(it.id, if (it.isSelf) "${it.name} (You)" else it.name)
+                    },
+                    addActionLabel = "+ Add New Person",
+                    addDialogTitle = "Add Group Member",
+                    addDialogSubtitle = modalGroup?.let { "Adds to '${it.name}' and selects them as payer" },
+                    addInputLabel = "Member Name",
+                    addInputPlaceholder = "e.g. Ananya Roy",
+                    secondaryInputLabel = "Mobile Number (optional)",
+                    onAddCustom = { memberName, memberPhone ->
+                        val gId = modalGroup?.id ?: return@CustomizableDropdownField
+                        viewModel.addQuickGroupMember(
+                            groupId = gId,
+                            name = memberName,
+                            phone = memberPhone
+                        ) { newId ->
+                            exPaidBy = newId
+                            exIncludedMap = exIncludedMap.toMutableMap().apply { put(newId, true) }
+                        }
+                    },
+                    testTag = "split_expense_paid_by_dropdown"
                 )
             }
         }
+
+        // Multi-Mode Split Selector & Member Controls
+        WellBox(padding = 12.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Split Mode & Members",
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = c.ink900
+                )
+                if (exSplitMode == "percentage" && includedMembers.isNotEmpty()) {
+                    PocketBtn(
+                        text = "Fill Equal %",
+                        size = BtnSize.XS,
+                        variant = BtnVariant.GHOST,
+                        testTag = "split_fill_equal_pct_button",
+                        onClick = {
+                            val count = includedMembers.size
+                            val base = FinanceEngine.round2(100.0 / count)
+                            var running = 0.0
+                            val updated = exPercentInputMap.toMutableMap()
+                            includedMembers.forEachIndexed { idx, p ->
+                                val valPct = if (idx == count - 1) FinanceEngine.round2(100.0 - running) else {
+                                    running = FinanceEngine.round2(running + base)
+                                    base
+                                }
+                                updated[p.id] = formatSplitPct(valPct)
+                            }
+                            modalParticipants.filter { exIncludedMap[it.id] == false }.forEach { p ->
+                                updated[p.id] = ""
+                            }
+                            exPercentInputMap = updated
+                        }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            SegmentedControl(
+                value = exSplitMode,
+                onChange = { exSplitMode = it },
+                options = listOf(
+                    SegmentOption("equal", "Equal"),
+                    SegmentOption("percentage", "Percentage (%)"),
+                    SegmentOption("exclude", "Exclude")
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("expense_split_mode_selector")
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Live Summary / Validation Banner
+            val bannerBg = when {
+                includedMembers.isEmpty() -> c.coralSoft
+                exSplitMode == "percentage" && abs(pctDiffFrom100) <= 0.01 -> c.brand50
+                exSplitMode == "percentage" && pctDiffFrom100 > 0 -> c.amberGlow.copy(alpha = 0.16f)
+                exSplitMode == "percentage" -> c.coralSoft
+                else -> c.brand50.copy(alpha = 0.7f)
+            }
+            val bannerTextColor = when {
+                includedMembers.isEmpty() -> c.coral
+                exSplitMode == "percentage" && abs(pctDiffFrom100) <= 0.01 -> c.brand700
+                exSplitMode == "percentage" && pctDiffFrom100 > 0 -> Color(0xFF9A6700)
+                exSplitMode == "percentage" -> c.coral
+                else -> c.brand700
+            }
+            val bannerMessage = when {
+                includedMembers.isEmpty() -> "Include at least 1 member to split this expense"
+                exSplitMode == "percentage" && abs(pctDiffFrom100) <= 0.01 ->
+                    "Total: 100% allocated across ${includedMembers.size} member${if (includedMembers.size == 1) "" else "s"} — ready to save"
+                exSplitMode == "percentage" && pctDiffFrom100 > 0 ->
+                    "Allocated: ${formatSplitPct(totalAllocatedPct)}% · Remaining: ${formatSplitPct(pctDiffFrom100)}% to reach 100%"
+                exSplitMode == "percentage" ->
+                    "Allocated: ${formatSplitPct(totalAllocatedPct)}% · Excess: +${formatSplitPct(-pctDiffFrom100)}% over 100%"
+                else -> {
+                    val perPerson = if (parsedExpenseAmt > 0.0) parsedExpenseAmt / includedMembers.size else 0.0
+                    buildString {
+                        append("${includedMembers.size} of ${modalParticipants.size} included · ${FormatUtils.money(perPerson)} each")
+                        if (excludedMembersCount > 0) append(" · $excludedMembersCount excluded (₹0)")
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(bannerBg)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = bannerMessage,
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    color = bannerTextColor
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Per-Member Inclusion Toggle + Live Share / Percentage Input
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                modalParticipants.forEach { p ->
+                    val isIncluded = exIncludedMap[p.id] != false
+                    val rawPctStr = exPercentInputMap[p.id].orEmpty()
+                    val pctVal = if (!isIncluded) {
+                        0.0
+                    } else if (exSplitMode == "percentage") {
+                        rawPctStr.toDoubleOrNull() ?: 0.0
+                    } else {
+                        if (includedMembers.isNotEmpty()) 100.0 / includedMembers.size else 0.0
+                    }
+                    val computedShare = if (!isIncluded || parsedExpenseAmt <= 0.0) {
+                        0.0
+                    } else {
+                        FinanceEngine.round2(parsedExpenseAmt * (pctVal / 100.0))
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isIncluded) c.paper50 else c.paper200.copy(alpha = 0.65f))
+                            .border(
+                                1.dp,
+                                if (isIncluded) c.brand600.copy(alpha = 0.22f) else c.ink900.copy(alpha = 0.08f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Checkbox(
+                            checked = isIncluded,
+                            onCheckedChange = { checked ->
+                                exIncludedMap = exIncludedMap.toMutableMap().apply { put(p.id, checked) }
+                                if (!checked) {
+                                    exPercentInputMap = exPercentInputMap.toMutableMap().apply { put(p.id, "") }
+                                }
+                            },
+                            modifier = Modifier
+                                .size(34.dp)
+                                .testTag("expense_member_toggle_${p.id}")
+                        )
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = p.name,
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    textDecoration = if (isIncluded) TextDecoration.None else TextDecoration.LineThrough,
+                                    color = if (isIncluded) c.ink900 else c.ink600,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (p.isSelf) {
+                                    PocketBadge(text = "Me", tone = BadgeTone.BRAND)
+                                }
+                            }
+                            Text(
+                                text = if (!isIncluded) {
+                                    "Excluded · ₹0"
+                                } else if (exSplitMode == "percentage") {
+                                    "Share: ${FormatUtils.money(computedShare)}"
+                                } else {
+                                    "Included · ${FormatUtils.money(computedShare)} (${formatSplitPct(pctVal)}%)"
+                                },
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontSize = 11.sp,
+                                color = if (isIncluded) c.brand600 else c.ink600
+                            )
+                        }
+
+                        if (exSplitMode == "percentage" && isIncluded) {
+                            PocketInput(
+                                value = rawPctStr,
+                                onValueChange = { input ->
+                                    val clean = sanitizePercentInput(input)
+                                    exPercentInputMap = exPercentInputMap.toMutableMap().apply { put(p.id, clean) }
+                                },
+                                placeholder = "%",
+                                modifier = Modifier
+                                    .width(84.dp)
+                                    .testTag("expense_member_pct_${p.id}"),
+                                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+                                autoCapitalize = false
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (isIncluded) c.brand50 else c.paper200)
+                                    .border(
+                                        1.dp,
+                                        if (isIncluded) c.brand600.copy(alpha = 0.25f) else c.ink900.copy(alpha = 0.1f),
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable {
+                                        val next = !isIncluded
+                                        exIncludedMap = exIncludedMap.toMutableMap().apply { put(p.id, next) }
+                                        if (!next) {
+                                            exPercentInputMap = exPercentInputMap.toMutableMap().apply { put(p.id, "") }
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = if (isIncluded) "Included" else "Excluded",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 10.5.sp,
+                                    color = if (isIncluded) c.brand700 else c.ink600
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         PocketField(label = "Deduct from account (optional)") {
             PocketSelect(
                 value = exAccount,
@@ -1253,8 +1940,9 @@ fun SplitScreen(
     }
 
     // Settle Modal
+    val activeSettleGroup = settleFor?.let { sf -> state.groups.find { it.id == sf.id } ?: sf }
     PocketModal(
-        open = settleFor != null,
+        open = activeSettleGroup != null,
         onClose = { settleFor = null },
         title = "Record settlement",
         sub = "Who paid or received how much",
@@ -1263,7 +1951,7 @@ fun SplitScreen(
             PocketBtn(
                 text = "Record",
                 onClick = {
-                    val g = settleFor ?: return@PocketBtn
+                    val g = activeSettleGroup ?: return@PocketBtn
                     val pId = stParticipantId ?: return@PocketBtn
                     viewModel.recordGroupSettlement(
                         groupId = g.id,
@@ -1279,10 +1967,29 @@ fun SplitScreen(
         }
     ) {
         PocketField(label = "Member") {
-            PocketSelect(
+            CustomizableDropdownField(
                 value = stParticipantId,
                 onValueChange = { stParticipantId = it },
-                options = settleFor?.participants?.map { SelectOption<Int?>(it.id, it.name) } ?: emptyList()
+                options = activeSettleGroup?.participants?.map {
+                    SelectOption<Int?>(it.id, if (it.isSelf) "${it.name} (You)" else it.name)
+                } ?: emptyList(),
+                addActionLabel = "+ Add New Person",
+                addDialogTitle = "Add Group Member",
+                addDialogSubtitle = activeSettleGroup?.let { "Adds to '${it.name}' and selects them" },
+                addInputLabel = "Member Name",
+                addInputPlaceholder = "e.g. Rohan Verma",
+                secondaryInputLabel = "Mobile Number (optional)",
+                onAddCustom = { memberName, memberPhone ->
+                    val gId = activeSettleGroup?.id ?: return@CustomizableDropdownField
+                    viewModel.addQuickGroupMember(
+                        groupId = gId,
+                        name = memberName,
+                        phone = memberPhone
+                    ) { newId ->
+                        stParticipantId = newId
+                    }
+                },
+                testTag = "split_settle_member_dropdown"
             )
         }
         PocketField(label = "Amount") {
@@ -1296,6 +2003,37 @@ fun SplitScreen(
                     SegmentOption("received", "I received"),
                     SegmentOption("paid", "I paid")
                 )
+            )
+        }
+        PocketField(label = "Payment method") {
+            val (settleMethodOptions, customSettleMethods) = buildStringDropdownOptions(
+                standard = FormatUtils.STANDARD_PAYMENT_METHODS,
+                customValues = state.settings.customDropdownOptions[CustomDropdownKeys.PAYMENT_METHOD].orEmpty(),
+                currentValue = stMethod,
+                labelResolver = FormatUtils::methodLabel
+            )
+            CustomizableDropdownField(
+                value = stMethod,
+                onValueChange = { stMethod = it },
+                options = settleMethodOptions,
+                customValues = customSettleMethods,
+                onDeleteCustomOption = { removed ->
+                    viewModel.removeCustomDropdownOption(CustomDropdownKeys.PAYMENT_METHOD, removed)
+                    if (stMethod.equals(removed, ignoreCase = true)) {
+                        stMethod = "upi"
+                    }
+                },
+                addActionLabel = "+ Add Custom",
+                addDialogTitle = "Add Payment Method",
+                addDialogSubtitle = "Saved for future payments & settlements",
+                addInputLabel = "Payment Mode Name",
+                addInputPlaceholder = "e.g. Amazon Pay, NEFT, Voucher",
+                onAddCustom = { label, _ ->
+                    viewModel.addCustomDropdownOption(CustomDropdownKeys.PAYMENT_METHOD, label)?.let { created ->
+                        stMethod = created
+                    }
+                },
+                testTag = "split_settle_method_dropdown"
             )
         }
         PocketField(label = "Record to an account") {
@@ -1406,5 +2144,618 @@ fun SplitScreen(
             fontSize = 12.5.sp,
             color = c.ink700
         )
+    }
+
+    // Multi-Language Payment Reminder Preview Modal (Split & Share settlements)
+    val splitReminderDraft = remindSplitTarget?.let { (group, participant) ->
+        val purposeNote = buildString {
+            append("Split share — ${group.name}")
+            if (!group.description.isNullOrBlank()) {
+                append(" (${group.description})")
+            }
+        }
+        ReminderDraftContext(
+            recipientName = participant.name,
+            phone = participant.phone.orEmpty(),
+            amount = abs(participant.net),
+            dueDate = null,
+            purpose = purposeNote,
+            isOverdue = false,
+            isDueToday = false,
+            isPayable = false,
+            debtId = null,
+            splitGroupName = group.name
+        )
+    }
+    PaymentReminderPreviewModal(
+        draft = splitReminderDraft,
+        state = state,
+        viewModel = viewModel,
+        onClose = { remindSplitTarget = null },
+        onSend = { finalPhone, finalMessage, viaWhatsApp ->
+            val target = remindSplitTarget ?: return@PaymentReminderPreviewModal
+            viewModel.sendSplitReminder(
+                context = context,
+                groupName = target.first.name,
+                memberName = target.second.name,
+                phone = finalPhone,
+                message = finalMessage,
+                viaWhatsApp = viaWhatsApp
+            )
+            remindSplitTarget = null
+        }
+    )
+}
+
+// ============================================================================
+// MULTI-LANGUAGE PAYMENT REMINDER PREVIEW & QUICK SWITCHER MODAL
+// ============================================================================
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PaymentReminderPreviewModal(
+    draft: ReminderDraftContext?,
+    state: AppUiState,
+    viewModel: PocketManagerViewModel,
+    onClose: () -> Unit,
+    onSend: (phone: String, message: String, viaWhatsApp: Boolean) -> Unit
+) {
+    val c = PocketTheme.colors
+    val context = LocalContext.current
+    val savedTemplatesFlow by viewModel.customReminderTemplates.collectAsState()
+    val lastLanguageFlow by viewModel.lastReminderLanguage.collectAsState()
+
+    val allCustomTemplates = remember(savedTemplatesFlow, state.settings.customReminderTemplates) {
+        ReminderTemplatePrefs.mergeCustomTemplates(
+            savedTemplatesFlow,
+            state.settings.customReminderTemplates
+        )
+    }
+
+    val senderIdentity = remember(state.activeProfile, state.userAuth, state.settings) {
+        ReminderTemplates.resolveSenderIdentity(
+            activeProfile = state.activeProfile,
+            userAuth = state.userAuth,
+            settings = state.settings
+        )
+    }
+
+    var selectedLanguage by remember { mutableStateOf(ReminderLanguage.ENGLISH) }
+    var selectedStyle by remember { mutableStateOf(ReminderTemplateStyle.PERSONAL) }
+    var selectedCustomId by remember { mutableStateOf<String?>(null) }
+    var phoneInput by remember { mutableStateOf("") }
+    var messageText by remember { mutableStateOf("") }
+
+    // Inline "Save as Custom Template" panel state
+    var saveCustomOpen by remember { mutableStateOf(false) }
+    var customTemplateName by remember { mutableStateOf("") }
+    var customTemplateBody by remember { mutableStateOf("") }
+
+    LaunchedEffect(draft) {
+        if (draft != null) {
+            val initialLang = ReminderTemplatePrefs.getPreferredDialogLanguage(
+                context = context,
+                workspaceDefaultCode = state.settings.defaultReminderLanguage
+            )
+            val initialStyle = ReminderTemplates.recommendedStyle(draft, senderIdentity)
+            selectedLanguage = initialLang
+            selectedStyle = initialStyle
+            selectedCustomId = null
+            phoneInput = draft.phone
+            messageText = ReminderTemplates.renderBuiltIn(
+                language = initialLang,
+                style = initialStyle,
+                draft = draft,
+                senderIdentity = senderIdentity
+            )
+            saveCustomOpen = false
+            customTemplateName = ""
+            customTemplateBody = ""
+        }
+    }
+
+    fun applyBuiltIn(lang: ReminderLanguage, style: ReminderTemplateStyle) {
+        val currentDraft = draft ?: return
+        selectedLanguage = lang
+        selectedStyle = style
+        selectedCustomId = null
+        viewModel.setLastUsedReminderLanguage(lang)
+        messageText = ReminderTemplates.renderBuiltIn(
+            language = lang,
+            style = style,
+            draft = currentDraft,
+            senderIdentity = senderIdentity
+        )
+    }
+
+    fun applyCustom(template: CustomReminderTemplate) {
+        val currentDraft = draft ?: return
+        val lang = ReminderLanguage.fromCode(template.languageCode)
+        selectedLanguage = lang
+        selectedCustomId = template.id
+        viewModel.setLastUsedReminderLanguage(lang)
+        messageText = ReminderTemplates.renderCustom(
+            template = template,
+            draft = currentDraft,
+            senderIdentity = senderIdentity
+        )
+    }
+
+    val subtitleText = draft?.let { d ->
+        buildString {
+            append(d.recipientName)
+            append(" · ")
+            append(FormatUtils.money(d.amount))
+            if (!d.purpose.isNullOrBlank()) {
+                append(" · ")
+                append(d.purpose.trim())
+            }
+        }
+    }
+
+    PocketModal(
+        open = draft != null,
+        onClose = onClose,
+        title = "Payment Reminder Preview",
+        sub = subtitleText,
+        footer = {
+            PocketBtn(
+                text = "Cancel",
+                variant = BtnVariant.GHOST,
+                onClick = onClose
+            )
+            PocketBtn(
+                text = "Send via SMS",
+                size = BtnSize.SM,
+                variant = BtnVariant.AMBER,
+                testTag = "reminder_send_sms_button",
+                onClick = {
+                    val cleanPhone = phoneInput.trim()
+                    if (cleanPhone.isBlank()) {
+                        viewModel.showToast("Enter a mobile number to send SMS", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
+                    if (messageText.trim().isBlank()) {
+                        viewModel.showToast("Reminder message cannot be empty", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
+                    onSend(cleanPhone, messageText.trim(), false)
+                }
+            )
+            PocketBtn(
+                text = "Send on WhatsApp",
+                size = BtnSize.SM,
+                variant = BtnVariant.PRIMARY,
+                testTag = "reminder_send_whatsapp_button",
+                onClick = {
+                    val cleanPhone = phoneInput.trim()
+                    if (cleanPhone.isBlank()) {
+                        viewModel.showToast("Enter a mobile number for WhatsApp", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
+                    if (messageText.trim().isBlank()) {
+                        viewModel.showToast("Reminder message cannot be empty", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
+                    onSend(cleanPhone, messageText.trim(), true)
+                }
+            )
+        }
+    ) {
+        val currentDraft = draft ?: return@PocketModal
+
+        // 1. Sender / Workspace Identity & Purpose Banner
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(13.dp))
+                .background(
+                    if (senderIdentity.isBusinessWorkspace) c.amberGlow.copy(alpha = 0.14f)
+                    else c.brand50.copy(alpha = 0.7f)
+                )
+                .border(
+                    1.dp,
+                    if (senderIdentity.isBusinessWorkspace) c.amberGlow.copy(alpha = 0.35f)
+                    else c.brand600.copy(alpha = 0.24f),
+                    RoundedCornerShape(13.dp)
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (senderIdentity.isBusinessWorkspace) Color(0xFFB4791B) else c.brand600),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (senderIdentity.isBusinessWorkspace) Icons.Default.Storefront else Icons.Default.Person,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Sending as ${senderIdentity.senderName}",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        color = c.ink900,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    PocketBadge(
+                        text = if (senderIdentity.isBusinessWorkspace) "Business / Shop" else "Personal",
+                        tone = if (senderIdentity.isBusinessWorkspace) BadgeTone.WARN else BadgeTone.BRAND
+                    )
+                }
+                val metaLine = buildString {
+                    if (!currentDraft.purpose.isNullOrBlank()) {
+                        append("Purpose: ${currentDraft.purpose.trim()}")
+                    }
+                    if (!currentDraft.dueDate.isNullOrBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append("Due: ${FormatUtils.formatDate(currentDraft.dueDate)}")
+                    }
+                    if (isEmpty()) {
+                        append("Includes recipient, sender identity & exact balance")
+                    }
+                }
+                Text(
+                    text = metaLine,
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 11.sp,
+                    color = c.ink700,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // 2. Recipient Mobile Number
+        PocketField(label = "Recipient mobile number") {
+            PocketInput(
+                value = phoneInput,
+                onValueChange = { phoneInput = it },
+                placeholder = "e.g. +91 9876543210",
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                autoCapitalize = false,
+                modifier = Modifier.testTag("reminder_phone_input")
+            )
+        }
+
+        // 3. 1-Tap 8-Language Switcher Chip Row
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "LANGUAGE (8 OFFLINE TEMPLATES)",
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.5.sp,
+                    color = c.ink600
+                )
+                Text(
+                    text = selectedLanguage.displayLabel,
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    color = c.brand700
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("reminder_language_chip_row"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ReminderLanguage.entries.forEach { lang ->
+                    val isSelected = selectedLanguage == lang
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (isSelected) c.brand600 else c.paper200.copy(alpha = 0.72f))
+                            .border(
+                                width = 1.dp,
+                                color = if (isSelected) c.brand700 else c.ink900.copy(alpha = 0.1f),
+                                shape = RoundedCornerShape(999.dp)
+                            )
+                            .clickable {
+                                applyBuiltIn(lang, selectedStyle)
+                            }
+                            .testTag("reminder_lang_${lang.code}")
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = lang.nativeChipLabel,
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = if (isSelected) Color.White else c.ink800,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Template Style & Saved Custom Templates Chip Row
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = if (currentDraft.isPayable) "TEMPLATE & CUSTOM PRESETS" else "TEMPLATE STYLE",
+                fontFamily = SoraFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 10.5.sp,
+                color = c.ink600
+            )
+            val orderedCustomTemplates = remember(allCustomTemplates, selectedLanguage) {
+                val matching = allCustomTemplates.filter { it.languageCode == selectedLanguage.code }
+                val others = allCustomTemplates.filter { it.languageCode != selectedLanguage.code }
+                matching + others
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("reminder_style_chip_row"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ReminderTemplateStyle.entries.forEach { style ->
+                    val isSelected = selectedCustomId == null && selectedStyle == style
+                    val accent = when (style) {
+                        ReminderTemplateStyle.PERSONAL -> c.brand600
+                        ReminderTemplateStyle.BUSINESS -> Color(0xFF1D4ED8)
+                        ReminderTemplateStyle.URGENT -> c.coral
+                    }
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSelected) accent else c.paper50)
+                            .border(
+                                width = 1.dp,
+                                color = if (isSelected) accent else c.ink900.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                applyBuiltIn(selectedLanguage, style)
+                            }
+                            .testTag("reminder_style_${style.key}")
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = style.shortLabel,
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                            fontSize = 11.5.sp,
+                            color = if (isSelected) Color.White else c.ink800,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                orderedCustomTemplates.forEach { custom ->
+                    val isSelected = selectedCustomId == custom.id
+                    val langChip = ReminderLanguage.fromCode(custom.languageCode).nativeChipLabel
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSelected) c.ink900 else c.paper200.copy(alpha = 0.65f))
+                            .border(
+                                width = 1.dp,
+                                color = if (isSelected) c.ink900 else c.ink900.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable { applyCustom(custom) }
+                            .testTag("reminder_custom_chip_${custom.id}")
+                            .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Bookmark,
+                            contentDescription = null,
+                            tint = if (isSelected) c.mint else c.brand600,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (custom.languageCode == selectedLanguage.code) custom.name else "${custom.name} · $langChip",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.5.sp,
+                            color = if (isSelected) Color.White else c.ink900,
+                            maxLines = 1
+                        )
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Delete ${custom.name}",
+                            tint = if (isSelected) Color.White.copy(alpha = 0.8f) else c.ink600,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .clickable {
+                                    viewModel.deleteCustomReminderTemplate(custom.id)
+                                    if (selectedCustomId == custom.id) {
+                                        applyBuiltIn(selectedLanguage, selectedStyle)
+                                    }
+                                }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Editable Multi-line Message Preview Box
+        PocketField(
+            label = "Editable message preview",
+            hint = "Tweak any wording before opening WhatsApp or SMS"
+        ) {
+            PocketInput(
+                value = messageText,
+                onValueChange = { messageText = it },
+                placeholder = "Write your payment reminder message...",
+                singleLine = false,
+                autoCapitalize = false,
+                modifier = Modifier
+                    .heightIn(min = 120.dp)
+                    .testTag("reminder_message_preview_input")
+            )
+        }
+
+        // 6. Save as Custom Template & Reset Bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PocketBtn(
+                text = if (saveCustomOpen) "Close Template Saver" else "+ Save as Custom Template",
+                size = BtnSize.XS,
+                variant = BtnVariant.OUTLINE,
+                testTag = "reminder_save_custom_toggle",
+                onClick = {
+                    if (!saveCustomOpen) {
+                        customTemplateName = ""
+                        customTemplateBody = ReminderTemplates.templatizePreviewText(
+                            editedMessage = messageText,
+                            draft = currentDraft,
+                            senderIdentity = senderIdentity
+                        )
+                    }
+                    saveCustomOpen = !saveCustomOpen
+                }
+            )
+            PocketBtn(
+                text = "Reset",
+                size = BtnSize.XS,
+                variant = BtnVariant.GHOST,
+                onClick = {
+                    val activeCustom = allCustomTemplates.find { it.id == selectedCustomId }
+                    if (activeCustom != null) {
+                        applyCustom(activeCustom)
+                    } else {
+                        applyBuiltIn(selectedLanguage, selectedStyle)
+                    }
+                }
+            )
+        }
+
+        // 7. Inline Save Custom Template Composer (with dynamic placeholder chips)
+        AnimatedVisibility(visible = saveCustomOpen) {
+            WellBox(padding = 12.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Save Custom Template (${selectedLanguage.nativeChipLabel})",
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            color = c.ink900
+                        )
+                        PocketBadge(text = "Synced in Backup", tone = BadgeTone.GOOD)
+                    }
+                    PocketField(label = "Template name") {
+                        PocketInput(
+                            value = customTemplateName,
+                            onValueChange = { customTemplateName = it },
+                            placeholder = "e.g. Monthly Shop Bill, Friendly Follow-up",
+                            modifier = Modifier.testTag("custom_template_name_input")
+                        )
+                    }
+                    PocketField(
+                        label = "Template body (tap placeholders below to insert)",
+                        hint = "Placeholders auto-fill for every customer & amount"
+                    ) {
+                        PocketInput(
+                            value = customTemplateBody,
+                            onValueChange = { customTemplateBody = it },
+                            placeholder = "Hi {Recipient}, please pay {Amount} to {Sender} for {Purpose}...",
+                            singleLine = false,
+                            autoCapitalize = false,
+                            modifier = Modifier
+                                .heightIn(min = 84.dp)
+                                .testTag("custom_template_body_input")
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ReminderTemplates.SUPPORTED_PLACEHOLDERS.forEach { ph ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.brand50)
+                                    .border(1.dp, c.brand600.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        val sep = if (customTemplateBody.isNotEmpty() && !customTemplateBody.endsWith(" ")) " " else ""
+                                        customTemplateBody = "$customTemplateBody$sep$ph"
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "+ $ph",
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp,
+                                    color = c.brand700
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PocketBtn(
+                            text = "Cancel",
+                            size = BtnSize.XS,
+                            variant = BtnVariant.GHOST,
+                            onClick = { saveCustomOpen = false }
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        PocketBtn(
+                            text = "Save Template",
+                            size = BtnSize.XS,
+                            variant = BtnVariant.PRIMARY,
+                            testTag = "confirm_save_custom_template_button",
+                            onClick = {
+                                val saved = viewModel.saveCustomReminderTemplate(
+                                    name = customTemplateName,
+                                    language = selectedLanguage,
+                                    body = customTemplateBody
+                                )
+                                if (saved != null) {
+                                    saveCustomOpen = false
+                                    applyCustom(saved)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 }

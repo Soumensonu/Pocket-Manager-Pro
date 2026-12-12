@@ -1,6 +1,8 @@
 package com.example.domain
 
 import com.example.data.*
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -148,6 +150,7 @@ data class DebtDetail(
     val status: String get() = entity.status
     val alertEnabled: Boolean get() = entity.alertEnabled
     val alertDaysBefore: Int get() = entity.alertDaysBefore
+    val affectAccountBalance: Boolean get() = entity.affectAccountBalance
 }
 
 data class BudgetItemDetail(
@@ -183,12 +186,28 @@ data class BudgetDetail(
     val note: String? get() = entity.note
 }
 
+data class ExpenseSplitEntry(
+    val participantId: Int,
+    val included: Boolean = true,
+    val percent: Double = 0.0
+)
+
+data class ExpenseMemberShare(
+    val participantId: Int,
+    val participantName: String,
+    val included: Boolean,
+    val percent: Double,
+    val amount: Double
+)
+
 data class ParticipantDetail(
     val entity: GroupParticipantEntity,
     val sharePercent: Double,
     val owed: Double,
     val paid: Double,
-    val net: Double // positive = will receive, negative = must pay
+    val net: Double, // positive = will receive, negative = must pay
+    val includedExpenseCount: Int = 0,
+    val excludedExpenseCount: Int = 0
 ) {
     val id: Int get() = entity.id
     val name: String get() = entity.name
@@ -201,13 +220,16 @@ data class GroupExpenseDetail(
     val entity: GroupExpenseEntity,
     val paidByName: String?,
     val accountName: String?,
-    val categoryName: String?
+    val categoryName: String?,
+    val memberShares: List<ExpenseMemberShare> = emptyList()
 ) {
     val id: Int get() = entity.id
     val title: String get() = entity.title
     val amount: Double get() = entity.amount
     val date: String get() = entity.date
     val note: String? get() = entity.note
+    val splitMode: String get() = entity.splitMode
+    val splitSharesJson: String? get() = entity.splitSharesJson
 }
 
 data class SettlementDetail(
@@ -368,17 +390,32 @@ data class DashboardData(
     val summary: DashboardSummary
 )
 
+object CustomDropdownKeys {
+    const val RECURRING_TYPE = "recurring_type"
+    const val PAYMENT_METHOD = "payment_method"
+    const val ACCOUNT_TYPE = "account_type"
+    const val GOAL_CATEGORY = "goal_category"
+    const val GOAL_FULFILLMENT = "goal_fulfillment"
+    const val NOTE_TAG = "note_tag"
+    const val CHECKLIST_CATEGORY = "checklist_category"
+    const val GROUP_TYPE = "group_type"
+}
+
 data class AppSettingsModel(
     val profileName: String = "",
     val profileEmail: String = "",
     val profilePhone: String = "",
+    val businessSubtitle: String = "",
     val avatarColor: String = "#0b6b54",
     val theme: String = "light",
     val accent: String = "emerald",
     val currency: String = "INR",
     val digits: String = "western",
     val smsAlertDaysBefore: Int = 3,
-    val autoAlerts: Boolean = true
+    val autoAlerts: Boolean = true,
+    val defaultReminderLanguage: String = "en",
+    val customReminderTemplates: List<CustomReminderTemplate> = emptyList(),
+    val customDropdownOptions: Map<String, List<String>> = emptyMap()
 )
 
 object FinanceEngine {
@@ -610,7 +647,7 @@ object FinanceEngine {
         }
 
         for (d in debts) {
-            if (d.accountId != null) {
+            if (d.affectAccountBalance && d.accountId != null) {
                 add(d.accountId, if (d.kind == "receivable") -d.amount else d.amount)
             }
         }
@@ -777,6 +814,134 @@ object FinanceEngine {
         }
     }
 
+    fun encodeExpenseSplitConfig(entries: List<ExpenseSplitEntry>): String {
+        val arr = JSONArray()
+        entries.forEach { entry ->
+            arr.put(JSONObject().apply {
+                put("id", entry.participantId)
+                put("included", entry.included)
+                put("percent", round2(entry.percent))
+            })
+        }
+        return arr.toString()
+    }
+
+    fun parseExpenseSplitConfig(json: String?): Map<Int, ExpenseSplitEntry> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return try {
+            val arr = JSONArray(json)
+            val result = LinkedHashMap<Int, ExpenseSplitEntry>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optInt("id", -1)
+                if (id <= 0) continue
+                val included = o.optBoolean("included", true)
+                val percent = o.optDouble("percent", 0.0).takeIf { !it.isNaN() } ?: 0.0
+                result[id] = ExpenseSplitEntry(participantId = id, included = included, percent = percent)
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    fun computeExpenseMemberShares(
+        expense: GroupExpenseEntity,
+        participants: List<GroupParticipantEntity>
+    ): List<ExpenseMemberShare> {
+        if (participants.isEmpty()) return emptyList()
+        val parsed = parseExpenseSplitConfig(expense.splitSharesJson)
+
+        // Legacy fallback when no per-expense split config exists
+        if (parsed.isEmpty()) {
+            val shareSum = round2(participants.sumOf { it.sharePercent })
+            var allocated = 0.0
+            return participants.mapIndexed { idx, p ->
+                val ratio = if (shareSum > 0.0) p.sharePercent / shareSum else 1.0 / participants.size
+                val pct = round2(ratio * 100.0)
+                val amt = if (idx == participants.lastIndex) {
+                    round2(expense.amount - allocated)
+                } else {
+                    val raw = round2(expense.amount * ratio)
+                    allocated = round2(allocated + raw)
+                    raw
+                }
+                ExpenseMemberShare(
+                    participantId = p.id,
+                    participantName = p.name,
+                    included = true,
+                    percent = pct,
+                    amount = amt
+                )
+            }
+        }
+
+        val includedParts = participants.filter { p -> parsed[p.id]?.included == true }
+        if (includedParts.isEmpty()) {
+            return participants.map { p ->
+                ExpenseMemberShare(
+                    participantId = p.id,
+                    participantName = p.name,
+                    included = false,
+                    percent = 0.0,
+                    amount = 0.0
+                )
+            }
+        }
+
+        val isPercentageMode = expense.splitMode == "percentage"
+        val rawPctSum = if (isPercentageMode) {
+            includedParts.sumOf { p -> max(0.0, parsed[p.id]?.percent ?: 0.0) }
+        } else {
+            0.0
+        }
+        val usePercentage = isPercentageMode && rawPctSum > 0.0001
+
+        val shareMap = LinkedHashMap<Int, Pair<Double, Double>>() // id -> (percent, amount)
+        var allocated = 0.0
+        includedParts.forEachIndexed { idx, p ->
+            val ratio = if (usePercentage) {
+                max(0.0, parsed[p.id]?.percent ?: 0.0) / rawPctSum
+            } else {
+                1.0 / includedParts.size
+            }
+            val pct = if (usePercentage) {
+                round2(max(0.0, parsed[p.id]?.percent ?: 0.0))
+            } else {
+                round2(ratio * 100.0)
+            }
+            val amt = if (idx == includedParts.lastIndex) {
+                round2(expense.amount - allocated)
+            } else {
+                val raw = round2(expense.amount * ratio)
+                allocated = round2(allocated + raw)
+                raw
+            }
+            shareMap[p.id] = pct to amt
+        }
+
+        return participants.map { p ->
+            val pair = shareMap[p.id]
+            if (pair != null) {
+                ExpenseMemberShare(
+                    participantId = p.id,
+                    participantName = p.name,
+                    included = true,
+                    percent = pair.first,
+                    amount = pair.second
+                )
+            } else {
+                ExpenseMemberShare(
+                    participantId = p.id,
+                    participantName = p.name,
+                    included = false,
+                    percent = 0.0,
+                    amount = 0.0
+                )
+            }
+        }
+    }
+
     fun computeGroups(
         groups: List<SplitGroupEntity>,
         parts: List<GroupParticipantEntity>,
@@ -796,9 +961,36 @@ object FinanceEngine {
             val totalExpense = round2(totalInitialPaid + myExps.sumOf { it.amount })
             val shareSum = round2(myParts.sumOf { it.sharePercent })
 
+            val expenseDetails = myExps.map { e ->
+                GroupExpenseDetail(
+                    entity = e,
+                    paidByName = myParts.find { it.id == e.paidByParticipantId }?.name,
+                    accountName = e.accountId?.let { acctName[it] },
+                    categoryName = e.categoryId?.let { catName[it] },
+                    memberShares = computeExpenseMemberShares(e, myParts)
+                )
+            }
+
             val participants = myParts.map { p ->
-                val share = if (shareSum > 0) p.sharePercent / shareSum else 1.0 / max(1, myParts.size)
-                val owed = round2(totalExpense * share)
+                val legacyShare = if (shareSum > 0) p.sharePercent / shareSum else 1.0 / max(1, myParts.size)
+                val initialOwed = round2(totalInitialPaid * legacyShare)
+                val expensesOwed = round2(
+                    expenseDetails.sumOf { exp ->
+                        exp.memberShares.find { it.participantId == p.id }?.amount ?: 0.0
+                    }
+                )
+                val owed = round2(initialOwed + expensesOwed)
+                val includedCount = expenseDetails.count { exp ->
+                    exp.memberShares.any { it.participantId == p.id && it.included }
+                }
+                val excludedCount = expenseDetails.count { exp ->
+                    exp.memberShares.any { it.participantId == p.id && !it.included }
+                }
+                val effectiveSharePct = if (totalExpense > 0.0) {
+                    round2((owed / totalExpense) * 100.0)
+                } else {
+                    round2(legacyShare * 100.0)
+                }
                 val directPaid = round2(p.initialPaid + myExps.filter { it.paidByParticipantId == p.id }.sumOf { it.amount })
                 val settledReceived = round2(myStls.filter { it.participantId == p.id && it.direction == "received" }.sumOf { it.amount })
                 val settledPaid = round2(myStls.filter { it.participantId == p.id && it.direction == "paid" }.sumOf { it.amount })
@@ -812,10 +1004,12 @@ object FinanceEngine {
                 val net = round2(paid - owed - settledPaid - selfReceivedFromOthers)
                 ParticipantDetail(
                     entity = p,
-                    sharePercent = round2(share * 100.0),
+                    sharePercent = effectiveSharePct,
                     owed = owed,
                     paid = paid,
-                    net = net
+                    net = net,
+                    includedExpenseCount = includedCount,
+                    excludedExpenseCount = excludedCount
                 )
             }
 
@@ -828,14 +1022,7 @@ object FinanceEngine {
                 totalExpense = totalExpense,
                 myNet = self?.net ?: 0.0,
                 unsettled = unsettled,
-                expenses = myExps.map { e ->
-                    GroupExpenseDetail(
-                        entity = e,
-                        paidByName = myParts.find { it.id == e.paidByParticipantId }?.name,
-                        accountName = e.accountId?.let { acctName[it] },
-                        categoryName = e.categoryId?.let { catName[it] }
-                    )
-                },
+                expenses = expenseDetails,
                 settlements = myStls.map { x ->
                     SettlementDetail(
                         entity = x,

@@ -1701,7 +1701,7 @@ fun AppLockScreen(
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        text = "Enter 4-digit PIN · $activeWorkspaceName",
+                        text = "Enter 4-digit PIN · $activeWorkspaceName · ${authState.appLockTimeout.shortLabel} lock",
                         fontFamily = PlusJakartaFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 11.5.sp,

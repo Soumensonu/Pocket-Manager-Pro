@@ -295,11 +295,17 @@ interface PocketDao {
     @Query("DELETE FROM group_participants WHERE id = :id")
     suspend fun deleteGroupParticipant(id: Int)
 
+    @Query("SELECT * FROM group_expenses WHERE id = :id LIMIT 1")
+    suspend fun getGroupExpenseById(id: Int): GroupExpenseEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertGroupExpense(expense: GroupExpenseEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertGroupExpenses(expenses: List<GroupExpenseEntity>)
+
+    @Update
+    suspend fun updateGroupExpense(expense: GroupExpenseEntity)
 
     @Query("DELETE FROM group_expenses WHERE id = :id")
     suspend fun deleteGroupExpense(id: Int)

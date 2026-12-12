@@ -39,7 +39,7 @@ import kotlinx.coroutines.sync.withLock
         DetectedPaymentEntity::class,
         AppSettingEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class PocketDatabase : RoomDatabase() {
@@ -228,6 +228,14 @@ abstract class PocketDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE group_expenses ADD COLUMN splitMode TEXT NOT NULL DEFAULT 'legacy'")
+                db.execSQL("ALTER TABLE group_expenses ADD COLUMN splitSharesJson TEXT")
+                db.execSQL("ALTER TABLE debts ADD COLUMN affectAccountBalance INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         fun getInstance(context: Context): PocketDatabase {
             val activeDbName = ProfileManager.getInstance(context).getActiveProfile().dbName
             return getDatabase(context, activeDbName)
@@ -258,7 +266,8 @@ abstract class PocketDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
                     .fallbackToDestructiveMigration()
                     .build()

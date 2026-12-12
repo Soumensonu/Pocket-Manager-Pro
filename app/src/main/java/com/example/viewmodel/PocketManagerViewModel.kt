@@ -8,6 +8,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
+import android.os.SystemClock
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -96,6 +97,36 @@ enum class AppScreen(
 
 enum class QuickMode { EXPENSE, INCOME, TRANSFER, GOAL }
 
+enum class SettingsSection(
+    val title: String,
+    val subtitle: String
+) {
+    ACCOUNT_SECURITY(
+        title = "Account & Security",
+        subtitle = "User identity, Google account, 4-digit PIN, biometric & auto-lock delay"
+    ),
+    WORKSPACES_CATEGORIES(
+        title = "Workspaces & Categories",
+        subtitle = "Isolated profiles for Personal / Business, workspace details & ledger categories"
+    ),
+    CLOUD_BACKUP_EXPORT(
+        title = "Cloud Backup, Export & Restore",
+        subtitle = "Google Drive auto-sync, 1-tap Email backup, JSON snapshots & CSV exports"
+    ),
+    PREFERENCES_ALERTS(
+        title = "Preferences & Alerts",
+        subtitle = "Appearance, bottom menu shortcuts, currency, regional digits & payment alerts"
+    ),
+    DATA_MANAGEMENT(
+        title = "Data Management & Reset",
+        subtitle = "Selectively clear individual modules or run a full factory reset"
+    ),
+    ABOUT_UPDATES(
+        title = "About & App Updates",
+        subtitle = "Installed version, GitHub Releases in-app OTA updater & local privacy overview"
+    )
+}
+
 data class AppUiState(
     val loading: Boolean = true,
     val profiles: List<ProfileMetadata> = emptyList(),
@@ -136,12 +167,18 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _isAppUnlocked = MutableStateFlow(!_userAuth.value.appLockEnabled)
     val isAppUnlocked: StateFlow<Boolean> = _isAppUnlocked.asStateFlow()
 
+    @Volatile
+    private var lastBackgroundedElapsedMs: Long = 0L
+
     private val dao: PocketDao
         get() = PocketDatabase.getDatabase(getApplication(), _activeProfile.value.dbName).pocketDao()
 
     private val _toasts = MutableStateFlow<List<ToastMessage>>(emptyList())
     private val _currentScreen = MutableStateFlow(AppScreen.DASHBOARD)
     val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
+
+    private val _activeSettingsSection = MutableStateFlow<SettingsSection?>(null)
+    val activeSettingsSection: StateFlow<SettingsSection?> = _activeSettingsSection.asStateFlow()
 
     private val _bottomDockScreens = MutableStateFlow(loadSavedDockScreens())
     val bottomDockScreens: StateFlow<List<AppScreen>> = _bottomDockScreens.asStateFlow()
@@ -184,6 +221,17 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     private val _isRestoringCloudAlert = MutableStateFlow(false)
     val isRestoringCloudAlert: StateFlow<Boolean> = _isRestoringCloudAlert.asStateFlow()
+
+    private val _customReminderTemplates = MutableStateFlow(
+        ReminderTemplatePrefs.getCustomTemplates(application)
+    )
+    val customReminderTemplates: StateFlow<List<CustomReminderTemplate>> =
+        _customReminderTemplates.asStateFlow()
+
+    private val _lastReminderLanguage = MutableStateFlow(
+        ReminderTemplatePrefs.getPreferredDialogLanguage(application, null)
+    )
+    val lastReminderLanguage: StateFlow<ReminderLanguage> = _lastReminderLanguage.asStateFlow()
 
     private val autoBackupSuppressCount = AtomicInteger(0)
     private var autoBackupDebounceJob: Job? = null
@@ -386,7 +434,38 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         scheduleDebouncedAutoBackup(profileId)
     }
 
+    fun onAppBackgrounded() {
+        val auth = _userAuth.value
+        if (!auth.appLockEnabled || !auth.hasValidPin || !_isAppUnlocked.value) return
+        val elapsedNow = SystemClock.elapsedRealtime()
+        val wallNow = System.currentTimeMillis()
+        lastBackgroundedElapsedMs = elapsedNow
+        userAuthManager.setLastBackgroundedTimestamp(wallNow)
+        if (auth.appLockTimeoutSeconds <= 0) {
+            _isAppUnlocked.value = false
+        }
+    }
+
+    private fun evaluateAppLockTimeoutOnForeground() {
+        val auth = _userAuth.value
+        if (!auth.appLockEnabled || !auth.hasValidPin || !_isAppUnlocked.value) return
+        val timeoutMs = auth.appLockTimeoutSeconds * 1000L
+        val elapsedMs = when {
+            lastBackgroundedElapsedMs > 0L -> SystemClock.elapsedRealtime() - lastBackgroundedElapsedMs
+            else -> {
+                val persistedWall = userAuthManager.getLastBackgroundedTimestamp()
+                if (persistedWall > 0L) System.currentTimeMillis() - persistedWall else -1L
+            }
+        }
+        lastBackgroundedElapsedMs = 0L
+        userAuthManager.setLastBackgroundedTimestamp(0L)
+        if (elapsedMs >= 0L && (timeoutMs <= 0L || elapsedMs >= timeoutMs)) {
+            _isAppUnlocked.value = false
+        }
+    }
+
     fun onAppForegrounded(context: Context) {
+        evaluateAppLockTimeoutOnForeground()
         val appCtx = context.applicationContext
         if (!_userAuth.value.isGoogleConnected) return
         retryPendingAutoBackupIfNeeded(appCtx)
@@ -487,6 +566,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     GoogleDriveBackupManager.formatFriendlyTimestamp(syncedTs)
                 )
 
+                syncRestoredReminderSettingsFromDao(dao)
                 withContext(Dispatchers.Main) {
                     _userAuth.value = updatedAuth
                     _isRestoringCloudAlert.value = false
@@ -701,20 +781,32 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         showToast(if (enabled) "Fingerprint / Biometric unlock enabled" else "Fingerprint unlock disabled", ToastKind.INFO)
     }
 
+    fun setAppLockTimeoutSeconds(seconds: Int) {
+        val updated = userAuthManager.setAppLockTimeoutSeconds(seconds)
+        _userAuth.value = updated
+        showToast("Auto-lock delay set to ${updated.appLockTimeout.label}", ToastKind.INFO)
+    }
+
     fun verifyPin(inputPin: String): Boolean {
         val ok = userAuthManager.verifyPin(inputPin)
         if (ok) {
+            lastBackgroundedElapsedMs = 0L
+            userAuthManager.setLastBackgroundedTimestamp(0L)
             _isAppUnlocked.value = true
         }
         return ok
     }
 
     fun unlockAppWithBiometric() {
+        lastBackgroundedElapsedMs = 0L
+        userAuthManager.setLastBackgroundedTimestamp(0L)
         _isAppUnlocked.value = true
     }
 
     fun lockAppNow() {
         if (_userAuth.value.appLockEnabled && _userAuth.value.hasValidPin) {
+            lastBackgroundedElapsedMs = 0L
+            userAuthManager.setLastBackgroundedTimestamp(0L)
             _isAppUnlocked.value = false
         }
     }
@@ -773,15 +865,34 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun openSettingsSection(section: SettingsSection) {
+        _activeSettingsSection.value = section
+    }
+
+    fun closeSettingsSection() {
+        _activeSettingsSection.value = null
+    }
+
     fun navigateTo(screen: AppScreen) {
         val current = _currentScreen.value
+        if (screen == AppScreen.SETTINGS && current == AppScreen.SETTINGS) {
+            _activeSettingsSection.value = null
+            return
+        }
         if (current != screen) {
+            if (current == AppScreen.SETTINGS) {
+                _activeSettingsSection.value = null
+            }
             _screenBackstack.value = (_screenBackstack.value + current).takeLast(14)
             _currentScreen.value = screen
         }
     }
 
     fun navigateBack(): Boolean {
+        if (_currentScreen.value == AppScreen.SETTINGS && _activeSettingsSection.value != null) {
+            _activeSettingsSection.value = null
+            return true
+        }
         val stack = _screenBackstack.value
         return if (stack.isNotEmpty()) {
             val prev = stack.last()
@@ -1838,12 +1949,14 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         dueDate: String?,
         alertEnabled: Boolean,
         alertDaysBefore: Int,
-        accountId: Int? = null
+        accountId: Int? = null,
+        affectAccountBalance: Boolean = true
     ) {
         if (partyName.isBlank() || amount <= 0) {
             showToast("Enter a party name and amount", ToastKind.ERROR)
             return
         }
+        val effectiveAccountId = if (affectAccountBalance) accountId else null
         viewModelScope.launch {
             if (editId != null) {
                 val existing = dao.getDebtById(editId)
@@ -1855,13 +1968,14 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         phone = phone.trim().ifBlank { null },
                         kind = kind,
                         amount = amount,
-                        accountId = accountId,
+                        accountId = effectiveAccountId,
                         reason = reason.trim().ifBlank { null }?.let { capFirst(it) },
                         dueDate = dueDate?.takeIf { it.isNotBlank() },
                         status = existing?.status ?: "open",
                         alertEnabled = alertEnabled,
                         alertDaysBefore = alertDaysBefore,
-                        createdAt = existing?.createdAt ?: System.currentTimeMillis()
+                        createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                        affectAccountBalance = affectAccountBalance
                     )
                 )
                 recalculateDebtStatus(editId)
@@ -1874,15 +1988,22 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         phone = phone.trim().ifBlank { null },
                         kind = kind,
                         amount = amount,
-                        accountId = accountId,
+                        accountId = effectiveAccountId,
                         reason = reason.trim().ifBlank { null }?.let { capFirst(it) },
                         dueDate = dueDate?.takeIf { it.isNotBlank() },
                         status = "open",
                         alertEnabled = alertEnabled,
-                        alertDaysBefore = alertDaysBefore
+                        alertDaysBefore = alertDaysBefore,
+                        affectAccountBalance = affectAccountBalance
                     )
                 )
-                showToast("New debt / receivable added")
+                showToast(
+                    if (affectAccountBalance && effectiveAccountId != null) {
+                        "New debt / receivable added & account updated"
+                    } else {
+                        "New debt / receivable added (ledger only)"
+                    }
+                )
             }
         }
     }
@@ -1939,19 +2060,93 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun sendNativeReminder(context: Context, debt: DebtDetail, message: String, viaWhatsApp: Boolean) {
-        val phone = debt.phone?.trim().orEmpty()
+    fun sendNativeReminder(
+        context: Context,
+        debt: DebtDetail,
+        message: String,
+        viaWhatsApp: Boolean,
+        overridePhone: String? = null
+    ) {
+        val phone = overridePhone?.trim()?.takeIf { it.isNotBlank() } ?: debt.phone?.trim().orEmpty()
         if (phone.isBlank()) {
-            showToast("This record has no mobile number", ToastKind.ERROR)
+            showToast("Please enter a mobile number to send reminder", ToastKind.ERROR)
             return
         }
-        val cleanMessage = message.ifBlank { FinanceEngine.smsTemplate(debt) }
-        val providerName = if (viaWhatsApp) "WhatsApp" else "Native SMS"
+        val sender = ReminderTemplates.resolveSenderIdentity(
+            activeProfile = _activeProfile.value,
+            userAuth = _userAuth.value,
+            settings = uiState.value.settings
+        )
+        val fallbackDraft = ReminderDraftContext(
+            recipientName = debt.partyName,
+            phone = phone,
+            amount = debt.remaining,
+            dueDate = debt.dueDate,
+            purpose = debt.reason,
+            isOverdue = debt.isOverdue,
+            isDueToday = debt.daysLeft == 0,
+            isPayable = debt.kind != "receivable",
+            debtId = debt.id
+        )
+        val cleanMessage = message.trim().ifBlank {
+            ReminderTemplates.renderBuiltIn(
+                language = _lastReminderLanguage.value,
+                style = ReminderTemplates.recommendedStyle(fallbackDraft, sender),
+                draft = fallbackDraft,
+                senderIdentity = sender
+            )
+        }
+        dispatchReminderIntent(
+            context = context,
+            phone = phone,
+            message = cleanMessage,
+            viaWhatsApp = viaWhatsApp,
+            debtId = debt.id,
+            recipientLabel = debt.partyName
+        )
+    }
 
+    fun sendSplitReminder(
+        context: Context,
+        groupName: String,
+        memberName: String,
+        phone: String,
+        message: String,
+        viaWhatsApp: Boolean
+    ) {
+        val cleanPhone = phone.trim()
+        if (cleanPhone.isBlank()) {
+            showToast("Please enter a mobile number for $memberName", ToastKind.ERROR)
+            return
+        }
+        val cleanMessage = message.trim()
+        if (cleanMessage.isBlank()) {
+            showToast("Reminder message cannot be empty", ToastKind.ERROR)
+            return
+        }
+        dispatchReminderIntent(
+            context = context,
+            phone = cleanPhone,
+            message = cleanMessage,
+            viaWhatsApp = viaWhatsApp,
+            debtId = null,
+            recipientLabel = "$memberName ($groupName)"
+        )
+    }
+
+    private fun dispatchReminderIntent(
+        context: Context,
+        phone: String,
+        message: String,
+        viaWhatsApp: Boolean,
+        debtId: Int?,
+        recipientLabel: String
+    ) {
+        val providerName = if (viaWhatsApp) "WhatsApp" else "Native SMS"
         try {
             if (viaWhatsApp) {
                 val digitsOnly = phone.filter { it.isDigit() || it == '+' }.trimStart('+')
-                val encoded = URLEncoder.encode(cleanMessage, "UTF-8")
+                val encoded = URLEncoder.encode(message, "UTF-8")
                 val uri = Uri.parse("https://wa.me/$digitsOnly?text=$encoded")
                 val intent = Intent(Intent.ACTION_VIEW, uri).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1960,7 +2155,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             } else {
                 val uri = Uri.parse("smsto:$phone")
                 val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
-                    putExtra("sms_body", cleanMessage)
+                    putExtra("sms_body", message)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
@@ -1968,28 +2163,119 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             viewModelScope.launch {
                 dao.insertSmsLog(
                     SmsLogEntity(
-                        debtId = debt.id,
+                        debtId = debtId,
                         phone = phone,
-                        message = cleanMessage,
+                        message = message,
                         status = "sent",
                         provider = providerName
                     )
                 )
-                showToast("$providerName reminder opened for $phone")
+                showToast("$providerName reminder opened for $recipientLabel")
             }
         } catch (_: Exception) {
             viewModelScope.launch {
                 dao.insertSmsLog(
                     SmsLogEntity(
-                        debtId = debt.id,
+                        debtId = debtId,
                         phone = phone,
-                        message = cleanMessage,
+                        message = message,
                         status = "sent",
                         provider = "$providerName (Logged)"
                     )
                 )
-                showToast("Reminder logged for $phone", ToastKind.INFO)
+                showToast("Reminder logged for $recipientLabel", ToastKind.INFO)
             }
+        }
+    }
+
+    fun setDefaultReminderLanguage(language: ReminderLanguage) {
+        ReminderTemplatePrefs.setDefaultLanguage(getApplication(), language)
+        _lastReminderLanguage.value = language
+        updateSettings { it.copy(defaultReminderLanguage = language.code) }
+        showToast("Default reminder language set to ${language.displayLabel}")
+    }
+
+    fun setLastUsedReminderLanguage(language: ReminderLanguage) {
+        ReminderTemplatePrefs.setLastUsedLanguage(getApplication(), language)
+        _lastReminderLanguage.value = language
+    }
+
+    fun saveCustomReminderTemplate(
+        name: String,
+        language: ReminderLanguage,
+        body: String
+    ): CustomReminderTemplate? {
+        val cleanName = capFirst(name.trim())
+        val cleanBody = body.trim()
+        if (cleanName.isBlank()) {
+            showToast("Enter a name for your custom template", ToastKind.ERROR)
+            return null
+        }
+        if (cleanBody.isBlank()) {
+            showToast("Template message cannot be empty", ToastKind.ERROR)
+            return null
+        }
+        val existing = ReminderTemplatePrefs.mergeCustomTemplates(
+            _customReminderTemplates.value,
+            uiState.value.settings.customReminderTemplates
+        )
+        val duplicateIdx = existing.indexOfFirst {
+            it.name.equals(cleanName, ignoreCase = true) && it.languageCode == language.code
+        }
+        val saved = if (duplicateIdx >= 0) {
+            existing[duplicateIdx].copy(name = cleanName, body = cleanBody)
+        } else {
+            CustomReminderTemplate(
+                id = "ct_${java.util.UUID.randomUUID().toString().replace("-", "").take(10)}",
+                name = cleanName,
+                languageCode = language.code,
+                body = cleanBody
+            )
+        }
+        val updated = if (duplicateIdx >= 0) {
+            existing.mapIndexed { idx, item -> if (idx == duplicateIdx) saved else item }
+        } else {
+            existing + saved
+        }
+        ReminderTemplatePrefs.saveCustomTemplates(getApplication(), updated)
+        _customReminderTemplates.value = updated
+        updateSettings { it.copy(customReminderTemplates = updated) }
+        showToast("Saved custom template '$cleanName'")
+        return saved
+    }
+
+    fun deleteCustomReminderTemplate(templateId: String) {
+        val existing = ReminderTemplatePrefs.mergeCustomTemplates(
+            _customReminderTemplates.value,
+            uiState.value.settings.customReminderTemplates
+        )
+        val target = existing.find { it.id == templateId }
+        val updated = existing.filterNot { it.id == templateId }
+        ReminderTemplatePrefs.saveCustomTemplates(getApplication(), updated)
+        _customReminderTemplates.value = updated
+        updateSettings { it.copy(customReminderTemplates = updated) }
+        showToast("Deleted template${target?.let { " '${it.name}'" } ?: ""}")
+    }
+
+    private suspend fun syncRestoredReminderSettingsFromDao(targetDao: PocketDao) {
+        try {
+            val raw = targetDao.getSettingsList().firstOrNull { it.key == "app" }?.value
+            val restoredSettings = ExportBackupManager.parseSettingsJson(raw)
+            val appCtx = getApplication<Application>()
+            if (restoredSettings.customReminderTemplates.isNotEmpty()) {
+                val merged = ReminderTemplatePrefs.mergeCustomTemplates(
+                    restoredSettings.customReminderTemplates,
+                    ReminderTemplatePrefs.getCustomTemplates(appCtx)
+                )
+                ReminderTemplatePrefs.saveCustomTemplates(appCtx, merged)
+                _customReminderTemplates.value = merged
+            }
+            if (restoredSettings.defaultReminderLanguage.isNotBlank()) {
+                val lang = ReminderLanguage.fromCode(restoredSettings.defaultReminderLanguage)
+                ReminderTemplatePrefs.setDefaultLanguage(appCtx, lang)
+                _lastReminderLanguage.value = lang
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -2116,26 +2402,77 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         paidByParticipantId: Int?,
         accountId: Int?,
         categoryId: Int?,
-        note: String
+        note: String,
+        splitMode: String = "equal",
+        splitSharesJson: String? = null
+    ) {
+        saveGroupExpense(
+            editId = null,
+            groupId = groupId,
+            title = title,
+            amount = amount,
+            paidByParticipantId = paidByParticipantId,
+            accountId = accountId,
+            categoryId = categoryId,
+            note = note,
+            splitMode = splitMode,
+            splitSharesJson = splitSharesJson
+        )
+    }
+
+    fun saveGroupExpense(
+        editId: Int?,
+        groupId: Int,
+        title: String,
+        amount: Double,
+        paidByParticipantId: Int?,
+        accountId: Int?,
+        categoryId: Int?,
+        note: String,
+        splitMode: String = "equal",
+        splitSharesJson: String? = null
     ) {
         if (title.isBlank() || amount <= 0) {
             showToast("Enter an expense title and amount", ToastKind.ERROR)
             return
         }
         viewModelScope.launch {
-            dao.insertGroupExpense(
-                GroupExpenseEntity(
-                    groupId = groupId,
-                    title = capFirst(title),
-                    amount = amount,
-                    paidByParticipantId = paidByParticipantId,
-                    accountId = accountId,
-                    categoryId = categoryId,
-                    date = FormatUtils.todayStr(),
-                    note = note.trim().ifBlank { null }?.let { capFirst(it) }
+            if (editId != null) {
+                val existing = dao.getGroupExpenseById(editId)
+                dao.updateGroupExpense(
+                    GroupExpenseEntity(
+                        id = editId,
+                        groupId = groupId,
+                        title = capFirst(title),
+                        amount = amount,
+                        paidByParticipantId = paidByParticipantId,
+                        accountId = accountId,
+                        categoryId = categoryId,
+                        date = existing?.date ?: FormatUtils.todayStr(),
+                        note = note.trim().ifBlank { null }?.let { capFirst(it) },
+                        createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                        splitMode = splitMode,
+                        splitSharesJson = splitSharesJson
+                    )
                 )
-            )
-            showToast("${FormatUtils.money(amount)} expense added — member shares updated")
+                showToast("Expense updated — member shares recalculated")
+            } else {
+                dao.insertGroupExpense(
+                    GroupExpenseEntity(
+                        groupId = groupId,
+                        title = capFirst(title),
+                        amount = amount,
+                        paidByParticipantId = paidByParticipantId,
+                        accountId = accountId,
+                        categoryId = categoryId,
+                        date = FormatUtils.todayStr(),
+                        note = note.trim().ifBlank { null }?.let { capFirst(it) },
+                        splitMode = splitMode,
+                        splitSharesJson = splitSharesJson
+                    )
+                )
+                showToast("${FormatUtils.money(amount)} expense added — member shares updated")
+            }
         }
     }
 
@@ -2604,6 +2941,177 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun addCustomDropdownOption(dropdownKey: String, rawLabel: String): String? {
+        val clean = capFirst(rawLabel.trim())
+        if (clean.isBlank()) {
+            showToast("Enter a custom label", ToastKind.ERROR)
+            return null
+        }
+        val currentMap = uiState.value.settings.customDropdownOptions
+        val existingList = currentMap[dropdownKey].orEmpty()
+        val matched = existingList.firstOrNull { it.equals(clean, ignoreCase = true) }
+        if (matched != null) {
+            showToast("Selected existing option '$matched'")
+            return matched
+        }
+        val nextList = existingList + clean
+        val nextMap = currentMap.toMutableMap().apply { put(dropdownKey, nextList) }
+        updateSettings { it.copy(customDropdownOptions = nextMap) }
+        showToast("Added '$clean'")
+        return clean
+    }
+
+    fun removeCustomDropdownOption(dropdownKey: String, optionValue: String) {
+        val currentMap = uiState.value.settings.customDropdownOptions
+        val existingList = currentMap[dropdownKey].orEmpty()
+        val nextList = existingList.filterNot { it.equals(optionValue, ignoreCase = true) }
+        val nextMap = currentMap.toMutableMap().apply {
+            if (nextList.isEmpty()) remove(dropdownKey) else put(dropdownKey, nextList)
+        }
+        updateSettings { it.copy(customDropdownOptions = nextMap) }
+        showToast("Removed '$optionValue'")
+    }
+
+    fun addQuickCategory(
+        name: String,
+        kind: String,
+        parentId: Int? = null,
+        onCreated: (Int) -> Unit = {}
+    ) {
+        val cleanName = capFirst(name.trim())
+        if (cleanName.isBlank()) {
+            showToast("Enter a category name", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            val existingList = dao.getCategoriesList()
+            val parent = parentId?.let { pid -> existingList.firstOrNull { it.id == pid } }
+            val resolvedKind = parent?.kind ?: kind
+            val duplicate = existingList.firstOrNull {
+                it.parentId == parentId &&
+                    it.kind.equals(resolvedKind, ignoreCase = true) &&
+                    it.name.trim().equals(cleanName, ignoreCase = true)
+            }
+            val resultId = if (duplicate != null) {
+                showToast("Selected existing category '${duplicate.name}'")
+                duplicate.id
+            } else {
+                val maxOrder = existingList.maxOfOrNull { it.sortOrder } ?: 0
+                val defaultColor = parent?.color ?: if (resolvedKind == "income") "#0B6B54" else "#2563EB"
+                val defaultIcon = parent?.icon ?: if (resolvedKind == "income") "wallet" else "tag"
+                val newId = dao.insertCategory(
+                    CategoryEntity(
+                        name = cleanName,
+                        kind = resolvedKind,
+                        parentId = parentId,
+                        color = defaultColor,
+                        icon = defaultIcon,
+                        sortOrder = maxOrder + 1
+                    )
+                ).toInt()
+                showToast(if (parentId != null) "Sub-category '$cleanName' added" else "Category '$cleanName' added")
+                newId
+            }
+            withContext(Dispatchers.Main) {
+                onCreated(resultId)
+            }
+        }
+    }
+
+    fun addQuickPerson(
+        name: String,
+        phone: String = "",
+        kind: String = "personal",
+        onCreated: (id: Int, cleanName: String, cleanPhone: String) -> Unit = { _, _, _ -> }
+    ) {
+        val cleanName = capFirst(name.trim())
+        val cleanPhone = phone.trim()
+        if (cleanName.isBlank()) {
+            showToast("Enter a person's name", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            val existing = dao.getPeopleList().firstOrNull {
+                it.name.trim().equals(cleanName, ignoreCase = true)
+            }
+            val (resultId, resolvedName, resolvedPhone) = if (existing != null) {
+                if (cleanPhone.isNotBlank() && existing.phone.isNullOrBlank()) {
+                    dao.updatePerson(existing.copy(phone = cleanPhone, updatedAt = System.currentTimeMillis()))
+                }
+                showToast("Selected existing contact '${existing.name}'")
+                Triple(existing.id, existing.name, existing.phone ?: cleanPhone)
+            } else {
+                val newId = dao.insertPerson(
+                    PersonEntity(
+                        name = cleanName,
+                        kind = kind,
+                        phone = cleanPhone.ifBlank { null }
+                    )
+                ).toInt()
+                showToast("Added '$cleanName' to People")
+                Triple(newId, cleanName, cleanPhone)
+            }
+            withContext(Dispatchers.Main) {
+                onCreated(resultId, resolvedName, resolvedPhone)
+            }
+        }
+    }
+
+    fun addQuickGroupMember(
+        groupId: Int,
+        name: String,
+        phone: String = "",
+        onCreated: (participantId: Int) -> Unit = {}
+    ) {
+        val cleanName = capFirst(name.trim())
+        val cleanPhone = phone.trim()
+        if (cleanName.isBlank()) {
+            showToast("Enter a member name", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            val existingMembers = dao.getParticipantsByGroup(groupId)
+            val duplicate = existingMembers.firstOrNull {
+                it.name.trim().equals(cleanName, ignoreCase = true)
+            }
+            val participantId = if (duplicate != null) {
+                showToast("Selected existing member '${duplicate.name}'")
+                duplicate.id
+            } else {
+                val newCount = existingMembers.size + 1
+                val equalShare = FinanceEngine.round2(100.0 / newCount.coerceAtLeast(1))
+                val newId = dao.insertGroupParticipant(
+                    GroupParticipantEntity(
+                        groupId = groupId,
+                        name = cleanName,
+                        phone = cleanPhone.ifBlank { null },
+                        sharePercent = equalShare,
+                        isSelf = false,
+                        initialPaid = 0.0
+                    )
+                ).toInt()
+                // Also ensure person exists in People directory for future reuse
+                val existingPerson = dao.getPeopleList().firstOrNull {
+                    it.name.trim().equals(cleanName, ignoreCase = true)
+                }
+                if (existingPerson == null) {
+                    dao.insertPerson(
+                        PersonEntity(
+                            name = cleanName,
+                            kind = "friend",
+                            phone = cleanPhone.ifBlank { null }
+                        )
+                    )
+                }
+                showToast("Added '$cleanName' to group")
+                newId
+            }
+            withContext(Dispatchers.Main) {
+                onCreated(participantId)
+            }
+        }
+    }
+
     fun shareReportPdf(context: Context, report: GeneratedReportData) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -2822,6 +3330,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 val importedCount = withAutoBackupSuppressed {
                     ExportBackupManager.restoreBackupJson(dao, json)
                 }
+                syncRestoredReminderSettingsFromDao(dao)
                 DriveSyncPrefs.setLocalLastModified(getApplication(), _activeProfile.value.id, System.currentTimeMillis())
                 refreshDriveSyncStatus()
                 withContext(Dispatchers.Main) {
@@ -2989,6 +3498,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     GoogleDriveBackupManager.formatFriendlyTimestamp(syncedTs)
                 )
 
+                syncRestoredReminderSettingsFromDao(dao)
                 withContext(Dispatchers.Main) {
                     _userAuth.value = updatedAuth
                     _isDriveSyncing.value = false

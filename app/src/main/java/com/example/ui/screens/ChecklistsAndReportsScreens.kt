@@ -28,6 +28,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.ChecklistDetail
+import com.example.domain.CustomDropdownKeys
 import com.example.domain.FormatUtils
 import com.example.domain.ReportModule
 import com.example.domain.ReportPdfGenerator
@@ -427,13 +428,36 @@ fun ChecklistsScreen(
             )
         }
         PocketField(label = "Purpose / Type") {
-            PocketSelect(
+            val (clCatOptions, customClCats) = buildStringDropdownOptions(
+                standard = CHECKLIST_CATEGORIES,
+                customValues = state.settings.customDropdownOptions[CustomDropdownKeys.CHECKLIST_CATEGORY].orEmpty(),
+                currentValue = category
+            )
+            CustomizableDropdownField(
                 value = category,
                 onValueChange = {
                     category = it
                     trackCost = (it.contains("Shopping", ignoreCase = true) || it.contains("Travel", ignoreCase = true))
                 },
-                options = CHECKLIST_CATEGORIES.map { SelectOption(it.first, it.second) }
+                options = clCatOptions,
+                customValues = customClCats,
+                onDeleteCustomOption = { removed ->
+                    viewModel.removeCustomDropdownOption(CustomDropdownKeys.CHECKLIST_CATEGORY, removed)
+                    if (category.equals(removed, ignoreCase = true)) {
+                        category = "General List"
+                    }
+                },
+                addActionLabel = "+ Add Custom",
+                addDialogTitle = "Add Checklist Type",
+                addDialogSubtitle = "Save a custom checklist category for reuse",
+                addInputLabel = "Checklist Type Name",
+                addInputPlaceholder = "e.g. Festival Prep, Home Maintenance",
+                onAddCustom = { label, _ ->
+                    viewModel.addCustomDropdownOption(CustomDropdownKeys.CHECKLIST_CATEGORY, label)?.let { created ->
+                        category = created
+                    }
+                },
+                testTag = "checklist_category_dropdown"
             )
         }
         PocketField(label = "Track item prices & total cost?") {
@@ -500,11 +524,26 @@ fun ChecklistsScreen(
             }
             val expCats = state.categories.filter { it.kind == "expense" }
             PocketField(label = "Expense category") {
-                PocketSelect(
+                CustomizableDropdownField(
                     value = convertCategoryId,
                     onValueChange = { convertCategoryId = it },
                     options = listOf(SelectOption<Int?>(null, "General / Shopping")) +
-                        expCats.map { SelectOption(it.id, it.name) }
+                        expCats.map { SelectOption<Int?>(it.id, it.name) },
+                    addActionLabel = "+ Add Custom",
+                    addDialogTitle = "Add Expense Category",
+                    addDialogSubtitle = "Creates a new expense category and selects it",
+                    addInputLabel = "Category Name",
+                    addInputPlaceholder = "e.g. Groceries, Home Supplies",
+                    onAddCustom = { catName, _ ->
+                        viewModel.addQuickCategory(
+                            name = catName,
+                            kind = "expense",
+                            parentId = null
+                        ) { newId ->
+                            convertCategoryId = newId
+                        }
+                    },
+                    testTag = "checklist_convert_category_dropdown"
                 )
             }
         }

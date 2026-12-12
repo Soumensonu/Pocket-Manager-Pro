@@ -413,12 +413,28 @@ fun QuickAddModal(
                     if (activeGroup != null && activeGroup.participants.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(8.dp))
                         PocketField(label = "Paid by member") {
-                            PocketSelect(
+                            CustomizableDropdownField(
                                 value = paidByParticipantId,
                                 onValueChange = { paidByParticipantId = it },
                                 options = activeGroup.participants.map {
-                                    SelectOption(it.id, if (it.isSelf) "${it.name} (You)" else it.name)
-                                }
+                                    SelectOption<Int?>(it.id, if (it.isSelf) "${it.name} (You)" else it.name)
+                                },
+                                addActionLabel = "+ Add New Person",
+                                addDialogTitle = "Add Group Member",
+                                addDialogSubtitle = "Adds this member to '${activeGroup.name}' and selects them as payer",
+                                addInputLabel = "Member Name",
+                                addInputPlaceholder = "e.g. Priya Sharma",
+                                secondaryInputLabel = "Mobile Number (optional)",
+                                onAddCustom = { memberName, memberPhone ->
+                                    viewModel.addQuickGroupMember(
+                                        groupId = activeGroup.id,
+                                        name = memberName,
+                                        phone = memberPhone
+                                    ) { newParticipantId ->
+                                        paidByParticipantId = newParticipantId
+                                    }
+                                },
+                                testTag = "quick_add_split_paid_by_dropdown"
                             )
                         }
                         val amtVal = amount.toDoubleOrNull() ?: 0.0
@@ -479,22 +495,65 @@ fun QuickAddModal(
                     )
                 }
             } else {
-                val catOptions = buildList {
-                    add(SelectOption<Int?>(null, "Choose a category"))
-                    tree.forEach { main ->
-                        add(SelectOption(main.id, "${main.name} (General)"))
-                        main.children.forEach { sub ->
-                            add(SelectOption(sub.id, "${main.name} › ${sub.name}"))
-                        }
+                val activeMainCat = remember(tree, categoryId) {
+                    tree.find { main ->
+                        main.id == categoryId || main.children.any { sub -> sub.id == categoryId }
                     }
                 }
+                val selectedMainId: Int? = activeMainCat?.id
+                val selectedSubId: Int? = activeMainCat?.children?.find { it.id == categoryId }?.id
+
                 PocketField(label = "Category") {
-                    PocketSelect(
-                        value = categoryId,
-                        onValueChange = { categoryId = it },
-                        options = catOptions,
-                        placeholder = "Choose a category"
+                    CustomizableDropdownField(
+                        value = selectedMainId,
+                        onValueChange = { newMainId -> categoryId = newMainId },
+                        options = listOf(SelectOption<Int?>(null, "Choose a category")) +
+                            tree.map { main -> SelectOption<Int?>(main.id, main.name) },
+                        placeholder = "Choose a category",
+                        addActionLabel = "+ Add Custom",
+                        addDialogTitle = "Add Custom Category",
+                        addDialogSubtitle = "Creates a new ${if (kindFilter == "income") "income" else "expense"} main category and selects it",
+                        addInputLabel = "Category Name",
+                        addInputPlaceholder = if (kindFilter == "income") "e.g. Freelance, Bonus" else "e.g. Pet Care, Gym",
+                        onAddCustom = { catName, _ ->
+                            viewModel.addQuickCategory(
+                                name = catName,
+                                kind = kindFilter,
+                                parentId = null
+                            ) { newCatId ->
+                                categoryId = newCatId
+                            }
+                        },
+                        testTag = "quick_add_category_dropdown"
                     )
+                }
+                if (activeMainCat != null) {
+                    PocketField(label = "Sub-category", hint = "Optional under ${activeMainCat.name}") {
+                        CustomizableDropdownField(
+                            value = selectedSubId,
+                            onValueChange = { newSubId ->
+                                categoryId = newSubId ?: activeMainCat.id
+                            },
+                            options = listOf(SelectOption<Int?>(null, "${activeMainCat.name} (General)")) +
+                                activeMainCat.children.map { sub -> SelectOption<Int?>(sub.id, sub.name) },
+                            placeholder = "${activeMainCat.name} (General)",
+                            addActionLabel = "+ Add Custom",
+                            addDialogTitle = "Add Sub-category",
+                            addDialogSubtitle = "Added under '${activeMainCat.name}' and selected automatically",
+                            addInputLabel = "Sub-category Name",
+                            addInputPlaceholder = "e.g. Coffee, Metro Pass",
+                            onAddCustom = { subName, _ ->
+                                viewModel.addQuickCategory(
+                                    name = subName,
+                                    kind = kindFilter,
+                                    parentId = activeMainCat.id
+                                ) { newSubId ->
+                                    categoryId = newSubId
+                                }
+                            },
+                            testTag = "quick_add_subcategory_dropdown"
+                        )
+                    }
                 }
             }
         }
@@ -527,9 +586,9 @@ fun QuickAddModal(
             }
         }
 
-        if (mode != QuickMode.TRANSFER && mode != QuickMode.GOAL && state.people.isNotEmpty()) {
+        if (mode != QuickMode.TRANSFER && mode != QuickMode.GOAL) {
             PocketField(label = "Contact profile", hint = "Optional") {
-                PocketSelect(
+                CustomizableDropdownField(
                     value = personId,
                     onValueChange = {
                         personId = it
@@ -538,7 +597,30 @@ fun QuickAddModal(
                         }
                     },
                     options = listOf(SelectOption<Int?>(null, "No linked profile")) +
-                        state.people.map { SelectOption(it.id, it.name) }
+                        state.people.map { p ->
+                            SelectOption<Int?>(
+                                p.id,
+                                if (!p.phone.isNullOrBlank()) "${p.name} · ${p.phone}" else p.name
+                            )
+                        },
+                    addActionLabel = "+ Add New Person",
+                    addDialogTitle = "Add New Person",
+                    addDialogSubtitle = "Saves to your People directory and links to this transaction",
+                    addInputLabel = "Full Name",
+                    addInputPlaceholder = "e.g. Rahul Das",
+                    secondaryInputLabel = "Mobile Number (optional)",
+                    onAddCustom = { personName, personPhone ->
+                        viewModel.addQuickPerson(
+                            name = personName,
+                            phone = personPhone
+                        ) { newId, cleanName, _ ->
+                            personId = newId
+                            if (party.isBlank()) {
+                                party = cleanName
+                            }
+                        }
+                    },
+                    testTag = "quick_add_person_dropdown"
                 )
             }
         }
