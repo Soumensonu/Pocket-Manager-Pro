@@ -1282,75 +1282,21 @@ fun TransactionsScreen(
             onClick = { viewModel.navigateTo(AppScreen.MEMBER_REPORT) }
         )
 
-        // Auto-Detected Bank / UPI Payments Banner
+        // Pending SMS Review Queue Banner
         if (state.detectedPayments.isNotEmpty()) {
             Panel {
                 PanelHead(
-                    title = "Auto-Detected Bank / UPI SMS (${state.detectedPayments.size})",
-                    sub = "Tap Confirm to add directly to your transaction ledger",
+                    title = "Pending SMS Review (${FormatUtils.bn(state.detectedPayments.size)} New)",
+                    sub = "Review & process via guided 4-step wizard before updating balances",
                     icon = { Icon(Icons.Default.Sms, contentDescription = null, tint = c.brand600, modifier = Modifier.size(18.dp)) }
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.detectedPayments.take(4).forEach { dp ->
-                        WellBox(padding = 10.dp) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        PocketBadge(
-                                            text = if (dp.detectedType == "income") "CREDIT" else "DEBIT",
-                                            tone = if (dp.detectedType == "income") BadgeTone.GOOD else BadgeTone.BAD
-                                        )
-                                        Text(
-                                            text = FormatUtils.money(dp.amount),
-                                            fontFamily = SpaceGroteskFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            color = c.ink900
-                                        )
-                                        Text(
-                                            text = "· ${dp.partyOrMerchant}",
-                                            fontFamily = PlusJakartaFontFamily,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 12.sp,
-                                            color = c.ink700
-                                        )
-                                    }
-                                    Text(
-                                        text = dp.rawMessage,
-                                        fontFamily = PlusJakartaFontFamily,
-                                        fontSize = 11.sp,
-                                        color = c.ink600,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                PocketBtn(
-                                    text = "Confirm",
-                                    size = BtnSize.XS,
-                                    onClick = {
-                                        val accId = state.accounts.firstOrNull()?.id ?: 1
-                                        viewModel.confirmDetectedPayment(
-                                            detected = dp,
-                                            accountId = accId,
-                                            categoryId = null
-                                        )
-                                    }
-                                )
-                                IconButton(
-                                    onClick = { viewModel.dismissDetectedPayment(dp) },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = c.ink600, modifier = Modifier.size(15.dp))
-                                }
-                            }
-                        }
+                        PendingSmsQueueItemCard(
+                            detected = dp,
+                            onDecline = { viewModel.declineDetectedPayment(dp) },
+                            onApproveAndProcess = { viewModel.openSmsReviewWizard(dp) }
+                        )
                     }
                 }
             }

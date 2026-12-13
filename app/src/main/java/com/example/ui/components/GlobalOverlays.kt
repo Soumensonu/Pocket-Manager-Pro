@@ -185,71 +185,14 @@ fun UnifiedNotificationCenterModal(
                     Spacer(modifier = Modifier.height(10.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         state.detectedPayments.forEach { dp ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(c.paper50)
-                                    .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
-                                    .padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        PocketBadge(
-                                            text = if (dp.detectedType == "income") "CREDIT" else "DEBIT",
-                                            tone = if (dp.detectedType == "income") BadgeTone.GOOD else BadgeTone.BAD
-                                        )
-                                        Text(
-                                            text = FormatUtils.money(dp.amount),
-                                            fontFamily = SpaceGroteskFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            color = c.ink900
-                                        )
-                                        Text(
-                                            text = "· ${dp.partyOrMerchant}",
-                                            fontFamily = PlusJakartaFontFamily,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 12.sp,
-                                            color = c.ink700,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = dp.rawMessage,
-                                        fontFamily = PlusJakartaFontFamily,
-                                        fontSize = 10.5.sp,
-                                        color = c.ink600,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                            PendingSmsQueueItemCard(
+                                detected = dp,
+                                onDecline = { viewModel.declineDetectedPayment(dp) },
+                                onApproveAndProcess = {
+                                    onClose()
+                                    viewModel.openSmsReviewWizard(dp)
                                 }
-                                PocketBtn(
-                                    text = "Confirm",
-                                    size = BtnSize.XS,
-                                    onClick = {
-                                        val accId = state.accounts.firstOrNull()?.id ?: 1
-                                        viewModel.confirmDetectedPayment(
-                                            detected = dp,
-                                            accountId = accId,
-                                            categoryId = null
-                                        )
-                                    }
-                                )
-                                IconButton(
-                                    onClick = { viewModel.dismissDetectedPayment(dp) },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = c.ink600, modifier = Modifier.size(15.dp))
-                                }
-                            }
+                            )
                         }
                     }
                 }
@@ -322,7 +265,17 @@ fun UnifiedNotificationCenterModal(
                             )
                             .clickable {
                                 onClose()
-                                viewModel.navigateTo(targetScreen)
+                                if (alert.category == AlertCategory.AUTO_PAYMENT) {
+                                    val matchingSms = state.detectedPayments.find { it.id == alert.entityId }
+                                        ?: state.detectedPayments.firstOrNull()
+                                    if (matchingSms != null) {
+                                        viewModel.openSmsReviewWizard(matchingSms)
+                                    } else {
+                                        viewModel.navigateTo(targetScreen)
+                                    }
+                                } else {
+                                    viewModel.navigateTo(targetScreen)
+                                }
                             }
                             .padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,

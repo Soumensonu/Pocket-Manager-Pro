@@ -149,6 +149,8 @@ fun PocketManagerShell(
     val canGoBack by viewModel.canNavigateBack.collectAsStateWithLifecycle()
     val quickOpen by viewModel.quickAddOpen.collectAsStateWithLifecycle()
     val quickMode by viewModel.quickAddMode.collectAsStateWithLifecycle()
+    val processingSmsPayment by viewModel.processingSmsPayment.collectAsStateWithLifecycle()
+    val smsWizardContext by viewModel.smsWizardContext.collectAsStateWithLifecycle()
     val searchOpen by viewModel.globalSearchOpen.collectAsStateWithLifecycle()
     val notifOpen by viewModel.notificationCenterOpen.collectAsStateWithLifecycle()
     val otaState by GitHubUpdateManager.state.collectAsStateWithLifecycle()
@@ -345,6 +347,14 @@ fun PocketManagerShell(
                 state = state,
                 viewModel = viewModel,
                 onClose = { viewModel.closeQuickAdd() }
+            )
+
+            SmsReviewWizardModal(
+                detected = processingSmsPayment,
+                state = state,
+                wizardContext = smsWizardContext,
+                viewModel = viewModel,
+                onClose = { viewModel.closeSmsReviewWizard() }
             )
 
             GlobalSearchModal(

@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -316,6 +317,86 @@ fun DashboardScreen(
             }
         }
 
+        // Prominent Pending SMS Review Queue Card at top of Dashboard (Zero Silent Auto-Entry)
+        if (state.detectedPayments.isNotEmpty()) {
+            val pendingCount = state.detectedPayments.size
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(c.amberGlow.copy(alpha = 0.13f))
+                    .border(1.5.dp, Color(0xFFB4791B).copy(alpha = 0.4f), RoundedCornerShape(20.dp))
+                    .padding(14.dp)
+                    .testTag("dashboard_pending_sms_review_card"),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Color(0xFFD97706)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Sms,
+                            contentDescription = "Pending SMS review",
+                            tint = Color.White,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Pending SMS Review (${FormatUtils.bn(pendingCount)} New)",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp,
+                                color = c.ink900
+                            )
+                        }
+                        Text(
+                            text = "Not added to balances yet — Decline or Approve & Process each alert",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.sp,
+                            color = c.ink700
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    state.detectedPayments.take(3).forEach { dp ->
+                        PendingSmsQueueItemCard(
+                            detected = dp,
+                            onDecline = { viewModel.declineDetectedPayment(dp) },
+                            onApproveAndProcess = { viewModel.openSmsReviewWizard(dp) }
+                        )
+                    }
+                }
+
+                if (pendingCount > 3) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        PocketBtn(
+                            text = "View all ${FormatUtils.bn(pendingCount)} pending SMS",
+                            size = BtnSize.XS,
+                            variant = BtnVariant.OUTLINE,
+                            onClick = { viewModel.openNotificationCenter() }
+                        )
+                    }
+                }
+            }
+        }
+
         HeroCardSection(dash = dash, onNavigate = { viewModel.navigateTo(it) })
 
         // Switch Profile Modal
@@ -498,14 +579,6 @@ fun DashboardScreen(
         }
 
         // Alert banners
-        if (state.detectedPayments.isNotEmpty()) {
-            AlertBanner(
-                text = "${FormatUtils.bn(state.detectedPayments.size)} Bank/UPI payment message(s) detected and waiting for confirmation.",
-                cta = "Review SMS",
-                isDanger = false,
-                onClick = { viewModel.openNotificationCenter() }
-            )
-        }
         if (s.overBudgetCount > 0 || s.budgetProgress > 90.0) {
             val overNames = dash.budgets.filter { it.progress > 100.0 || it.items.any { item -> item.progress > 100.0 } }
                 .joinToString(", ") { it.name }

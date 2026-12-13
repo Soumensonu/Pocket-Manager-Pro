@@ -166,6 +166,14 @@ data class AppUiState(
     val toasts: List<ToastMessage> = emptyList()
 )
 
+data class SmsWizardWorkspaceContext(
+    val profile: ProfileMetadata,
+    val accounts: List<AccountEntity>,
+    val categories: List<CategoryNode>,
+    val allCategoriesFlat: List<CategoryEntity>,
+    val activeMembers: List<FamilyMemberEntity>
+)
+
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class PocketManagerViewModel(application: Application) : AndroidViewModel(application) {
     private val navPrefs = application.getSharedPreferences("pocket_nav_prefs", Context.MODE_PRIVATE)
@@ -205,6 +213,12 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     private val _quickAddOpen = MutableStateFlow(false)
     val quickAddOpen: StateFlow<Boolean> = _quickAddOpen.asStateFlow()
+
+    private val _processingSmsPayment = MutableStateFlow<DetectedPaymentEntity?>(null)
+    val processingSmsPayment: StateFlow<DetectedPaymentEntity?> = _processingSmsPayment.asStateFlow()
+
+    private val _smsWizardContext = MutableStateFlow<SmsWizardWorkspaceContext?>(null)
+    val smsWizardContext: StateFlow<SmsWizardWorkspaceContext?> = _smsWizardContext.asStateFlow()
 
     private val _quickAddMode = MutableStateFlow(QuickMode.EXPENSE)
     val quickAddMode: StateFlow<QuickMode> = _quickAddMode.asStateFlow()
@@ -1591,34 +1605,174 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    // ---------------- Auto-Detected SMS / Notification Actions ----------------
+    // ---------------- Auto-Detected SMS / Notification Review Queue & 4-Step Wizard ----------------
+    fun openSmsReviewWizard(detected: DetectedPaymentEntity) {
+        _processingSmsPayment.value = detected
+        loadSmsWizardWorkspace(_activeProfile.value.id)
+    }
+
+    fun closeSmsReviewWizard() {
+        _processingSmsPayment.value = null
+        _smsWizardContext.value = null
+    }
+
+    fun loadSmsWizardWorkspace(profileId: String) {
+        val targetProfile = profileManager.getProfiles().find { it.id == profileId }
+            ?: _activeProfile.value
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val targetDb = PocketDatabase.getDatabase(getApplication(), targetProfile.dbName)
+                val targetDao = targetDb.pocketDao()
+                PocketDatabase.seedInitialDataIfEmpty(
+                    dao = targetDao,
+                    isNewProfileDb = targetProfile.id != ProfileMetadata.DEFAULT_ID
+                )
+                if (targetProfile.isBusinessOrWorkWorkspace()) {
+                    PocketDatabase.cleanupUntouchedFamilySeedsForBusiness(getApplication(), targetProfile)
+                } else {
+                    PocketDatabase.seedDefaultFamilyMembersIfEmpty(targetDao, targetProfile.id)
+                }
+                val accounts = targetDao.getAccountsList()
+                val cats = targetDao.getCategoriesList()
+                val members = targetDao.getFamilyMembersList().filter { it.isActive }
+                _smsWizardContext.value = SmsWizardWorkspaceContext(
+                    profile = targetProfile,
+                    accounts = accounts,
+                    categories = FinanceEngine.buildCategoryTree(cats),
+                    allCategoriesFlat = cats,
+                    activeMembers = members
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun addMemberForSmsWizardWorkspace(
+        profileId: String,
+        name: String,
+        relationship: String = "Other",
+        onCreated: ((Int) -> Unit)? = null
+    ) {
+        val cleanName = capFirst(name.trim())
+        if (cleanName.isBlank()) {
+            showToast("Enter a name", ToastKind.ERROR)
+            return
+        }
+        val cleanRel = relationship.trim().ifBlank { "Other" }
+        val targetProfile = profileManager.getProfiles().find { it.id == profileId }
+            ?: _activeProfile.value
+        viewModelScope.launch(Dispatchers.IO) {
+            val targetDao = PocketDatabase.getDatabase(getApplication(), targetProfile.dbName).pocketDao()
+            val newId = targetDao.insertFamilyMember(
+                FamilyMemberEntity(
+                    workspaceId = targetProfile.id,
+                    name = cleanName,
+                    relationship = cleanRel,
+                    isActive = true,
+                    createdAt = System.currentTimeMillis()
+                )
+            ).toInt()
+            val accounts = targetDao.getAccountsList()
+            val cats = targetDao.getCategoriesList()
+            val members = targetDao.getFamilyMembersList().filter { it.isActive }
+            _smsWizardContext.value = SmsWizardWorkspaceContext(
+                profile = targetProfile,
+                accounts = accounts,
+                categories = FinanceEngine.buildCategoryTree(cats),
+                allCategoriesFlat = cats,
+                activeMembers = members
+            )
+            withContext(Dispatchers.Main) {
+                showToast("$cleanName added to ${targetProfile.name}")
+                onCreated?.invoke(newId)
+            }
+        }
+    }
+
+    fun processPendingSmsTransaction(
+        detected: DetectedPaymentEntity,
+        targetProfileId: String,
+        type: String,
+        accountId: Int,
+        categoryId: Int?,
+        beneficiaryMemberId: Int?,
+        note: String,
+        date: String = detected.date
+    ) {
+        val amountPaise = MemberExpenseReportEngine.toMinorUnits(detected.amount)
+        if (amountPaise <= 0L) {
+            showToast("Invalid SMS transaction amount", ToastKind.ERROR)
+            return
+        }
+        val exactAmount = amountPaise / 100.0
+        val cleanType = if (type.equals("income", ignoreCase = true)) "income" else "expense"
+        val targetProfile = profileManager.getProfiles().find { it.id == targetProfileId }
+            ?: _activeProfile.value
+        val cleanNote = note.trim().ifBlank {
+            detected.partyOrMerchant.ifBlank { detected.senderOrApp }
+        }
+        val cleanDate = date.trim().ifBlank { FormatUtils.todayStr() }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val targetDao = PocketDatabase.getDatabase(getApplication(), targetProfile.dbName).pocketDao()
+                targetDao.insertTransaction(
+                    TransactionEntity(
+                        type = cleanType,
+                        amount = exactAmount,
+                        accountId = accountId,
+                        categoryId = categoryId,
+                        party = detected.partyOrMerchant.ifBlank { detected.senderOrApp },
+                        note = cleanNote,
+                        date = cleanDate,
+                        beneficiaryMemberId = if (cleanType == "expense") beneficiaryMemberId else null
+                    )
+                )
+                // Remove from active queue permanently without duplicating
+                dao.updateDetectedPayment(detected.copy(isImported = true))
+                if (targetProfile.id == _activeProfile.value.id) {
+                    onLocalDatabaseMutated(targetProfile.id)
+                } else {
+                    DriveSyncPrefs.setLocalLastModified(getApplication(), targetProfile.id, System.currentTimeMillis())
+                }
+                withContext(Dispatchers.Main) {
+                    _processingSmsPayment.value = null
+                    _smsWizardContext.value = null
+                    showToast(
+                        "Saved ${MemberExpenseReportEngine.formatMinorUnits(amountPaise)} to ${targetProfile.name}!",
+                        ToastKind.SUCCESS
+                    )
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    showToast("Failed to save SMS transaction: ${e.localizedMessage ?: "Error"}", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
     fun confirmDetectedPayment(
         detected: DetectedPaymentEntity,
         accountId: Int,
         categoryId: Int? = null
     ) {
+        // Redirect any legacy call into the guided 4-step review wizard so nothing is saved blindly
+        openSmsReviewWizard(detected)
+    }
+
+    fun declineDetectedPayment(detected: DetectedPaymentEntity) {
         viewModelScope.launch {
-            dao.insertTransaction(
-                TransactionEntity(
-                    type = detected.detectedType,
-                    amount = detected.amount,
-                    accountId = accountId,
-                    categoryId = categoryId,
-                    party = detected.partyOrMerchant,
-                    note = "Auto-imported from ${detected.senderOrApp}",
-                    date = detected.date
-                )
-            )
-            dao.updateDetectedPayment(detected.copy(isImported = true))
-            showToast("${FormatUtils.money(detected.amount)} imported to ledger")
+            dao.updateDetectedPayment(detected.copy(isDismissed = true))
+            if (_processingSmsPayment.value?.id == detected.id) {
+                _processingSmsPayment.value = null
+                _smsWizardContext.value = null
+            }
+            showToast("SMS declined and removed from review queue", ToastKind.INFO)
         }
     }
 
     fun dismissDetectedPayment(detected: DetectedPaymentEntity) {
-        viewModelScope.launch {
-            dao.updateDetectedPayment(detected.copy(isDismissed = true))
-            showToast("Detected alert dismissed", ToastKind.INFO)
-        }
+        declineDetectedPayment(detected)
     }
 
     fun simulateOrParseSmsToQueue(rawSms: String, sender: String = "Bank SMS") {
@@ -1627,19 +1781,41 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             showToast("Could not detect a valid amount and debit/credit keyword in this text", ToastKind.ERROR)
             return
         }
+        val exactPaise = MemberExpenseReportEngine.toMinorUnits(parsed.amount)
+        if (exactPaise <= 0L) {
+            showToast("Could not detect a valid amount in this text", ToastKind.ERROR)
+            return
+        }
+        val friendlySender = SmartSmsParser.resolveFriendlySender(sender)
+        val today = FormatUtils.todayStr()
         viewModelScope.launch {
+            val existing = dao.getDetectedPaymentsList()
+            val duplicate = existing.any { row ->
+                !row.isDismissed &&
+                    !row.isImported &&
+                    row.date == today &&
+                    MemberExpenseReportEngine.toMinorUnits(row.amount) == exactPaise &&
+                    row.rawMessage.equals(parsed.rawText, ignoreCase = true)
+            }
+            if (duplicate) {
+                showToast("This SMS is already waiting in the Pending SMS Review Queue", ToastKind.INFO)
+                return@launch
+            }
             dao.insertDetectedPayment(
                 DetectedPaymentEntity(
-                    senderOrApp = sender,
+                    senderOrApp = friendlySender,
                     rawMessage = parsed.rawText,
                     detectedType = parsed.type,
-                    amount = parsed.amount,
+                    amount = exactPaise / 100.0,
                     partyOrMerchant = parsed.partyOrMerchant,
                     accountHint = parsed.accountHint,
-                    date = FormatUtils.todayStr()
+                    date = today,
+                    isImported = false,
+                    isDismissed = false,
+                    receivedAt = System.currentTimeMillis()
                 )
             )
-            showToast("Detected ${FormatUtils.money(parsed.amount)} (${parsed.type.uppercase()}) — added to review queue!")
+            showToast("Queued ${MemberExpenseReportEngine.formatMinorUnits(exactPaise)} for review — tap Approve & Process to save!")
         }
     }
 

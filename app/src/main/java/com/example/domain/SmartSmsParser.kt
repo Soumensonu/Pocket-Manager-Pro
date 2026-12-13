@@ -53,14 +53,14 @@ object AutoPaymentDetectorConfig {
         prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
-    fun isAutoLogEnabled(context: Context): Boolean {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_AUTO_LOG, false)
+    fun isAutoLogEnabled(@Suppress("UNUSED_PARAMETER") context: Context): Boolean {
+        // Silent auto-entry is permanently disabled: all detected SMS must pass through the Pending SMS Review Queue.
+        return false
     }
 
-    fun setAutoLogEnabled(context: Context, enabled: Boolean) {
+    fun setAutoLogEnabled(context: Context, @Suppress("UNUSED_PARAMETER") enabled: Boolean) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_AUTO_LOG, enabled).apply()
+        prefs.edit().putBoolean(KEY_AUTO_LOG, false).apply()
     }
 
     fun isNotificationListenerEnabled(context: Context): Boolean {
@@ -538,7 +538,13 @@ object AutoPaymentIngestionManager {
         }
 
         val friendlySender = SmartSmsParser.resolveFriendlySender(senderOrApp)
-        val autoLog = AutoPaymentDetectorConfig.isAutoLogEnabled(appCtx)
+        val exactAmountPaise = MemberExpenseReportEngine.toMinorUnits(parsed.amount)
+        if (exactAmountPaise <= 0L) {
+            onComplete?.invoke()
+            return
+        }
+        val normalizedRaw = parsed.rawText.trim().lowercase(Locale.ROOT)
+        val exactDate = FormatUtils.todayStr()
 
         scope.launch {
             try {
@@ -547,59 +553,30 @@ object AutoPaymentIngestionManager {
                     val now = System.currentTimeMillis()
                     val existing = dao.getDetectedPaymentsList()
 
-                    // Final Room DB safety check within 5 minutes
+                    // Strict Room DB duplicate guard across pending, approved, and declined SMS history:
+                    // Prevents duplicate SMS IDs/bodies on the same day or cross-channel bursts within 5 minutes.
                     val alreadyInDb = existing.any { row ->
+                        val rowPaise = MemberExpenseReportEngine.toMinorUnits(row.amount)
+                        val sameAmtType = rowPaise == exactAmountPaise && row.detectedType == parsed.type
+                        val exactSameBodyToday = row.date == exactDate &&
+                            row.rawMessage.trim().lowercase(Locale.ROOT) == normalizedRaw
                         val within5Min = kotlin.math.abs(now - row.receivedAt) < 300_000L
-                        val sameAmtType = row.amount == parsed.amount && row.detectedType == parsed.type
                         val sameAccount = !parsed.accountHint.isNullOrBlank() &&
                             row.accountHint == parsed.accountHint
-                        val sameBody = row.rawMessage.equals(parsed.rawText, ignoreCase = true)
                         val sameParty = row.partyOrMerchant.equals(parsed.partyOrMerchant, ignoreCase = true)
-                        within5Min && sameAmtType && (sameBody || sameAccount || sameParty)
+                        exactSameBodyToday || (within5Min && sameAmtType && (sameAccount || sameParty))
                     }
 
                     if (!alreadyInDb) {
-                        if (autoLog) {
-                            val accounts = dao.getAccountsList()
-                            val matchedAccount = parsed.accountHint?.let { hint ->
-                                accounts.firstOrNull {
-                                    it.name.contains(hint, ignoreCase = true) ||
-                                        (it.institution?.contains(hint, ignoreCase = true) == true)
-                                }
-                            } ?: accounts.firstOrNull()
-
-                            if (matchedAccount != null) {
-                                dao.insertTransaction(
-                                    TransactionEntity(
-                                        type = parsed.type,
-                                        amount = parsed.amount,
-                                        accountId = matchedAccount.id,
-                                        categoryId = null,
-                                        party = parsed.partyOrMerchant,
-                                        note = "Auto-logged from $friendlySender" +
-                                            (parsed.accountHint?.let { " (••$it)" } ?: ""),
-                                        date = FormatUtils.todayStr()
-                                    )
-                                )
-                                dao.insertDetectedPayment(
-                                    DetectedPaymentEntity(
-                                        senderOrApp = friendlySender,
-                                        rawMessage = parsed.rawText,
-                                        detectedType = parsed.type,
-                                        amount = parsed.amount,
-                                        partyOrMerchant = parsed.partyOrMerchant,
-                                        accountHint = parsed.accountHint,
-                                        date = FormatUtils.todayStr(),
-                                        isImported = true,
-                                        receivedAt = now
-                                    )
-                                )
-                            } else {
-                                insertPendingDetected(dao, friendlySender, parsed, now)
-                            }
-                        } else {
-                            insertPendingDetected(dao, friendlySender, parsed, now)
-                        }
+                        // NEVER auto-save silently to TransactionEntity or alter account balances.
+                        // Always queue in detected_payments for explicit 4-step user review & approval.
+                        insertPendingDetected(
+                            dao = dao,
+                            friendlySender = friendlySender,
+                            parsed = parsed.copy(amount = exactAmountPaise / 100.0),
+                            date = exactDate,
+                            now = now
+                        )
                     }
                 }
             } catch (_: Exception) {
@@ -613,6 +590,7 @@ object AutoPaymentIngestionManager {
         dao: com.example.data.PocketDao,
         friendlySender: String,
         parsed: ParsedPaymentMessage,
+        date: String,
         now: Long
     ) {
         dao.insertDetectedPayment(
@@ -623,7 +601,9 @@ object AutoPaymentIngestionManager {
                 amount = parsed.amount,
                 partyOrMerchant = parsed.partyOrMerchant,
                 accountHint = parsed.accountHint,
-                date = FormatUtils.todayStr(),
+                date = date,
+                isImported = false,
+                isDismissed = false,
                 receivedAt = now
             )
         )

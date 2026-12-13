@@ -2253,26 +2253,10 @@ fun SettingsScreen(
                 HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
 
                 SettingsRow(
-                    title = "Auto-log directly to ledger",
-                    sub = if (autoLogEnabled) {
-                        "Detected bank/UPI transactions are recorded automatically"
-                    } else {
-                        "Queues alerts for 1-tap review & approval (recommended)"
-                    },
+                    title = "Review Mode: Guided 4-Step Approval",
+                    sub = "Detected bank & card SMS are held in the Pending SMS Review Queue and never silently alter balances until approved.",
                     right = {
-                        Switch(
-                            checked = autoLogEnabled,
-                            enabled = detectorEnabled,
-                            onCheckedChange = { enabled ->
-                                autoLogEnabled = enabled
-                                AutoPaymentDetectorConfig.setAutoLogEnabled(context, enabled)
-                                viewModel.showToast(
-                                    if (enabled) "Auto-logging directly to ledger enabled"
-                                    else "Switched to 1-tap approval queue",
-                                    com.example.viewmodel.ToastKind.INFO
-                                )
-                            }
-                        )
+                        PocketBadge(text = "Safe Mode", tone = BadgeTone.GOOD)
                     }
                 )
             }
