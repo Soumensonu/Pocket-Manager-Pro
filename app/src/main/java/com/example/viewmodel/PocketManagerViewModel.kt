@@ -234,6 +234,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _pendingWidgetAction = MutableStateFlow<String?>(null)
     val pendingWidgetAction: StateFlow<String?> = _pendingWidgetAction.asStateFlow()
 
+    private val _pendingWidgetSmsId = MutableStateFlow<Int?>(null)
+
     private val _quickAddPrefillPersonId = MutableStateFlow<Int?>(null)
     val quickAddPrefillPersonId: StateFlow<Int?> = _quickAddPrefillPersonId.asStateFlow()
 
@@ -519,6 +521,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     fun onAppForegrounded(context: Context) {
         evaluateAppLockTimeoutOnForeground()
         val appCtx = context.applicationContext
+        PocketNotificationManager.ensureChannels(appCtx)
+        PocketNotificationManager.rescheduleAllActiveRemindersAsync(appCtx)
         if (!_userAuth.value.isGoogleConnected) return
         retryPendingAutoBackupIfNeeded(appCtx)
         checkForNewerCloudBackupOnForeground(appCtx, forceCheck = false)
@@ -1006,10 +1010,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         _quickAddEditTx.value = null
     }
 
-    fun handleWidgetAction(action: String?) {
+    fun handleWidgetAction(action: String?, detectedSmsId: Int? = null) {
         val clean = action?.trim().orEmpty()
         if (clean.isBlank()) return
         _pendingWidgetAction.value = clean
+        _pendingWidgetSmsId.value = detectedSmsId
         if (!uiState.value.loading && _isAppUnlocked.value && _userAuth.value.isRegistered) {
             executePendingWidgetActionIfReady()
         }
@@ -1017,7 +1022,9 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     fun executePendingWidgetActionIfReady() {
         val action = _pendingWidgetAction.value ?: return
+        val smsId = _pendingWidgetSmsId.value
         _pendingWidgetAction.value = null
+        _pendingWidgetSmsId.value = null
         when (action) {
             WidgetContract.ACTION_ADD_EXPENSE -> {
                 openQuickAdd(QuickMode.EXPENSE, initialScope = "individual")
@@ -1049,11 +1056,15 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             WidgetContract.ACTION_OPEN_NOTES -> {
                 navigateTo(AppScreen.NOTES)
             }
+            WidgetContract.ACTION_OPEN_REMINDERS -> {
+                navigateTo(AppScreen.REMINDERS)
+            }
             WidgetContract.ACTION_OPEN_SMS_REVIEW -> {
                 navigateTo(AppScreen.DASHBOARD)
-                val firstPending = uiState.value.detectedPayments.firstOrNull()
-                if (firstPending != null) {
-                    openSmsReviewWizard(firstPending)
+                val targetSms = smsId?.let { id -> uiState.value.detectedPayments.find { it.id == id } }
+                    ?: uiState.value.detectedPayments.firstOrNull()
+                if (targetSms != null) {
+                    openSmsReviewWizard(targetSms)
                 }
             }
             WidgetContract.ACTION_OPEN_DASHBOARD -> {
@@ -1770,6 +1781,71 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun addCategoryForSmsWizardWorkspace(
+        profileId: String,
+        name: String,
+        kind: String,
+        parentId: Int? = null,
+        onCreated: ((Int) -> Unit)? = null
+    ) {
+        val cleanName = capFirst(name.trim())
+        if (cleanName.isBlank()) {
+            showToast("Enter a category name", ToastKind.ERROR)
+            return
+        }
+        val targetProfile = profileManager.getProfiles().find { it.id == profileId }
+            ?: _activeProfile.value
+        viewModelScope.launch(Dispatchers.IO) {
+            val targetDao = PocketDatabase.getDatabase(getApplication(), targetProfile.dbName).pocketDao()
+            val existingList = targetDao.getCategoriesList()
+            val parent = parentId?.let { pid -> existingList.firstOrNull { it.id == pid } }
+            val resolvedKind = parent?.kind ?: if (kind.equals("income", ignoreCase = true)) "income" else "expense"
+            val duplicate = existingList.firstOrNull {
+                it.parentId == parentId &&
+                    it.kind.equals(resolvedKind, ignoreCase = true) &&
+                    it.name.trim().equals(cleanName, ignoreCase = true)
+            }
+            val resultId = if (duplicate != null) {
+                duplicate.id
+            } else {
+                val maxOrder = existingList.maxOfOrNull { it.sortOrder } ?: 0
+                val defaultColor = parent?.color ?: if (resolvedKind == "income") "#0B6B54" else "#2563EB"
+                val defaultIcon = parent?.icon ?: if (resolvedKind == "income") "wallet" else "tag"
+                targetDao.insertCategory(
+                    CategoryEntity(
+                        name = cleanName,
+                        kind = resolvedKind,
+                        parentId = parentId,
+                        color = defaultColor,
+                        icon = defaultIcon,
+                        sortOrder = maxOrder + 1
+                    )
+                ).toInt()
+            }
+            val accounts = targetDao.getAccountsList()
+            val cats = targetDao.getCategoriesList()
+            val members = targetDao.getFamilyMembersList().filter { it.isActive }
+            _smsWizardContext.value = SmsWizardWorkspaceContext(
+                profile = targetProfile,
+                accounts = accounts,
+                categories = FinanceEngine.buildCategoryTree(cats),
+                allCategoriesFlat = cats,
+                activeMembers = members
+            )
+            withContext(Dispatchers.Main) {
+                val toastText = if (duplicate != null) {
+                    "Selected existing category '${duplicate.name}'"
+                } else if (parentId != null) {
+                    "Sub-category '$cleanName' added to ${targetProfile.name}"
+                } else {
+                    "Category '$cleanName' added to ${targetProfile.name}"
+                }
+                showToast(toastText)
+                onCreated?.invoke(resultId)
+            }
+        }
+    }
+
     fun processPendingSmsTransaction(
         detected: DetectedPaymentEntity,
         targetProfileId: String,
@@ -1884,7 +1960,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 showToast("This SMS is already waiting in the Pending SMS Review Queue", ToastKind.INFO)
                 return@launch
             }
-            dao.insertDetectedPayment(
+            val insertedId = dao.insertDetectedPayment(
                 DetectedPaymentEntity(
                     senderOrApp = friendlySender,
                     rawMessage = parsed.rawText,
@@ -1897,8 +1973,17 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     isDismissed = false,
                     receivedAt = System.currentTimeMillis()
                 )
-            )
+            ).toInt()
             PocketWidgetUpdater.refreshAllWidgets(getApplication())
+            PocketNotificationManager.showDetectedSmsNotification(
+                context = getApplication(),
+                detectedId = insertedId,
+                senderOrApp = friendlySender,
+                partyOrMerchant = parsed.partyOrMerchant,
+                amountPaise = exactPaise,
+                detectedType = parsed.type,
+                rawMessage = parsed.rawText
+            )
             showToast("Queued ${MemberExpenseReportEngine.formatMinorUnits(exactPaise)} for review — tap Approve & Process to save!")
         }
     }
@@ -3227,40 +3312,46 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             showToast("Enter a title and date/time", ToastKind.ERROR)
             return
         }
+        val workspaceName = _activeProfile.value.name
         viewModelScope.launch {
             if (editId != null) {
                 val existing = dao.getReminderById(editId)
-                dao.updateReminder(
-                    ReminderEntity(
-                        id = editId,
-                        title = capFirst(title),
-                        description = description.trim().ifBlank { null }?.let { capFirst(it) },
-                        remindAt = remindAt,
-                        recurrence = recurrence,
-                        intervalCount = max(1, intervalCount),
-                        advanceMinutes = max(0, advanceMinutes),
-                        isDone = existing?.isDone ?: false,
-                        updatedAt = System.currentTimeMillis()
-                    )
+                val updated = ReminderEntity(
+                    id = editId,
+                    title = capFirst(title),
+                    description = description.trim().ifBlank { null }?.let { capFirst(it) },
+                    remindAt = remindAt,
+                    recurrence = recurrence,
+                    intervalCount = max(1, intervalCount),
+                    advanceMinutes = max(0, advanceMinutes),
+                    isDone = existing?.isDone ?: false,
+                    updatedAt = System.currentTimeMillis()
                 )
-                showToast("Reminder updated")
+                dao.updateReminder(updated)
+                PocketNotificationManager.scheduleReminder(getApplication(), updated, workspaceName)
+                showToast("Reminder updated & scheduled")
             } else {
-                dao.insertReminder(
-                    ReminderEntity(
-                        title = capFirst(title),
-                        description = description.trim().ifBlank { null }?.let { capFirst(it) },
-                        remindAt = remindAt,
-                        recurrence = recurrence,
-                        intervalCount = max(1, intervalCount),
-                        advanceMinutes = max(0, advanceMinutes)
-                    )
+                val draft = ReminderEntity(
+                    title = capFirst(title),
+                    description = description.trim().ifBlank { null }?.let { capFirst(it) },
+                    remindAt = remindAt,
+                    recurrence = recurrence,
+                    intervalCount = max(1, intervalCount),
+                    advanceMinutes = max(0, advanceMinutes)
                 )
-                showToast("Reminder created")
+                val newId = dao.insertReminder(draft).toInt()
+                PocketNotificationManager.scheduleReminder(
+                    getApplication(),
+                    draft.copy(id = newId),
+                    workspaceName
+                )
+                showToast("Reminder created & scheduled")
             }
         }
     }
 
     fun completeReminder(reminder: ReminderEntity) {
+        val workspaceName = _activeProfile.value.name
         viewModelScope.launch {
             dao.updateReminder(
                 reminder.copy(
@@ -3269,19 +3360,24 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     updatedAt = System.currentTimeMillis()
                 )
             )
+            PocketNotificationManager.cancelReminder(getApplication(), reminder.id, workspaceName)
             if (reminder.recurrence != "none") {
                 val nextAt = FormatUtils.advanceReminderDateTime(reminder.remindAt, reminder.recurrence, reminder.intervalCount)
-                dao.insertReminder(
-                    ReminderEntity(
-                        title = reminder.title,
-                        description = reminder.description,
-                        remindAt = nextAt,
-                        recurrence = reminder.recurrence,
-                        intervalCount = reminder.intervalCount,
-                        advanceMinutes = reminder.advanceMinutes,
-                        relatedType = reminder.relatedType,
-                        relatedId = reminder.relatedId
-                    )
+                val nextDraft = ReminderEntity(
+                    title = reminder.title,
+                    description = reminder.description,
+                    remindAt = nextAt,
+                    recurrence = reminder.recurrence,
+                    intervalCount = reminder.intervalCount,
+                    advanceMinutes = reminder.advanceMinutes,
+                    relatedType = reminder.relatedType,
+                    relatedId = reminder.relatedId
+                )
+                val nextId = dao.insertReminder(nextDraft).toInt()
+                PocketNotificationManager.scheduleReminder(
+                    getApplication(),
+                    nextDraft.copy(id = nextId),
+                    workspaceName
                 )
                 showToast("Completed — next occurrence scheduled")
             } else {
@@ -3291,22 +3387,26 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun snoozeReminder(reminder: ReminderEntity, minutes: Int = 15) {
+        val workspaceName = _activeProfile.value.name
         viewModelScope.launch {
             val nextTime = java.util.Date(System.currentTimeMillis() + minutes * 60_000L)
-            dao.updateReminder(
-                reminder.copy(
-                    remindAt = FormatUtils.nowDateTimeStr(nextTime),
-                    isDone = false,
-                    updatedAt = System.currentTimeMillis()
-                )
+            val snoozed = reminder.copy(
+                remindAt = FormatUtils.nowDateTimeStr(nextTime),
+                advanceMinutes = 0,
+                isDone = false,
+                updatedAt = System.currentTimeMillis()
             )
+            dao.updateReminder(snoozed)
+            PocketNotificationManager.scheduleReminder(getApplication(), snoozed, workspaceName)
             showToast("Reminder snoozed for $minutes min")
         }
     }
 
     fun deleteReminder(id: Int) {
+        val workspaceName = _activeProfile.value.name
         viewModelScope.launch {
             dao.deleteReminder(id)
+            PocketNotificationManager.cancelReminder(getApplication(), id, workspaceName)
             showToast("Reminder deleted")
         }
     }

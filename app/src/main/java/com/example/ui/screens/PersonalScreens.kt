@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -415,7 +416,12 @@ fun RemindersScreen(
         }
     ) {
         PocketField(label = "Reminder title") {
-            PocketInput(value = title, onValueChange = { title = it }, placeholder = "e.g. Call the dentist")
+            PocketInput(
+                value = title,
+                onValueChange = { title = it },
+                placeholder = "e.g. Call the dentist",
+                imeAction = ImeAction.Next
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Date (YYYY-MM-DD)", modifier = Modifier.weight(1f)) {
@@ -424,14 +430,11 @@ fun RemindersScreen(
                     onValueChange = { remindDate = it }
                 )
             }
-            PocketField(label = "Time (HH:mm)", modifier = Modifier.weight(1f)) {
-                PocketInput(
+            PocketField(label = "Time", modifier = Modifier.weight(1f)) {
+                PocketTimePickerInput(
                     value = remindTime,
-                    onValueChange = { remindTime = formatAutoTimeHm(it, remindTime) },
-                    placeholder = "09:00",
-                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-                    autoCapitalize = false
+                    onValueChange = { remindTime = it },
+                    testTag = "reminder_time_picker_input"
                 )
             }
         }
@@ -457,7 +460,13 @@ fun RemindersScreen(
             }
         }
         PocketField(label = "Details") {
-            PocketInput(value = description, onValueChange = { description = it }, placeholder = "Address, preparation...", singleLine = false)
+            PocketInput(
+                value = description,
+                onValueChange = { description = it },
+                placeholder = "Address, preparation...",
+                singleLine = false,
+                imeAction = ImeAction.Done
+            )
         }
     }
 }

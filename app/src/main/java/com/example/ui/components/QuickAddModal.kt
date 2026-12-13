@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,6 +91,8 @@ fun QuickAddModal(
     }
     var note by remember(formKey) { mutableStateOf(editingTx?.note ?: "") }
     var date by remember(formKey) { mutableStateOf(editingTx?.date ?: FormatUtils.todayStr()) }
+    var addCategoryDialogOpen by remember(formKey) { mutableStateOf(false) }
+    var newCategoryName by remember(formKey) { mutableStateOf("") }
 
     // Expense scope: "individual" or "split" (new expense only)
     var expenseScope by remember(formKey, initialScope) {
@@ -539,7 +542,8 @@ fun QuickAddModal(
             PocketMoneyInput(
                 value = amount,
                 onValueChange = { amount = it },
-                placeholder = "0.00"
+                placeholder = "0.00",
+                imeAction = ImeAction.Next
             )
         }
 
@@ -790,9 +794,9 @@ fun QuickAddModal(
                         options = listOf(SelectOption<Int?>(null, "Choose a category")) +
                             tree.map { main -> SelectOption<Int?>(main.id, main.name) },
                         placeholder = "Choose a category",
-                        addActionLabel = "+ Add Custom",
-                        addDialogTitle = "Add Custom Category",
-                        addDialogSubtitle = "Creates a new ${if (kindFilter == "income") "income" else "expense"} main category and selects it",
+                        addActionLabel = "+ Add New Category",
+                        addDialogTitle = "Add New Category",
+                        addDialogSubtitle = "Creates a new ${if (kindFilter == "income") "income" else "expense"} category in ${state.activeProfile.name} and selects it",
                         addInputLabel = "Category Name",
                         addInputPlaceholder = if (kindFilter == "income") "e.g. Freelance, Bonus" else "e.g. Pet Care, Gym",
                         onAddCustom = { catName, _ ->
@@ -817,7 +821,7 @@ fun QuickAddModal(
                             options = listOf(SelectOption<Int?>(null, "${activeMainCat.name} (General)")) +
                                 activeMainCat.children.map { sub -> SelectOption<Int?>(sub.id, sub.name) },
                             placeholder = "${activeMainCat.name} (General)",
-                            addActionLabel = "+ Add Custom",
+                            addActionLabel = "+ Add New Sub-category",
                             addDialogTitle = "Add Sub-category",
                             addDialogSubtitle = "Added under '${activeMainCat.name}' and selected automatically",
                             addInputLabel = "Sub-category Name",
@@ -857,6 +861,7 @@ fun QuickAddModal(
                     value = party,
                     onValueChange = { party = it },
                     placeholder = if (expenseScope == "split") "e.g. Dinner at Spice Villa" else "Optional",
+                    imeAction = ImeAction.Next,
                     capitalization = if (expenseScope == "split" && mode == QuickMode.EXPENSE) {
                         androidx.compose.ui.text.input.KeyboardCapitalization.Sentences
                     } else {
@@ -910,11 +915,12 @@ fun QuickAddModal(
                 value = note,
                 onValueChange = { note = it },
                 placeholder = "Anything worth remembering...",
-                singleLine = false
+                singleLine = false,
+                imeAction = ImeAction.Done
             )
         }
 
-        if (mode != QuickMode.TRANSFER && tree.isNotEmpty()) {
+        if (mode != QuickMode.TRANSFER && mode != QuickMode.GOAL) {
             Text(
                 text = "Quick category chips",
                 fontFamily = PlusJakartaFontFamily,
@@ -958,7 +964,72 @@ fun QuickAddModal(
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(c.brand50)
+                        .border(1.dp, c.brand600.copy(alpha = 0.45f), CircleShape)
+                        .clickable {
+                            newCategoryName = ""
+                            addCategoryDialogOpen = true
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("quick_add_new_category_chip"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "+ Add New Category",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = c.brand700
+                    )
+                }
             }
+        }
+    }
+
+    PocketModal(
+        open = addCategoryDialogOpen,
+        onClose = { addCategoryDialogOpen = false },
+        title = "Add New Category",
+        sub = "Saved to ${state.activeProfile.name} (${if (kindFilter == "income") "Income" else "Expense"}) and selected immediately",
+        footer = {
+            PocketBtn(
+                text = "Cancel",
+                variant = BtnVariant.GHOST,
+                onClick = { addCategoryDialogOpen = false }
+            )
+            PocketBtn(
+                text = "Save & Select",
+                variant = BtnVariant.PRIMARY,
+                enabled = newCategoryName.trim().isNotBlank(),
+                testTag = "quick_add_new_category_save_btn",
+                onClick = {
+                    val clean = newCategoryName.trim()
+                    if (clean.isNotBlank()) {
+                        viewModel.addQuickCategory(
+                            name = clean,
+                            kind = kindFilter,
+                            parentId = null
+                        ) { newCatId ->
+                            categoryId = newCatId
+                        }
+                        addCategoryDialogOpen = false
+                    }
+                }
+            )
+        }
+    ) {
+        PocketField(label = "Category Name") {
+            PocketInput(
+                value = newCategoryName,
+                onValueChange = { newCategoryName = it },
+                placeholder = if (kindFilter == "income") "e.g. Freelance, Bonus" else "e.g. Pet Care, Gym",
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words,
+                imeAction = ImeAction.Done
+            )
         }
     }
 }

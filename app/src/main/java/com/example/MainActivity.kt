@@ -1,6 +1,8 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -52,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.FormatUtils
 import com.example.domain.GitHubUpdateManager
+import com.example.domain.PocketNotificationManager
 import com.example.ui.components.*
 import com.example.ui.screens.*
 import com.example.ui.theme.*
@@ -64,6 +67,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PocketNotificationManager.ensureChannels(this)
         handleWidgetLaunchIntent(intent)
         enableEdgeToEdge()
         setContent {
@@ -108,9 +112,12 @@ class MainActivity : ComponentActivity() {
 
     private fun handleWidgetLaunchIntent(launchIntent: Intent?) {
         val action = launchIntent?.getStringExtra(WidgetContract.EXTRA_WIDGET_ACTION)
+        val detectedSmsId = launchIntent?.getIntExtra(WidgetContract.EXTRA_SMS_DETECTED_ID, -1)
+            ?.takeIf { it > 0 }
         if (!action.isNullOrBlank()) {
             launchIntent.removeExtra(WidgetContract.EXTRA_WIDGET_ACTION)
-            viewModel.handleWidgetAction(action)
+            launchIntent.removeExtra(WidgetContract.EXTRA_SMS_DETECTED_ID)
+            viewModel.handleWidgetAction(action, detectedSmsId)
         }
     }
 
@@ -182,11 +189,26 @@ fun PocketManagerShell(
         }
     }
 
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            PocketNotificationManager.ensureChannels(context)
+            PocketNotificationManager.rescheduleAllActiveRemindersAsync(context)
+        }
+    }
+
     val pendingWidgetAction by viewModel.pendingWidgetAction.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         GitHubUpdateManager.checkForUpdatesOnStartup(context)
         viewModel.onAppForegrounded(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            PocketNotificationManager.shouldAutoPromptNotificationPermission(context)
+        ) {
+            PocketNotificationManager.markNotificationPermissionPrompted(context)
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     LaunchedEffect(pendingWidgetAction, state.loading) {

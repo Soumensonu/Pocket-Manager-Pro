@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -298,6 +299,10 @@ fun SmsReviewWizardModal(
     var addMemberOpen by remember(detected.id) { mutableStateOf(false) }
     var newMemberName by remember(detected.id) { mutableStateOf("") }
     var newMemberRel by remember(detected.id) { mutableStateOf("") }
+
+    // Inline "+ Add New Category" modal state for Step 2 quick chip
+    var addCategoryOpen by remember(detected.id) { mutableStateOf(false) }
+    var newCategoryName by remember(detected.id) { mutableStateOf("") }
 
     val selectedProfile: ProfileMetadata = remember(state.profiles, selectedProfileId, state.activeProfile) {
         state.profiles.find { it.id == selectedProfileId } ?: state.activeProfile
@@ -807,10 +812,10 @@ fun SmsReviewWizardModal(
 
                     PocketField(
                         label = "Category",
-                        hint = "Select a ${if (selectedType == "income") "income" else "expense"} category in ${selectedProfile.name}"
+                        hint = "Select or add a ${if (selectedType == "income") "income" else "expense"} category in ${selectedProfile.name}"
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PocketSelect(
+                            CustomizableDropdownField(
                                 value = selectedMainCatId,
                                 onValueChange = { newMainId ->
                                     selectedMainCatId = newMainId
@@ -819,57 +824,107 @@ fun SmsReviewWizardModal(
                                 options = listOf(SelectOption<Int?>(null, "Uncategorized")) +
                                     filteredMainCats.map { cat -> SelectOption<Int?>(cat.id, cat.name) },
                                 placeholder = "Select category",
-                                modifier = Modifier.testTag("sms_wizard_category_select")
-                            )
-                            if (filteredMainCats.isNotEmpty()) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    filteredMainCats.take(6).forEach { cat ->
-                                        val isPicked = selectedMainCatId == cat.id
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(if (isPicked) c.brand600 else c.paper200)
-                                                .border(
-                                                    1.dp,
-                                                    if (isPicked) c.brand600 else c.ink900.copy(alpha = 0.08f),
-                                                    RoundedCornerShape(999.dp)
-                                                )
-                                                .clickable {
-                                                    dismissKeyboard()
-                                                    selectedMainCatId = cat.id
-                                                    selectedSubCatId = null
-                                                }
-                                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        ) {
-                                            Text(
-                                                text = cat.name,
-                                                fontFamily = PlusJakartaFontFamily,
-                                                fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Medium,
-                                                fontSize = 11.sp,
-                                                color = if (isPicked) Color.White else c.ink800
-                                            )
-                                        }
+                                addActionLabel = "+ Add New Category",
+                                addDialogTitle = "Add New Category",
+                                addDialogSubtitle = "Saved to ${selectedProfile.name} (${if (selectedType == "income") "Income" else "Expense"}) and selected immediately",
+                                addInputLabel = "Category Name",
+                                addInputPlaceholder = if (selectedType == "income") "e.g. Freelance, Bonus" else "e.g. Pet Care, Fuel, Supplies",
+                                onAddCustom = { catName, _ ->
+                                    viewModel.addCategoryForSmsWizardWorkspace(
+                                        profileId = selectedProfileId,
+                                        name = catName,
+                                        kind = selectedType,
+                                        parentId = null
+                                    ) { newCatId ->
+                                        selectedMainCatId = newCatId
+                                        selectedSubCatId = null
                                     }
+                                },
+                                testTag = "sms_wizard_category_select"
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                filteredMainCats.take(6).forEach { cat ->
+                                    val isPicked = selectedMainCatId == cat.id
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (isPicked) c.brand600 else c.paper200)
+                                            .border(
+                                                1.dp,
+                                                if (isPicked) c.brand600 else c.ink900.copy(alpha = 0.08f),
+                                                RoundedCornerShape(999.dp)
+                                            )
+                                            .clickable {
+                                                dismissKeyboard()
+                                                selectedMainCatId = cat.id
+                                                selectedSubCatId = null
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = cat.name,
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 11.sp,
+                                            color = if (isPicked) Color.White else c.ink800
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(c.brand50)
+                                        .border(1.dp, c.brand600.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                        .clickable {
+                                            dismissKeyboard()
+                                            newCategoryName = ""
+                                            addCategoryOpen = true
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        .testTag("sms_wizard_add_new_category_chip")
+                                ) {
+                                    Text(
+                                        text = "+ Add New Category",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        color = c.brand700
+                                    )
                                 }
                             }
                         }
                     }
 
-                    if (subCategories.isNotEmpty()) {
+                    if (selectedMainNode != null) {
                         PocketField(
                             label = "Sub-Category (Optional)",
-                            hint = "Refine under ${selectedMainNode?.name.orEmpty()}"
+                            hint = "Refine under ${selectedMainNode.name}"
                         ) {
-                            PocketSelect(
+                            CustomizableDropdownField(
                                 value = selectedSubCatId,
                                 onValueChange = { selectedSubCatId = it },
-                                options = listOf(SelectOption<Int?>(null, "None (use ${selectedMainNode?.name ?: "main category"})")) +
+                                options = listOf(SelectOption<Int?>(null, "None (use ${selectedMainNode.name})")) +
                                     subCategories.map { sub -> SelectOption<Int?>(sub.id, sub.name) },
                                 placeholder = "Optional sub-category",
-                                modifier = Modifier.testTag("sms_wizard_subcategory_select")
+                                addActionLabel = "+ Add New Sub-category",
+                                addDialogTitle = "Add Sub-category",
+                                addDialogSubtitle = "Added under '${selectedMainNode.name}' in ${selectedProfile.name}",
+                                addInputLabel = "Sub-category Name",
+                                addInputPlaceholder = "e.g. Coffee, Metro Pass",
+                                onAddCustom = { subName, _ ->
+                                    viewModel.addCategoryForSmsWizardWorkspace(
+                                        profileId = selectedProfileId,
+                                        name = subName,
+                                        kind = selectedType,
+                                        parentId = selectedMainNode.id
+                                    ) { newSubId ->
+                                        selectedSubCatId = newSubId
+                                    }
+                                },
+                                testTag = "sms_wizard_subcategory_select"
                             )
                         }
                     }
@@ -1213,7 +1268,8 @@ fun SmsReviewWizardModal(
                 value = newMemberName,
                 onValueChange = { newMemberName = it },
                 placeholder = if (isBusinessWorkspace) "e.g. Rajesh (Driver), Truck WB-04, Site A" else "e.g. Wife, Father, Aarav",
-                capitalization = KeyboardCapitalization.Words
+                capitalization = KeyboardCapitalization.Words,
+                imeAction = ImeAction.Next
             )
         }
         PocketField(label = if (isBusinessWorkspace) "Type (optional)" else "Relationship (optional)") {
@@ -1221,7 +1277,53 @@ fun SmsReviewWizardModal(
                 value = newMemberRel,
                 onValueChange = { newMemberRel = it },
                 placeholder = if (isBusinessWorkspace) "e.g. Staff / Employee, Vehicle, Machine, Project" else "e.g. Wife, Son, Father, Mother, Other",
-                capitalization = KeyboardCapitalization.Words
+                capitalization = KeyboardCapitalization.Words,
+                imeAction = ImeAction.Done
+            )
+        }
+    }
+
+    PocketModal(
+        open = addCategoryOpen,
+        onClose = { addCategoryOpen = false },
+        title = "Add New Category",
+        sub = "Saved to ${selectedProfile.name} (${if (selectedType == "income") "Income" else "Expense"}) and selected immediately",
+        footer = {
+            PocketBtn(
+                text = "Cancel",
+                variant = BtnVariant.GHOST,
+                onClick = { addCategoryOpen = false }
+            )
+            PocketBtn(
+                text = "Save & Select",
+                variant = BtnVariant.PRIMARY,
+                enabled = newCategoryName.trim().isNotBlank(),
+                testTag = "sms_wizard_add_category_save_btn",
+                onClick = {
+                    val clean = newCategoryName.trim()
+                    if (clean.isNotBlank()) {
+                        viewModel.addCategoryForSmsWizardWorkspace(
+                            profileId = selectedProfileId,
+                            name = clean,
+                            kind = selectedType,
+                            parentId = null
+                        ) { newCatId ->
+                            selectedMainCatId = newCatId
+                            selectedSubCatId = null
+                        }
+                        addCategoryOpen = false
+                    }
+                }
+            )
+        }
+    ) {
+        PocketField(label = "Category Name") {
+            PocketInput(
+                value = newCategoryName,
+                onValueChange = { newCategoryName = it },
+                placeholder = if (selectedType == "income") "e.g. Freelance, Bonus" else "e.g. Pet Care, Fuel, Supplies",
+                capitalization = KeyboardCapitalization.Words,
+                imeAction = ImeAction.Done
             )
         }
     }

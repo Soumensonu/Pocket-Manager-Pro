@@ -571,7 +571,7 @@ object AutoPaymentIngestionManager {
                     if (!alreadyInDb) {
                         // NEVER auto-save silently to TransactionEntity or alter account balances.
                         // Always queue in detected_payments for explicit 4-step user review & approval.
-                        insertPendingDetected(
+                        val detectedId = insertPendingDetected(
                             dao = dao,
                             friendlySender = friendlySender,
                             parsed = parsed.copy(amount = exactAmountPaise / 100.0),
@@ -579,6 +579,15 @@ object AutoPaymentIngestionManager {
                             now = now
                         )
                         PocketWidgetUpdater.refreshAllWidgets(appCtx)
+                        PocketNotificationManager.showDetectedSmsNotification(
+                            context = appCtx,
+                            detectedId = detectedId,
+                            senderOrApp = friendlySender,
+                            partyOrMerchant = parsed.partyOrMerchant,
+                            amountPaise = exactAmountPaise,
+                            detectedType = parsed.type,
+                            rawMessage = parsed.rawText
+                        )
                     }
                 }
             } catch (_: Exception) {
@@ -594,8 +603,8 @@ object AutoPaymentIngestionManager {
         parsed: ParsedPaymentMessage,
         date: String,
         now: Long
-    ) {
-        dao.insertDetectedPayment(
+    ): Int {
+        return dao.insertDetectedPayment(
             DetectedPaymentEntity(
                 senderOrApp = friendlySender,
                 rawMessage = parsed.rawText,
@@ -608,7 +617,7 @@ object AutoPaymentIngestionManager {
                 isDismissed = false,
                 receivedAt = now
             )
-        )
+        ).toInt()
     }
 }
 

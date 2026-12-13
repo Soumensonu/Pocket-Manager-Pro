@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -317,7 +318,8 @@ fun RecurringScreen(
                 value = name,
                 onValueChange = { name = it },
                 placeholder = "e.g. Netflix, Car Loan, Insurance",
-                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words,
+                imeAction = ImeAction.Next
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -353,7 +355,11 @@ fun RecurringScreen(
                 )
             }
             PocketField(label = "Amount", modifier = Modifier.weight(1f)) {
-                PocketMoneyInput(value = amount, onValueChange = { amount = it })
+                PocketMoneyInput(
+                    value = amount,
+                    onValueChange = { amount = it },
+                    imeAction = ImeAction.Next
+                )
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -372,6 +378,13 @@ fun RecurringScreen(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PocketField(label = "Reminder time", modifier = Modifier.weight(1f)) {
+                PocketTimePickerInput(
+                    value = dueTime,
+                    onValueChange = { dueTime = it },
+                    testTag = "recurring_due_time_picker"
+                )
+            }
             PocketField(label = "Pay from account", modifier = Modifier.weight(1f)) {
                 PocketSelect(
                     value = accountId,
@@ -379,16 +392,17 @@ fun RecurringScreen(
                     options = state.accounts.map { SelectOption<Int?>(it.id, it.name) }
                 )
             }
-            PocketField(label = "EMI installments (optional)", modifier = Modifier.weight(1f)) {
-                PocketInput(
-                    value = totalInstallments,
-                    onValueChange = { totalInstallments = it },
-                    placeholder = "e.g. 24",
-                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-                    autoCapitalize = false
-                )
-            }
+        }
+        PocketField(label = "EMI installments (optional)") {
+            PocketInput(
+                value = totalInstallments,
+                onValueChange = { totalInstallments = it },
+                placeholder = "e.g. 24",
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                autoCapitalize = false,
+                imeAction = ImeAction.Done
+            )
         }
     }
 
@@ -707,7 +721,8 @@ fun BudgetsScreen(
                 value = bName,
                 onValueChange = { bName = it },
                 placeholder = "e.g. Event budget — sister's wedding",
-                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words,
+                imeAction = ImeAction.Next
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -730,9 +745,9 @@ fun BudgetsScreen(
                     },
                     options = expenseCats.map { SelectOption<Int?>(it.id, it.name) },
                     placeholder = "Select category",
-                    addActionLabel = "+ Add Custom",
-                    addDialogTitle = "Add Expense Category",
-                    addDialogSubtitle = "Creates a new expense category and selects it for this budget",
+                    addActionLabel = "+ Add New Category",
+                    addDialogTitle = "Add New Category",
+                    addDialogSubtitle = "Creates a new expense category in ${state.activeProfile.name} and selects it",
                     addInputLabel = "Category Name",
                     addInputPlaceholder = "e.g. Festival Shopping, Home Renovation",
                     onAddCustom = { catName, _ ->
@@ -764,7 +779,11 @@ fun BudgetsScreen(
             }
         }
         PocketField(label = "Total budget") {
-            PocketMoneyInput(value = bAmount, onValueChange = { bAmount = it })
+            PocketMoneyInput(
+                value = bAmount,
+                onValueChange = { bAmount = it },
+                imeAction = if (bItems.isNotEmpty()) ImeAction.Next else ImeAction.Done
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PocketBtn(
@@ -815,6 +834,7 @@ fun BudgetsScreen(
                                     if (i == idx) it.copy(planned = v.toDoubleOrNull() ?: 0.0) else it
                                 }
                             },
+                            imeAction = if (idx < bItems.lastIndex) ImeAction.Next else ImeAction.Done,
                             modifier = Modifier.width(120.dp)
                         )
                     }

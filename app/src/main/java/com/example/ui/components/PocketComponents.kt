@@ -22,6 +22,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -46,6 +49,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -654,9 +658,13 @@ fun PocketInput(
     keyboardType: KeyboardType = KeyboardType.Text,
     capitalization: KeyboardCapitalization = KeyboardCapitalization.Sentences,
     leadingText: String? = null,
-    autoCapitalize: Boolean = true
+    autoCapitalize: Boolean = true,
+    imeAction: ImeAction = ImeAction.Default,
+    onImeAction: (() -> Unit)? = null
 ) {
     val c = PocketTheme.colors
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -710,7 +718,25 @@ fun PocketInput(
         singleLine = singleLine,
         keyboardOptions = KeyboardOptions(
             keyboardType = keyboardType,
-            capitalization = effectiveCap
+            capitalization = effectiveCap,
+            imeAction = imeAction
+        ),
+        keyboardActions = KeyboardActions(
+            onNext = {
+                if (onImeAction != null) {
+                    onImeAction()
+                } else {
+                    focusManager.moveFocus(FocusDirection.Down)
+                }
+            },
+            onDone = {
+                if (onImeAction != null) {
+                    onImeAction()
+                } else {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                }
+            }
         ),
         shape = RoundedCornerShape(12.dp),
         colors = OutlinedTextFieldDefaults.colors(
@@ -777,7 +803,9 @@ fun PocketMoneyInput(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String = "0",
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    imeAction: ImeAction = ImeAction.Next,
+    onImeAction: (() -> Unit)? = null
 ) {
     PocketInput(
         value = value,
@@ -787,6 +815,8 @@ fun PocketMoneyInput(
         capitalization = KeyboardCapitalization.None,
         autoCapitalize = false,
         leadingText = FormatUtils.currencySymbol(),
+        imeAction = imeAction,
+        onImeAction = onImeAction,
         modifier = modifier
     )
 }
@@ -907,7 +937,15 @@ fun PocketDateInput(
             isError = hasDateError,
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Number,
-                capitalization = KeyboardCapitalization.None
+                capitalization = KeyboardCapitalization.None,
+                imeAction = ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                onDone = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                }
             ),
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -994,6 +1032,198 @@ fun PocketDateInput(
             }
         ) {
             DatePicker(state = datePickerState)
+        }
+    }
+}
+
+fun formatTime12HourDisplay(hhMm: String): String {
+    val parts = hhMm.trim().split(":")
+    val hour24 = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
+    val minute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+    val period = if (hour24 >= 12) "PM" else "AM"
+    val hour12 = when {
+        hour24 == 0 -> 12
+        hour24 > 12 -> hour24 - 12
+        else -> hour24
+    }
+    return String.format(java.util.Locale.US, "%02d:%02d %s", hour12, minute, period)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PocketTimePickerInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "09:00",
+    testTag: String = "pocket_time_picker_input"
+) {
+    val c = PocketTheme.colors
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var showTimePicker by remember { mutableStateOf(false) }
+
+    val safeTime = value.trim().ifBlank { placeholder }
+    val displayTime = remember(safeTime) { formatTime12HourDisplay(safeTime) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.paper50)
+            .border(1.dp, c.ink900.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+            .clickable {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                showTimePicker = true
+            }
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = displayTime,
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.5.sp,
+            color = c.ink900,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Icon(
+            imageVector = Icons.Default.Schedule,
+            contentDescription = "Select time",
+            tint = c.brand600,
+            modifier = Modifier.size(19.dp)
+        )
+    }
+
+    if (showTimePicker) {
+        val parts = safeTime.split(":")
+        val initHour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 9
+        val initMin = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+        val timePickerState = rememberTimePickerState(
+            initialHour = initHour,
+            initialMinute = initMin,
+            is24Hour = false
+        )
+
+        Dialog(
+            onDismissRequest = { showTimePicker = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 380.dp)
+                    .border(1.dp, Color(0xFF245746), RoundedCornerShape(24.dp)),
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xFF0B1A16),
+                tonalElevation = 8.dp
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = Color(0xFF52E0A1),
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Text(
+                                text = "Select Time",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = Color(0xFFE9F7F1)
+                            )
+                        }
+                        Text(
+                            text = String.format(java.util.Locale.US, "%02d:%02d", timePickerState.hour, timePickerState.minute),
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = Color(0xFF52E0A1)
+                        )
+                    }
+
+                    TimePicker(
+                        state = timePickerState,
+                        colors = TimePickerDefaults.colors(
+                            clockDialColor = Color(0xFF132C24),
+                            selectorColor = Color(0xFF52E0A1),
+                            containerColor = Color(0xFF0B1A16),
+                            periodSelectorBorderColor = Color(0xFF285F4C),
+                            clockDialSelectedContentColor = Color(0xFF0B1A16),
+                            clockDialUnselectedContentColor = Color(0xFFD9F0E6),
+                            periodSelectorSelectedContainerColor = Color(0xFF52E0A1),
+                            periodSelectorUnselectedContainerColor = Color(0xFF132C24),
+                            periodSelectorSelectedContentColor = Color(0xFF0B1A16),
+                            periodSelectorUnselectedContentColor = Color(0xFF9AC5B4),
+                            timeSelectorSelectedContainerColor = Color(0xFF1A4335),
+                            timeSelectorUnselectedContainerColor = Color(0xFF132C24),
+                            timeSelectorSelectedContentColor = Color(0xFF52E0A1),
+                            timeSelectorUnselectedContentColor = Color(0xFFD9F0E6)
+                        )
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = { showTimePicker = false },
+                            modifier = Modifier.testTag("time_picker_cancel_button")
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF9AC5B4)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                val formatted = String.format(
+                                    java.util.Locale.US,
+                                    "%02d:%02d",
+                                    timePickerState.hour,
+                                    timePickerState.minute
+                                )
+                                onValueChange(formatted)
+                                showTimePicker = false
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF52E0A1),
+                                contentColor = Color(0xFF0B1A16)
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("time_picker_confirm_button")
+                        ) {
+                            Text(
+                                text = "OK",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

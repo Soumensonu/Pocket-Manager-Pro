@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 
 object WidgetContract {
     const val EXTRA_WIDGET_ACTION = "com.example.pocketmanager.EXTRA_WIDGET_ACTION"
+    const val EXTRA_SMS_DETECTED_ID = "com.example.pocketmanager.EXTRA_SMS_DETECTED_ID"
 
     // Deep-link actions handled by MainActivity -> PocketManagerViewModel
     const val ACTION_ADD_EXPENSE = "ADD_EXPENSE"
@@ -30,6 +31,7 @@ object WidgetContract {
     const val ACTION_OPEN_DEBTS = "OPEN_DEBTS"
     const val ACTION_OPEN_CHECKLISTS = "OPEN_CHECKLISTS"
     const val ACTION_OPEN_NOTES = "OPEN_NOTES"
+    const val ACTION_OPEN_REMINDERS = "OPEN_REMINDERS"
     const val ACTION_OPEN_SMS_REVIEW = "OPEN_SMS_REVIEW"
     const val ACTION_OPEN_DASHBOARD = "OPEN_DASHBOARD"
 

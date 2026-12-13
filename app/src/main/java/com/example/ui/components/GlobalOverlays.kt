@@ -1,7 +1,11 @@
 package com.example.ui.components
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,12 +25,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.AlertCategory
 import com.example.domain.FormatUtils
+import com.example.domain.PocketNotificationManager
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.PocketTheme
 import com.example.ui.theme.SoraFontFamily
@@ -49,6 +55,21 @@ fun UnifiedNotificationCenterModal(
     var pasteSmsOpen by remember { mutableStateOf(false) }
     var sampleSmsText by remember {
         mutableStateOf("Rs. 650.00 debited from A/c XX4821 via UPI to Swiggy on ${FormatUtils.todayStr()}. Ref 41928371.")
+    }
+    var systemNotifsEnabled by remember(open) {
+        mutableStateOf(PocketNotificationManager.hasNotificationPermission(context))
+    }
+    val systemNotifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        systemNotifsEnabled = granted || PocketNotificationManager.hasNotificationPermission(context)
+        if (systemNotifsEnabled) {
+            PocketNotificationManager.ensureChannels(context)
+            PocketNotificationManager.rescheduleAllActiveRemindersAsync(context)
+            viewModel.showToast("System push notifications enabled!")
+        } else {
+            PocketNotificationManager.openNotificationSettings(context)
+        }
     }
 
     val filteredAlerts = remember(state.unifiedAlerts, filterCat) {
@@ -81,6 +102,66 @@ fun UnifiedNotificationCenterModal(
             )
         }
     ) {
+        // Android System Push Notification Permission Status Banner
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (systemNotifsEnabled) c.brand50 else c.amberGlow.copy(alpha = 0.14f))
+                .border(
+                    1.dp,
+                    if (systemNotifsEnabled) c.brand600.copy(alpha = 0.35f) else Color(0xFFB4791B).copy(alpha = 0.4f),
+                    RoundedCornerShape(14.dp)
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag("notification_center_permission_status"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (systemNotifsEnabled) Icons.Default.NotificationsActive else Icons.Default.NotificationsOff,
+                contentDescription = null,
+                tint = if (systemNotifsEnabled) c.brand600 else Color(0xFFB4791B),
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (systemNotifsEnabled) "Phone Notifications Active" else "Enable Phone Push Notifications",
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp,
+                    color = c.ink900
+                )
+                Text(
+                    text = if (systemNotifsEnabled) {
+                        "Reminders & Detected Bank SMS ring with sound & vibration"
+                    } else {
+                        "Allow alerts so scheduled reminders & bank SMS wake your phone"
+                    },
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 11.sp,
+                    color = c.ink700
+                )
+            }
+            if (systemNotifsEnabled) {
+                PocketBadge(text = "ON", tone = BadgeTone.GOOD)
+            } else {
+                PocketBtn(
+                    text = "Enable",
+                    size = BtnSize.XS,
+                    variant = BtnVariant.PRIMARY,
+                    testTag = "notification_center_enable_btn",
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            systemNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            PocketNotificationManager.openNotificationSettings(context)
+                        }
+                    }
+                )
+            }
+        }
+
         // Filter chips across all alert categories
         Row(
             modifier = Modifier

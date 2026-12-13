@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -169,7 +170,8 @@ fun DashboardScreen(
             PocketInput(
                 value = qrTitle,
                 onValueChange = { qrTitle = it },
-                placeholder = "e.g. Pay electricity bill or call bank"
+                placeholder = "e.g. Pay electricity bill or call bank",
+                imeAction = ImeAction.Next
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -179,14 +181,11 @@ fun DashboardScreen(
                     onValueChange = { qrDate = it }
                 )
             }
-            PocketField(label = "Time (HH:mm)", modifier = Modifier.weight(1f)) {
-                PocketInput(
+            PocketField(label = "Time", modifier = Modifier.weight(1f)) {
+                PocketTimePickerInput(
                     value = qrTime,
-                    onValueChange = { qrTime = formatAutoTimeHm(it, qrTime) },
-                    placeholder = "09:00",
-                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-                    autoCapitalize = false
+                    onValueChange = { qrTime = it },
+                    testTag = "quick_reminder_time_picker_input"
                 )
             }
         }
@@ -195,7 +194,8 @@ fun DashboardScreen(
                 value = qrNotes,
                 onValueChange = { qrNotes = it },
                 placeholder = "Any extra details...",
-                singleLine = false
+                singleLine = false,
+                imeAction = ImeAction.Done
             )
         }
     }
