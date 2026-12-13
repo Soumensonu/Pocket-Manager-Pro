@@ -41,6 +41,16 @@ data class PersonEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "family_members")
+data class FamilyMemberEntity(
+    @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val workspaceId: String = "default",
+    val name: String,
+    val relationship: String = "Other",
+    val isActive: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 @Entity(tableName = "recurring_payments")
 data class RecurringPaymentEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
@@ -78,7 +88,8 @@ data class TransactionEntity(
     val party: String? = null,
     val note: String? = null,
     val date: String, // YYYY-MM-DD
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val beneficiaryMemberId: Int? = null
 )
 
 @Entity(tableName = "budgets")
@@ -139,7 +150,8 @@ data class GroupExpenseEntity(
     val note: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val splitMode: String = "equal", // equal, percentage, exclude, legacy
-    val splitSharesJson: String? = null // JSON array of {id, included, percent}
+    val splitSharesJson: String? = null, // JSON array of {id, included, percent}
+    val affectAccountBalance: Boolean = true
 )
 
 @Entity(tableName = "settlements")
@@ -148,11 +160,12 @@ data class SettlementEntity(
     val groupId: Int,
     val participantId: Int,
     val amount: Double = 0.0,
-    val direction: String = "received", // received, paid
+    val direction: String = "received", // received (member -> Me), paid (Me -> member), peer (participantId -> toParticipantId)
     val method: String = "cash", // cash, bank, mobile, other
     val accountId: Int? = null,
     val date: String, // YYYY-MM-DD
-    val note: String? = null
+    val note: String? = null,
+    val toParticipantId: Int? = null
 )
 
 @Entity(tableName = "debts")

@@ -38,6 +38,8 @@ import com.example.domain.FinanceEngine
 import com.example.domain.FormatUtils
 import com.example.domain.GroupDetail
 import com.example.domain.GroupExpenseDetail
+import com.example.domain.MemberExpenseReportEngine
+import com.example.domain.PairwiseSettlementLine
 import com.example.domain.ParticipantDetail
 import com.example.domain.ReminderDraftContext
 import com.example.domain.ReminderLanguage
@@ -125,6 +127,8 @@ fun DebtsScreen(
     var payDate by remember { mutableStateOf(FormatUtils.todayStr()) }
 
     var smsFor by remember { mutableStateOf<DebtDetail?>(null) }
+    var smsDraftOverride by remember { mutableStateOf<ReminderDraftContext?>(null) }
+    var settledPromptDebt by remember { mutableStateOf<Pair<DebtDetail, ReminderDraftContext>?>(null) }
     var expandedId by remember { mutableStateOf<Int?>(null) }
     var confirmDeletePayment by remember { mutableStateOf<Pair<Int, DebtPaymentDetail>?>(null) }
 
@@ -137,10 +141,12 @@ fun DebtsScreen(
         }
     }
 
-    val receivable = state.debts.filter { it.kind == "receivable" }.sumOf { it.remaining }
-    val payable = state.debts.filter { it.kind == "payable" }.sumOf { it.remaining }
+    val receivablePaise = state.debts.filter { it.kind == "receivable" }.sumOf { MemberExpenseReportEngine.toMinorUnits(it.remaining) }
+    val payablePaise = state.debts.filter { it.kind == "payable" }.sumOf { MemberExpenseReportEngine.toMinorUnits(it.remaining) }
+    val netDebtPaise = receivablePaise - payablePaise
     val overdue = state.debts.filter { it.isOverdue }
-    val upcoming = state.debts.filter { !it.isOverdue && it.daysLeft != null && it.daysLeft <= 7 && it.remaining > 0 }
+    val overduePaise = overdue.sumOf { MemberExpenseReportEngine.toMinorUnits(it.remaining) }
+    val upcoming = state.debts.filter { !it.isOverdue && it.daysLeft != null && it.daysLeft <= 7 && MemberExpenseReportEngine.toMinorUnits(it.remaining) > 0L }
 
     fun openCreate(defaultKind: String = "receivable") {
         editId = null
@@ -156,7 +162,13 @@ fun DebtsScreen(
     fun openEdit(d: DebtDetail) {
         editId = d.id
         selectedPersonId = d.personId
-        partyName = d.partyName; phone = d.phone ?: ""; kind = d.kind; amount = d.amount.toString()
+        val amtPaise = MemberExpenseReportEngine.toMinorUnits(d.amount)
+        partyName = d.partyName; phone = d.phone ?: ""; kind = d.kind
+        amount = when {
+            amtPaise == 0L -> ""
+            amtPaise % 100L == 0L -> (amtPaise / 100L).toString()
+            else -> String.format(java.util.Locale.US, "%.2f", amtPaise / 100.0)
+        }
         affectAccountBalance = d.affectAccountBalance
         debtAccountId = d.accountId
         reason = d.reason ?: ""; dueDate = d.dueDate ?: ""
@@ -194,14 +206,14 @@ fun DebtsScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard(
                 label = "Total receivable",
-                value = FormatUtils.money(receivable, compact = true),
+                value = FormatUtils.money(receivablePaise / 100.0, compact = true),
                 sub = "${FormatUtils.bn(state.debts.count { it.kind == "receivable" })} people",
                 tone = BadgeTone.GOOD,
                 modifier = Modifier.weight(1f)
             )
             StatCard(
                 label = "Total debt",
-                value = FormatUtils.money(payable, compact = true),
+                value = FormatUtils.money(payablePaise / 100.0, compact = true),
                 sub = "${FormatUtils.bn(state.debts.count { it.kind == "payable" })} payable",
                 tone = BadgeTone.BAD,
                 modifier = Modifier.weight(1f)
@@ -210,15 +222,15 @@ fun DebtsScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard(
                 label = "Net position",
-                value = FormatUtils.money(receivable - payable, compact = true),
-                sub = if (receivable - payable >= 0) "Receivables higher" else "Debts higher",
-                tone = if (receivable - payable >= 0) BadgeTone.GOOD else BadgeTone.BAD,
+                value = FormatUtils.money(netDebtPaise / 100.0, compact = true),
+                sub = if (netDebtPaise >= 0L) "Receivables higher" else "Debts higher",
+                tone = if (netDebtPaise >= 0L) BadgeTone.GOOD else BadgeTone.BAD,
                 modifier = Modifier.weight(1f)
             )
             StatCard(
                 label = "Overdue / Upcoming",
                 value = "${FormatUtils.bn(overdue.size)} / ${FormatUtils.bn(upcoming.size)}",
-                sub = "Dues ${FormatUtils.money(overdue.sumOf { it.remaining }, compact = true)}",
+                sub = "Dues ${FormatUtils.money(overduePaise / 100.0, compact = true)}",
                 tone = BadgeTone.WARN,
                 modifier = Modifier.weight(1f)
             )
@@ -400,11 +412,12 @@ fun DebtsScreen(
                             )
                         }
                         PocketBtn(
-                            text = "SMS / WhatsApp",
+                            text = if (clear) "Send Thank You / Receipt" else "SMS / WhatsApp",
                             size = BtnSize.SM,
-                            variant = BtnVariant.OUTLINE,
-                            testTag = "debt_remind_button_${d.id}",
+                            variant = if (clear) BtnVariant.PRIMARY else BtnVariant.OUTLINE,
+                            testTag = if (clear) "debt_thank_you_button_${d.id}" else "debt_remind_button_${d.id}",
                             onClick = {
+                                smsDraftOverride = null
                                 smsFor = d
                             }
                         )
@@ -729,14 +742,39 @@ fun DebtsScreen(
                         viewModel.showToast("Please enter a valid payment date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
                         return@PocketBtn
                     }
+                    val enteredAmount = payAmount.toDoubleOrNull() ?: 0.0
+                    if (enteredAmount <= 0.0) {
+                        viewModel.showToast("Please enter a valid amount", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
+                    val settlesFullBalance = target.remaining > 0.5 && enteredAmount >= target.remaining - 0.5
+                    val newSettledTotal = target.paid + enteredAmount
+                    val recordedDate = payDate
                     viewModel.recordDebtPayment(
                         debtId = target.id,
-                        amount = payAmount.toDoubleOrNull() ?: 0.0,
+                        amount = enteredAmount,
                         method = payMethod,
                         accountId = payAccountId,
-                        date = payDate
+                        date = recordedDate
                     )
                     payFor = null
+                    if (settlesFullBalance) {
+                        val receiptDraft = ReminderDraftContext(
+                            recipientName = target.partyName,
+                            phone = target.phone.orEmpty(),
+                            amount = newSettledTotal,
+                            dueDate = target.dueDate,
+                            purpose = target.reason,
+                            isOverdue = false,
+                            isDueToday = false,
+                            isPayable = target.kind != "receivable",
+                            debtId = target.id,
+                            isSettled = true,
+                            settledAmount = newSettledTotal,
+                            settledDate = recordedDate
+                        )
+                        settledPromptDebt = target to receiptDraft
+                    }
                 }
             )
         }
@@ -796,35 +834,58 @@ fun DebtsScreen(
         }
     }
 
-    // Multi-Language Payment Reminder Preview Modal (Receivables & Debts)
-    val debtReminderDraft = smsFor?.let { d ->
+    // Multi-Language Payment Reminder / Thank You Receipt Preview Modal (Receivables & Debts)
+    val debtReminderDraft = smsDraftOverride ?: smsFor?.let { d ->
+        val isSettled = d.remaining < 0.5
+        val settledAmt = if (d.paid > 0.0) d.paid else d.amount
+        val latestPayDate = d.payments.maxByOrNull { it.date }?.date ?: FormatUtils.todayStr()
         ReminderDraftContext(
             recipientName = d.partyName,
             phone = d.phone.orEmpty(),
-            amount = d.remaining,
+            amount = if (isSettled) settledAmt else d.remaining,
             dueDate = d.dueDate,
             purpose = d.reason,
-            isOverdue = d.isOverdue,
-            isDueToday = d.daysLeft == 0,
+            isOverdue = if (isSettled) false else d.isOverdue,
+            isDueToday = if (isSettled) false else d.daysLeft == 0,
             isPayable = d.kind != "receivable",
-            debtId = d.id
+            debtId = d.id,
+            isSettled = isSettled,
+            settledAmount = settledAmt,
+            settledDate = if (isSettled) latestPayDate else null
         )
     }
     PaymentReminderPreviewModal(
         draft = debtReminderDraft,
         state = state,
         viewModel = viewModel,
-        onClose = { smsFor = null },
+        onClose = {
+            smsFor = null
+            smsDraftOverride = null
+        },
         onSend = { finalPhone, finalMessage, viaWhatsApp ->
             val targetDebt = smsFor ?: return@PaymentReminderPreviewModal
+            val latestDebt = state.debts.find { it.id == targetDebt.id } ?: targetDebt
             viewModel.sendNativeReminder(
                 context = context,
-                debt = targetDebt,
+                debt = latestDebt,
                 message = finalMessage,
                 viaWhatsApp = viaWhatsApp,
                 overridePhone = finalPhone
             )
             smsFor = null
+            smsDraftOverride = null
+        }
+    )
+
+    // Quick Post-Settlement Prompt ("Send Thank You Receipt")
+    PostSettlementReceiptPromptModal(
+        draft = settledPromptDebt?.second,
+        onDismiss = { settledPromptDebt = null },
+        onSendThankYou = {
+            val target = settledPromptDebt ?: return@PostSettlementReceiptPromptModal
+            settledPromptDebt = null
+            smsFor = target.first
+            smsDraftOverride = target.second
         }
     )
 
@@ -871,6 +932,8 @@ fun SplitScreen(
     var tab by remember { mutableStateOf("all") } // all, unsettled
     var expandedId by remember(state.groups) { mutableStateOf(state.groups.firstOrNull()?.id) }
     var remindSplitTarget by remember { mutableStateOf<Pair<GroupDetail, ParticipantDetail>?>(null) }
+    var splitDraftOverride by remember { mutableStateOf<ReminderDraftContext?>(null) }
+    var settledPromptSplit by remember { mutableStateOf<Triple<GroupDetail, ParticipantDetail, ReminderDraftContext>?>(null) }
 
     // Create / Edit group modal state
     var groupOpen by remember { mutableStateOf(false) }
@@ -887,6 +950,7 @@ fun SplitScreen(
             )
         )
     }
+    var gPeoplePctInputs by remember { mutableStateOf(listOf("50", "50")) }
 
     // Add / Edit Expense modal state
     var expenseFor by remember { mutableStateOf<GroupDetail?>(null) }
@@ -895,11 +959,20 @@ fun SplitScreen(
     var exAmount by remember { mutableStateOf("") }
     var exPaidBy by remember { mutableStateOf<Int?>(null) }
     var exAccount by remember { mutableStateOf<Int?>(null) }
+    var exAffectAccountBalance by remember { mutableStateOf(true) }
     var exCategory by remember { mutableStateOf<Int?>(null) }
     var exNote by remember { mutableStateOf("") }
     var exSplitMode by remember { mutableStateOf("equal") } // equal, percentage, exclude
     var exIncludedMap by remember { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
     var exPercentInputMap by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
+    var showRawSettlementsMap by remember { mutableStateOf<Map<Int, Boolean>>(emptyMap()) }
+
+    fun formatPaiseInput(paise: Long): String {
+        val absP = abs(paise)
+        val major = absP / 100L
+        val minor = absP % 100L
+        return if (minor == 0L) major.toString() else "$major.${minor.toString().padStart(2, '0')}"
+    }
 
     fun openCreateExpense(g: GroupDetail) {
         expenseFor = g
@@ -908,7 +981,8 @@ fun SplitScreen(
         exAmount = ""
         exNote = ""
         exPaidBy = g.participants.find { it.isSelf }?.id ?: g.participants.firstOrNull()?.id
-        exAccount = null
+        exAccount = state.accounts.firstOrNull()?.id
+        exAffectAccountBalance = exAccount != null
         exCategory = null
         exSplitMode = "equal"
         exIncludedMap = g.participants.associate { it.id to true }
@@ -919,10 +993,12 @@ fun SplitScreen(
         expenseFor = g
         editExpenseId = e.id
         exTitle = e.title
-        exAmount = if (e.amount == e.amount.toLong().toDouble()) e.amount.toLong().toString() else e.amount.toString()
+        exAmount = formatPaiseInput(e.amountPaise)
         exNote = e.note.orEmpty()
-        exPaidBy = e.entity.paidByParticipantId ?: g.participants.firstOrNull()?.id
+        exPaidBy = e.resolvedPaidByParticipantId ?: e.entity.paidByParticipantId
+            ?: g.participants.find { it.isSelf }?.id ?: g.participants.firstOrNull()?.id
         exAccount = e.entity.accountId
+        exAffectAccountBalance = e.paidByIsSelf && e.affectAccountBalance && e.entity.accountId != null
         exCategory = e.entity.categoryId
         val hasExcluded = e.memberShares.any { !it.included }
         exSplitMode = when (e.splitMode) {
@@ -948,23 +1024,58 @@ fun SplitScreen(
     // Settle modal state
     var settleFor by remember { mutableStateOf<GroupDetail?>(null) }
     var stParticipantId by remember { mutableStateOf<Int?>(null) }
+    var stToParticipantId by remember { mutableStateOf<Int?>(null) }
     var stAmount by remember { mutableStateOf("") }
-    var stDirection by remember { mutableStateOf("received") }
-    var stMethod by remember { mutableStateOf("mobile") }
+    var stDirection by remember { mutableStateOf("received") } // received, paid, peer
+    var stMethod by remember { mutableStateOf("upi") }
     var stAccountId by remember { mutableStateOf<Int?>(null) }
+
+    fun openSettleFromLine(
+        g: GroupDetail,
+        fromId: Int,
+        fromIsSelf: Boolean,
+        toId: Int,
+        toIsSelf: Boolean,
+        amountPaise: Long
+    ) {
+        settleFor = g
+        stAmount = formatPaiseInput(amountPaise)
+        stMethod = "upi"
+        when {
+            fromIsSelf -> {
+                stDirection = "paid"
+                stParticipantId = toId
+                stToParticipantId = null
+                stAccountId = state.accounts.firstOrNull()?.id
+            }
+            toIsSelf -> {
+                stDirection = "received"
+                stParticipantId = fromId
+                stToParticipantId = null
+                stAccountId = state.accounts.firstOrNull()?.id
+            }
+            else -> {
+                stDirection = "peer"
+                stParticipantId = fromId
+                stToParticipantId = toId
+                stAccountId = null
+            }
+        }
+    }
 
     // Add Member modal state
     var addMemberFor by remember { mutableStateOf<GroupDetail?>(null) }
     var newMemName by remember { mutableStateOf("") }
     var newMemPhone by remember { mutableStateOf("") }
-    var newMemShare by remember { mutableStateOf("25") }
+    var newMemShare by remember { mutableStateOf("") }
     var confirmDeleteExpense by remember { mutableStateOf<GroupExpenseDetail?>(null) }
     var confirmDeleteSettlement by remember { mutableStateOf<SettlementDetail?>(null) }
 
-    val totalExpense = state.groups.sumOf { it.totalExpense }
-    val myNet = state.groups.sumOf { it.myNet }
-    val unsettled = state.groups.sumOf { it.unsettled }
-    val shown = if (tab == "unsettled") state.groups.filter { it.unsettled > 0.5 } else state.groups
+    val totalExpensePaise = state.groups.sumOf { it.totalExpensePaise }
+    val totalYouGetBackPaise = state.groups.sumOf { it.youGetBackPaise }
+    val totalYouOwePaise = state.groups.sumOf { it.youOwePaise }
+    val totalUnsettledPaise = state.groups.sumOf { it.unsettledPaise }
+    val shown = if (tab == "unsettled") state.groups.filter { it.unsettledPaise > 50L } else state.groups
 
     PocketSpeedDialFab(
         fabTestTag = "split_speed_dial_fab",
@@ -983,6 +1094,7 @@ fun SplitScreen(
                         PocketManagerViewModel.ParticipantInput("Me", "", 50.0, true, 0),
                         PocketManagerViewModel.ParticipantInput("", "", 50.0, false, 0)
                     )
+                    gPeoplePctInputs = listOf("50", "50")
                     groupOpen = true
                 }
             ),
@@ -994,21 +1106,32 @@ fun SplitScreen(
                 testTag = "settle_up_button",
                 onClick = {
                     val targetGroup = state.groups.find { it.id == expandedId }
-                        ?: state.groups.firstOrNull { it.unsettled > 0.5 }
+                        ?: state.groups.firstOrNull { it.unsettledPaise > 50L }
                         ?: state.groups.firstOrNull()
                     if (targetGroup == null) {
                         viewModel.showToast("Create a group expense first to settle up", com.example.viewmodel.ToastKind.INFO)
                     } else {
-                        settleFor = targetGroup
-                        val owingMember = targetGroup.participants.find { it.net < -0.5 }
-                            ?: targetGroup.participants.firstOrNull()
-                        stParticipantId = owingMember?.id
-                        stAmount = if (owingMember != null && owingMember.net < -0.5) {
-                            (-owingMember.net).roundToInt().toString()
-                        } else ""
-                        stDirection = "received"
-                        stMethod = "mobile"
-                        stAccountId = null
+                        val firstLine = targetGroup.netPairwiseSettlements.firstOrNull()
+                        if (firstLine != null) {
+                            openSettleFromLine(
+                                g = targetGroup,
+                                fromId = firstLine.fromParticipantId,
+                                fromIsSelf = firstLine.fromIsSelf,
+                                toId = firstLine.toParticipantId,
+                                toIsSelf = firstLine.toIsSelf,
+                                amountPaise = firstLine.amountPaise
+                            )
+                        } else {
+                            settleFor = targetGroup
+                            val otherMember = targetGroup.participants.find { !it.isSelf }
+                                ?: targetGroup.participants.firstOrNull()
+                            stParticipantId = otherMember?.id
+                            stToParticipantId = null
+                            stAmount = ""
+                            stDirection = "received"
+                            stMethod = "upi"
+                            stAccountId = state.accounts.firstOrNull()?.id
+                        }
                     }
                 }
             )
@@ -1019,28 +1142,42 @@ fun SplitScreen(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Overall You Get Back vs You Owe cards
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatCard(
+                label = "You get back",
+                value = MemberExpenseReportEngine.formatMinorUnits(totalYouGetBackPaise, compact = true),
+                sub = if (totalYouGetBackPaise > 0L) "Owed to you" else "No receivables",
+                tone = BadgeTone.GOOD,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("split_summary_you_get_back")
+            )
+            StatCard(
+                label = "You owe",
+                value = MemberExpenseReportEngine.formatMinorUnits(totalYouOwePaise, compact = true),
+                sub = if (totalYouOwePaise > 0L) "To pay others" else "All clear",
+                tone = if (totalYouOwePaise > 0L) BadgeTone.BAD else BadgeTone.GOOD,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("split_summary_you_owe")
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard(
                 label = "Total group spend",
-                value = FormatUtils.money(totalExpense, compact = true),
+                value = MemberExpenseReportEngine.formatMinorUnits(totalExpensePaise, compact = true),
                 sub = "${FormatUtils.bn(state.groups.size)} Groups",
                 modifier = Modifier.weight(1f)
             )
             StatCard(
-                label = "My net position",
-                value = FormatUtils.money(myNet, compact = true),
-                sub = if (myNet >= 0) "I am owed" else "I owe",
-                tone = if (myNet >= 0) BadgeTone.GOOD else BadgeTone.BAD,
+                label = "Unsettled",
+                value = MemberExpenseReportEngine.formatMinorUnits(totalUnsettledPaise, compact = true),
+                sub = if (totalUnsettledPaise > 0L) "Still to settle" else "All settled",
+                tone = if (totalUnsettledPaise > 0L) BadgeTone.WARN else BadgeTone.GOOD,
                 modifier = Modifier.weight(1f)
             )
         }
-        StatCard(
-            label = "Unsettled",
-            value = FormatUtils.money(unsettled, compact = true),
-            sub = "Still to settle",
-            tone = BadgeTone.WARN,
-            modifier = Modifier.fillMaxWidth()
-        )
 
         SegmentedControl(
             value = tab,
@@ -1107,12 +1244,23 @@ fun SplitScreen(
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(FormatUtils.money(g.totalExpense, compact = true), fontFamily = SpaceGroteskFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = c.ink900)
                             Text(
-                                text = "Me ${if (g.myNet >= 0) "get" else "pay"} ${FormatUtils.money(abs(g.myNet), compact = true)}",
+                                text = MemberExpenseReportEngine.formatMinorUnits(g.totalExpensePaise, compact = true),
                                 fontFamily = SpaceGroteskFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = c.ink900
+                            )
+                            Text(
+                                text = when {
+                                    g.myNetPaise > 50L -> "You get ${MemberExpenseReportEngine.formatMinorUnits(g.myNetPaise, compact = true)}"
+                                    g.myNetPaise < -50L -> "You owe ${MemberExpenseReportEngine.formatMinorUnits(-g.myNetPaise, compact = true)}"
+                                    else -> "You're settled"
+                                },
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontWeight = FontWeight.SemiBold,
                                 fontSize = 11.sp,
-                                color = if (g.myNet >= 0) c.brand600 else c.coral
+                                color = if (g.myNetPaise >= -50L) c.brand600 else c.coral
                             )
                         }
                     }
@@ -1125,6 +1273,252 @@ fun SplitScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+
+                            // Smart Net vs Raw Settlement Summary Card
+                            val showRawSettlements = showRawSettlementsMap[g.id] == true
+                            val activeSettlementLines = if (showRawSettlements) {
+                                g.rawPairwiseSettlements
+                            } else {
+                                g.netPairwiseSettlements
+                            }
+                            WellBox(padding = 12.dp) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Settlement Summary",
+                                            fontFamily = SoraFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = c.ink900
+                                        )
+                                        Text(
+                                            text = if (showRawSettlements) "Raw un-netted obligations" else "Simplified net pairwise transfers",
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontSize = 10.5.sp,
+                                            color = c.ink600
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(c.paper200)
+                                            .padding(2.dp)
+                                            .testTag("split_settlement_mode_toggle_${g.id}"),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        listOf(false to "Net", true to "Raw").forEach { (rawMode, label) ->
+                                            val active = showRawSettlements == rawMode
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(if (active) c.ink900 else Color.Transparent)
+                                                    .clickable {
+                                                        showRawSettlementsMap = showRawSettlementsMap.toMutableMap().apply {
+                                                            put(g.id, rawMode)
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    fontFamily = PlusJakartaFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 10.5.sp,
+                                                    color = if (active) Color.White else c.ink700
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                // Group-level You Get Back vs You Owe pills
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(c.brand50.copy(alpha = 0.75f))
+                                            .border(1.dp, c.brand600.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "You get",
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp,
+                                            color = c.brand700
+                                        )
+                                        Text(
+                                            text = MemberExpenseReportEngine.formatMinorUnits(g.youGetBackPaise),
+                                            fontFamily = SpaceGroteskFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            color = c.brand700
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (g.youOwePaise > 0L) c.coralSoft else c.paper100)
+                                            .border(
+                                                1.dp,
+                                                if (g.youOwePaise > 0L) c.coral.copy(alpha = 0.3f) else c.ink900.copy(alpha = 0.08f),
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "You owe",
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp,
+                                            color = if (g.youOwePaise > 0L) c.coral else c.ink600
+                                        )
+                                        Text(
+                                            text = MemberExpenseReportEngine.formatMinorUnits(g.youOwePaise),
+                                            fontFamily = SpaceGroteskFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            color = if (g.youOwePaise > 0L) c.coral else c.ink700
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+
+                                if (activeSettlementLines.isEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "All settled up — no pending transfers in this group.",
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.5.sp,
+                                            color = c.brand700
+                                        )
+                                        val settledPeers = g.participants.filter { !it.isSelf && (it.paidPaise > 50L || it.owedPaise > 50L) }
+                                        if (g.expenses.isNotEmpty() && settledPeers.isNotEmpty()) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                settledPeers.forEach { sp ->
+                                                    PocketBtn(
+                                                        text = "Send Thank You / Receipt · ${sp.name}",
+                                                        size = BtnSize.XS,
+                                                        variant = BtnVariant.PRIMARY,
+                                                        testTag = "split_summary_receipt_${g.id}_${sp.id}",
+                                                        onClick = {
+                                                            splitDraftOverride = null
+                                                            remindSplitTarget = g to sp
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        activeSettlementLines.forEach { line ->
+                                            val amtLabel = MemberExpenseReportEngine.formatMinorUnits(line.amountPaise)
+                                            val suffix = if (!showRawSettlements) " net" else ""
+                                            val summaryText = when {
+                                                line.fromIsSelf -> "You owe ${line.toName} $amtLabel$suffix"
+                                                line.toIsSelf -> "${line.fromName} owes You $amtLabel$suffix"
+                                                else -> "${line.fromName} owes ${line.toName} $amtLabel$suffix"
+                                            }
+                                            val lineAccent = when {
+                                                line.fromIsSelf -> c.coral
+                                                line.toIsSelf -> c.brand700
+                                                else -> Color(0xFF9A6700)
+                                            }
+                                            val lineBg = when {
+                                                line.fromIsSelf -> c.coralSoft.copy(alpha = 0.65f)
+                                                line.toIsSelf -> c.brand50.copy(alpha = 0.7f)
+                                                else -> c.amberGlow.copy(alpha = 0.14f)
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(lineBg)
+                                                    .border(1.dp, lineAccent.copy(alpha = 0.24f), RoundedCornerShape(10.dp))
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = summaryText,
+                                                        fontFamily = PlusJakartaFontFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 12.sp,
+                                                        color = lineAccent
+                                                    )
+                                                    Text(
+                                                        text = when {
+                                                            line.fromIsSelf -> "Pay ${line.toName} · updates your selected account"
+                                                            line.toIsSelf -> "Collect from ${line.fromName} · updates your account"
+                                                            else -> "Direct member transfer · your accounts unaffected"
+                                                        },
+                                                        fontFamily = PlusJakartaFontFamily,
+                                                        fontSize = 10.sp,
+                                                        color = c.ink600
+                                                    )
+                                                }
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (line.toIsSelf) {
+                                                        val debtorPart = g.participants.find { it.id == line.fromParticipantId }
+                                                        if (debtorPart != null) {
+                                                            PocketBtn(
+                                                                text = "Remind",
+                                                                size = BtnSize.XS,
+                                                                variant = BtnVariant.OUTLINE,
+                                                                onClick = {
+                                                                    splitDraftOverride = null
+                                                                    remindSplitTarget = g to debtorPart
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                    PocketBtn(
+                                                        text = "Mark Settled",
+                                                        size = BtnSize.XS,
+                                                        variant = BtnVariant.INK,
+                                                        testTag = "split_settle_line_${g.id}_${line.fromParticipantId}_${line.toParticipantId}",
+                                                        onClick = {
+                                                            openSettleFromLine(
+                                                                g = g,
+                                                                fromId = line.fromParticipantId,
+                                                                fromIsSelf = line.fromIsSelf,
+                                                                toId = line.toParticipantId,
+                                                                toIsSelf = line.toIsSelf,
+                                                                amountPaise = line.amountPaise
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
                             // Members and Shares
                             Row(
@@ -1154,6 +1548,9 @@ fun SplitScreen(
                                                     initialPaid = p.initialPaid
                                                 )
                                             }
+                                            gPeoplePctInputs = g.participants.map { p ->
+                                                if (p.sharePercent > 0.0) formatSplitPct(p.sharePercent) else ""
+                                            }
                                             groupOpen = true
                                         }
                                     )
@@ -1163,7 +1560,7 @@ fun SplitScreen(
                                         variant = BtnVariant.OUTLINE,
                                         onClick = {
                                             addMemberFor = g
-                                            newMemName = ""; newMemPhone = ""; newMemShare = "25"
+                                            newMemName = ""; newMemPhone = ""; newMemShare = ""
                                         }
                                     )
                                     PocketBtn(
@@ -1237,7 +1634,10 @@ fun SplitScreen(
                                                     size = BtnSize.XS,
                                                     variant = BtnVariant.OUTLINE,
                                                     testTag = "split_remind_member_${p.id}",
-                                                    onClick = { remindSplitTarget = g to p }
+                                                    onClick = {
+                                                        splitDraftOverride = null
+                                                        remindSplitTarget = g to p
+                                                    }
                                                 )
                                             }
                                             PocketBtn(
@@ -1245,12 +1645,55 @@ fun SplitScreen(
                                                 size = BtnSize.XS,
                                                 variant = BtnVariant.INK,
                                                 onClick = {
-                                                    settleFor = g
-                                                    stParticipantId = p.id
-                                                    stAmount = (-p.net).roundToInt().toString()
-                                                    stDirection = "received"
-                                                    stMethod = "upi"
-                                                    stAccountId = null
+                                                    if (p.isSelf) {
+                                                        val topCreditor = g.netPairwiseSettlements.firstOrNull { it.fromIsSelf }
+                                                        if (topCreditor != null) {
+                                                            openSettleFromLine(
+                                                                g = g,
+                                                                fromId = topCreditor.fromParticipantId,
+                                                                fromIsSelf = true,
+                                                                toId = topCreditor.toParticipantId,
+                                                                toIsSelf = false,
+                                                                amountPaise = topCreditor.amountPaise
+                                                            )
+                                                        } else {
+                                                            val creditor = g.participants.firstOrNull { !it.isSelf && it.netPaise > 0L }
+                                                                ?: g.participants.firstOrNull { !it.isSelf }
+                                                            settleFor = g
+                                                            stParticipantId = creditor?.id ?: p.id
+                                                            stToParticipantId = null
+                                                            stAmount = formatPaiseInput(-p.netPaise)
+                                                            stDirection = "paid"
+                                                            stMethod = "upi"
+                                                            stAccountId = state.accounts.firstOrNull()?.id
+                                                        }
+                                                    } else {
+                                                        settleFor = g
+                                                        stParticipantId = p.id
+                                                        stToParticipantId = null
+                                                        stAmount = formatPaiseInput(-p.netPaise)
+                                                        stDirection = "received"
+                                                        stMethod = "upi"
+                                                        stAccountId = state.accounts.firstOrNull()?.id
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    } else if (!p.isSelf && abs(p.net) <= 0.5 && (p.paid > 0.5 || p.owed > 0.5)) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            PocketBtn(
+                                                text = "Send Thank You / Receipt",
+                                                size = BtnSize.XS,
+                                                variant = BtnVariant.PRIMARY,
+                                                testTag = "split_receipt_member_${p.id}",
+                                                onClick = {
+                                                    splitDraftOverride = null
+                                                    remindSplitTarget = g to p
                                                 }
                                             )
                                         }
@@ -1284,10 +1727,10 @@ fun SplitScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                                 ) {
                                                     Text(
                                                         text = e.title,
@@ -1297,12 +1740,21 @@ fun SplitScreen(
                                                         color = c.ink900
                                                     )
                                                     PocketBadge(
+                                                        text = if (e.paidByIsSelf) "Paid by You" else "Paid by ${e.paidByName ?: "Member"}",
+                                                        tone = if (e.paidByIsSelf) BadgeTone.GOOD else BadgeTone.WARN
+                                                    )
+                                                    PocketBadge(
                                                         text = splitModeBadge,
                                                         tone = if (e.splitMode == "percentage") BadgeTone.BRAND else if (excludedCount > 0) BadgeTone.WARN else BadgeTone.NEUTRAL
                                                     )
                                                 }
+                                                val accountMeta = when {
+                                                    !e.paidByIsSelf -> "External payer · accounts unchanged"
+                                                    e.affectAccountBalance && !e.accountName.isNullOrBlank() -> "From ${e.accountName}"
+                                                    else -> "No account deducted"
+                                                }
                                                 Text(
-                                                    text = "Paid by: ${e.paidByName ?: "—"}${e.accountName?.let { " · $it" } ?: ""} · ${FormatUtils.shortDate(e.date)}",
+                                                    text = "$accountMeta · ${FormatUtils.shortDate(e.date)}",
                                                     fontFamily = PlusJakartaFontFamily,
                                                     fontSize = 10.5.sp,
                                                     color = c.ink600
@@ -1313,7 +1765,7 @@ fun SplitScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                                             ) {
                                                 Text(
-                                                    text = FormatUtils.money(e.amount),
+                                                    text = MemberExpenseReportEngine.formatMinorUnits(e.amountPaise),
                                                     fontFamily = SpaceGroteskFontFamily,
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 13.5.sp,
@@ -1359,7 +1811,7 @@ fun SplitScreen(
                                                     ) {
                                                         Text(
                                                             text = if (ms.included) {
-                                                                "${ms.participantName}: ${FormatUtils.money(ms.amount)} (${formatSplitPct(ms.percent)}%)"
+                                                                "${ms.participantName}: ${MemberExpenseReportEngine.formatMinorUnits(ms.amountPaise)} (${formatSplitPct(ms.percent)}%)"
                                                             } else {
                                                                 "${ms.participantName}: Excluded"
                                                             },
@@ -1369,6 +1821,71 @@ fun SplitScreen(
                                                             textDecoration = if (ms.included) TextDecoration.None else TextDecoration.LineThrough,
                                                             color = if (ms.included) c.brand700 else c.ink600
                                                         )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (e.obligationLines.isNotEmpty()) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .background(c.paper50)
+                                                    .border(1.dp, c.ink900.copy(alpha = 0.06f), RoundedCornerShape(9.dp))
+                                                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                e.obligationLines.forEach { ob ->
+                                                    val obAmt = MemberExpenseReportEngine.formatMinorUnits(ob.amountPaise)
+                                                    val obLabel = when {
+                                                        ob.debtorIsSelf -> "You owe ${ob.creditorName} $obAmt"
+                                                        ob.creditorIsSelf -> "${ob.debtorName} owes You $obAmt"
+                                                        else -> "${ob.debtorName} owes ${ob.creditorName} $obAmt"
+                                                    }
+                                                    val obColor = when {
+                                                        ob.debtorIsSelf -> c.coral
+                                                        ob.creditorIsSelf -> c.brand700
+                                                        else -> c.ink700
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Text(
+                                                            text = obLabel,
+                                                            fontFamily = PlusJakartaFontFamily,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontSize = 11.sp,
+                                                            color = obColor,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(999.dp))
+                                                                .background(obColor.copy(alpha = 0.1f))
+                                                                .border(1.dp, obColor.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
+                                                                .clickable {
+                                                                    openSettleFromLine(
+                                                                        g = g,
+                                                                        fromId = ob.debtorParticipantId,
+                                                                        fromIsSelf = ob.debtorIsSelf,
+                                                                        toId = ob.creditorParticipantId,
+                                                                        toIsSelf = ob.creditorIsSelf,
+                                                                        amountPaise = ob.amountPaise
+                                                                    )
+                                                                }
+                                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "Settle",
+                                                                fontFamily = PlusJakartaFontFamily,
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 10.sp,
+                                                                color = obColor
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1383,6 +1900,16 @@ fun SplitScreen(
                                 Text("No settlements recorded yet", fontFamily = PlusJakartaFontFamily, fontSize = 11.5.sp, color = c.ink600)
                             } else {
                                 g.settlements.forEach { st ->
+                                    val settleTitle = when (st.direction) {
+                                        "received" -> "Received from ${st.participantName}"
+                                        "peer" -> "${st.participantName} paid ${st.toParticipantName ?: "Member"}"
+                                        else -> "Paid to ${st.participantName}"
+                                    }
+                                    val settleColor = when (st.direction) {
+                                        "received" -> c.brand600
+                                        "peer" -> Color(0xFF9A6700)
+                                        else -> c.coral
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1394,25 +1921,28 @@ fun SplitScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = if (st.direction == "received") "Received from ${st.participantName}" else "Paid to ${st.participantName}",
+                                                text = settleTitle,
                                                 fontFamily = PlusJakartaFontFamily,
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 12.5.sp,
                                                 color = c.ink900
                                             )
                                             Text(
-                                                text = "${FormatUtils.formatDate(st.date)} · ${FormatUtils.methodLabel(st.method)}${st.accountName?.let { " · $it" } ?: ""}",
+                                                text = "${FormatUtils.formatDate(st.date)} · ${FormatUtils.methodLabel(st.method)}${
+                                                    if (st.direction == "peer") " · External (accounts unchanged)"
+                                                    else st.accountName?.let { " · $it" } ?: ""
+                                                }",
                                                 fontFamily = PlusJakartaFontFamily,
                                                 fontSize = 10.5.sp,
                                                 color = c.ink600
                                             )
                                         }
                                         Text(
-                                            text = FormatUtils.money(st.amount),
+                                            text = MemberExpenseReportEngine.formatMinorUnits(st.amountPaise),
                                             fontFamily = SpaceGroteskFontFamily,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 13.sp,
-                                            color = if (st.direction == "received") c.brand600 else c.coral
+                                            color = settleColor
                                         )
                                         IconButton(onClick = { confirmDeleteSettlement = st }, modifier = Modifier.size(28.dp)) {
                                             Icon(Icons.Default.Delete, contentDescription = "Delete settlement", tint = c.coral, modifier = Modifier.size(15.dp))
@@ -1430,9 +1960,24 @@ fun SplitScreen(
                                     size = BtnSize.SM,
                                     variant = BtnVariant.OUTLINE,
                                     onClick = {
-                                        settleFor = g
-                                        stParticipantId = g.participants.find { it.net < 0 }?.id ?: g.participants.firstOrNull()?.id
-                                        stAmount = ""
+                                        val firstLine = g.netPairwiseSettlements.firstOrNull()
+                                        if (firstLine != null) {
+                                            openSettleFromLine(
+                                                g = g,
+                                                fromId = firstLine.fromParticipantId,
+                                                fromIsSelf = firstLine.fromIsSelf,
+                                                toId = firstLine.toParticipantId,
+                                                toIsSelf = firstLine.toIsSelf,
+                                                amountPaise = firstLine.amountPaise
+                                            )
+                                        } else {
+                                            settleFor = g
+                                            stParticipantId = g.participants.find { !it.isSelf }?.id ?: g.participants.firstOrNull()?.id
+                                            stToParticipantId = null
+                                            stDirection = "received"
+                                            stAccountId = state.accounts.firstOrNull()?.id
+                                            stAmount = ""
+                                        }
                                     }
                                 )
                                 PocketBtn(
@@ -1530,8 +2075,10 @@ fun SplitScreen(
                         size = BtnSize.XS,
                         variant = BtnVariant.GHOST,
                         onClick = {
-                            val eq = 100.0 / max(1, gPeople.size)
-                            gPeople = gPeople.map { it.copy(sharePercent = FinanceEngine.round2(eq)) }
+                            val eq = FinanceEngine.round2(100.0 / max(1, gPeople.size))
+                            val eqText = formatSplitPct(eq)
+                            gPeople = gPeople.map { it.copy(sharePercent = eq) }
+                            gPeoplePctInputs = List(gPeople.size) { eqText }
                         }
                     )
                     PocketBtn(
@@ -1540,12 +2087,16 @@ fun SplitScreen(
                         variant = BtnVariant.OUTLINE,
                         onClick = {
                             gPeople = gPeople + PocketManagerViewModel.ParticipantInput("", "", 0.0, false)
+                            gPeoplePctInputs = gPeoplePctInputs + ""
                         }
                     )
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
             gPeople.forEachIndexed { idx, p ->
+                val pctStr = gPeoplePctInputs.getOrElse(idx) {
+                    if (p.sharePercent > 0.0) formatSplitPct(p.sharePercent) else ""
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1561,8 +2112,16 @@ fun SplitScreen(
                         capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
                     )
                     PocketInput(
-                        value = p.sharePercent.toString(),
-                        onValueChange = { v -> gPeople = gPeople.mapIndexed { i, item -> if (i == idx) item.copy(sharePercent = v.toDoubleOrNull() ?: 0.0) else item } },
+                        value = pctStr,
+                        onValueChange = { v ->
+                            val clean = sanitizePercentInput(v)
+                            gPeoplePctInputs = gPeople.indices.map { i ->
+                                if (i == idx) clean else gPeoplePctInputs.getOrElse(i) { "" }
+                            }
+                            gPeople = gPeople.mapIndexed { i, item ->
+                                if (i == idx) item.copy(sharePercent = clean.toDoubleOrNull() ?: 0.0) else item
+                            }
+                        },
                         placeholder = "%",
                         modifier = Modifier.weight(0.8f),
                         capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
@@ -1574,9 +2133,12 @@ fun SplitScreen(
         }
     }
 
-    // Add / Edit Expense Modal with Multi-Mode Split (Equal, Percentage %, Exclude Member)
+    // Add / Edit Expense Modal with Multi-Mode Split (Equal, Percentage %, Exclude Member) & Paid By Account Rule
     val modalGroup = expenseFor?.let { ef -> state.groups.find { it.id == ef.id } ?: ef }
     val modalParticipants = modalGroup?.participants ?: emptyList()
+    val selectedPayerParticipant = modalParticipants.find { it.id == exPaidBy }
+        ?: modalParticipants.find { it.isSelf }
+    val isPayerSelf = selectedPayerParticipant?.isSelf ?: true
     val parsedExpenseAmt = exAmount.toDoubleOrNull() ?: 0.0
     val includedMembers = modalParticipants.filter { exIncludedMap[it.id] != false }
     val excludedMembersCount = modalParticipants.size - includedMembers.size
@@ -1640,17 +2202,20 @@ fun SplitScreen(
                         )
                     }
                     val effectiveMode = if (exSplitMode == "percentage") "percentage" else if (excludedMembersCount > 0) "exclude" else "equal"
+                    val effectiveAffect = isPayerSelf && exAffectAccountBalance && exAccount != null
+                    val effectiveAccountId = if (effectiveAffect) exAccount else null
                     viewModel.saveGroupExpense(
                         editId = editExpenseId,
                         groupId = g.id,
                         title = exTitle,
                         amount = parsedExpenseAmt,
                         paidByParticipantId = exPaidBy,
-                        accountId = exAccount,
+                        accountId = effectiveAccountId,
                         categoryId = exCategory,
                         note = exNote,
                         splitMode = effectiveMode,
-                        splitSharesJson = FinanceEngine.encodeExpenseSplitConfig(splitEntries)
+                        splitSharesJson = FinanceEngine.encodeExpenseSplitConfig(splitEntries),
+                        affectAccountBalance = effectiveAffect
                     )
                     expenseFor = null
                     editExpenseId = null
@@ -1665,12 +2230,19 @@ fun SplitScreen(
             PocketField(label = "Amount", modifier = Modifier.weight(1f)) {
                 PocketMoneyInput(value = exAmount, onValueChange = { exAmount = it })
             }
-            PocketField(label = "Paid by", modifier = Modifier.weight(1f)) {
+            PocketField(label = "Paid By (Who Paid)", modifier = Modifier.weight(1f)) {
                 CustomizableDropdownField(
                     value = exPaidBy,
-                    onValueChange = { exPaidBy = it },
+                    onValueChange = { newPayerId ->
+                        exPaidBy = newPayerId
+                        val nextPayer = modalParticipants.find { it.id == newPayerId }
+                        if (nextPayer != null && !nextPayer.isSelf) {
+                            exAffectAccountBalance = false
+                            exAccount = null
+                        }
+                    },
                     options = modalParticipants.map {
-                        SelectOption<Int?>(it.id, if (it.isSelf) "${it.name} (You)" else it.name)
+                        SelectOption<Int?>(it.id, if (it.isSelf) "Me (You)" else it.name)
                     },
                     addActionLabel = "+ Add New Person",
                     addDialogTitle = "Add Group Member",
@@ -1686,10 +2258,87 @@ fun SplitScreen(
                             phone = memberPhone
                         ) { newId ->
                             exPaidBy = newId
+                            exAffectAccountBalance = false
+                            exAccount = null
                             exIncludedMap = exIncludedMap.toMutableMap().apply { put(newId, true) }
                         }
                     },
                     testTag = "split_expense_paid_by_dropdown"
+                )
+            }
+        }
+
+        // Paid By Account Balance Guard (only shown for Me; hidden with info pill when another member paid)
+        if (isPayerSelf) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(c.brand50.copy(alpha = 0.65f))
+                    .border(1.dp, c.brand600.copy(alpha = 0.22f), RoundedCornerShape(11.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Affect Account Balance",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = c.ink900
+                    )
+                    Text(
+                        text = if (exAffectAccountBalance) "Deducts full bill from your selected account" else "Track split only — your accounts stay unchanged",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 10.5.sp,
+                        color = c.ink600
+                    )
+                }
+                Switch(
+                    checked = exAffectAccountBalance,
+                    onCheckedChange = { enabled ->
+                        exAffectAccountBalance = enabled
+                        if (enabled && exAccount == null) {
+                            exAccount = state.accounts.firstOrNull()?.id
+                        }
+                    },
+                    modifier = Modifier.testTag("split_expense_affect_account_switch")
+                )
+            }
+            if (exAffectAccountBalance) {
+                PocketField(label = "Paid From Account") {
+                    PocketSelect(
+                        value = exAccount,
+                        onValueChange = { exAccount = it },
+                        options = state.accounts.map { SelectOption<Int?>(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") },
+                        placeholder = "Choose source account"
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(c.amberGlow.copy(alpha = 0.16f))
+                    .border(1.dp, Color(0xFFB4791B).copy(alpha = 0.35f), RoundedCornerShape(11.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Info,
+                    contentDescription = null,
+                    tint = Color(0xFF9A6700),
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Paid externally by ${selectedPayerParticipant?.name ?: "Member"} — your account balances will not be affected.",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                    color = c.ink900
                 )
             }
         }
@@ -1926,53 +2575,133 @@ fun SplitScreen(
             }
         }
 
-        PocketField(label = "Deduct from account (optional)") {
-            PocketSelect(
-                value = exAccount,
-                onValueChange = { exAccount = it },
-                options = listOf(SelectOption<Int?>(null, "Without account")) +
-                    state.accounts.map { SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") }
-            )
-        }
         PocketField(label = "Note") {
             PocketInput(value = exNote, onValueChange = { exNote = it }, placeholder = "Details...")
         }
     }
 
-    // Settle Modal
+    // Settle Modal (supports I received, I paid, and Peer-to-Peer member settlements)
     val activeSettleGroup = settleFor?.let { sf -> state.groups.find { it.id == sf.id } ?: sf }
+    val settleGroupParticipants = activeSettleGroup?.participants ?: emptyList()
     PocketModal(
         open = activeSettleGroup != null,
         onClose = { settleFor = null },
         title = "Record settlement",
-        sub = "Who paid or received how much",
+        sub = "Mark dues as paid between you and group members",
         footer = {
             PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { settleFor = null })
             PocketBtn(
                 text = "Record",
+                testTag = "split_settle_confirm_button",
                 onClick = {
                     val g = activeSettleGroup ?: return@PocketBtn
                     val pId = stParticipantId ?: return@PocketBtn
+                    val enteredAmount = stAmount.toDoubleOrNull() ?: 0.0
+                    if (enteredAmount <= 0.0) {
+                        viewModel.showToast("Please enter a valid settlement amount", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
+                    if (stDirection == "peer" && (stToParticipantId == null || stToParticipantId == pId)) {
+                        viewModel.showToast("Select both paying and receiving members", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
+                    val participant = g.participants.find { it.id == pId }
+                    val enteredPaise = MemberExpenseReportEngine.toMinorUnits(enteredAmount)
+                    val settlesMember = stDirection != "peer" && participant != null && !participant.isSelf && when (stDirection) {
+                        "received" -> participant.netPaise < -50L && (participant.netPaise + enteredPaise) >= -50L
+                        "paid" -> participant.netPaise > 50L && (participant.netPaise - enteredPaise) <= 50L
+                        else -> false
+                    }
+                    val priorDirPaise = g.settlements
+                        .filter { it.entity.participantId == pId && it.direction == stDirection }
+                        .sumOf { it.amountPaise }
+                    val settledTotalPaise = when {
+                        participant == null -> enteredPaise
+                        stDirection == "paid" -> priorDirPaise + enteredPaise
+                        else -> max(participant.owedPaise, priorDirPaise + enteredPaise)
+                    }
+                    val settledTotal = settledTotalPaise / 100.0
+                    val today = FormatUtils.todayStr()
                     viewModel.recordGroupSettlement(
                         groupId = g.id,
                         participantId = pId,
-                        amount = stAmount.toDoubleOrNull() ?: 0.0,
+                        amount = enteredAmount,
                         direction = stDirection,
                         method = stMethod,
-                        accountId = stAccountId
+                        accountId = if (stDirection == "peer") null else stAccountId,
+                        toParticipantId = if (stDirection == "peer") stToParticipantId else null
                     )
                     settleFor = null
+                    if (settlesMember && participant != null) {
+                        val purposeNote = buildString {
+                            append("Split share — ${g.name}")
+                            if (!g.description.isNullOrBlank()) {
+                                append(" (${g.description})")
+                            }
+                        }
+                        val receiptDraft = ReminderDraftContext(
+                            recipientName = participant.name,
+                            phone = participant.phone.orEmpty(),
+                            amount = settledTotal,
+                            dueDate = null,
+                            purpose = purposeNote,
+                            isOverdue = false,
+                            isDueToday = false,
+                            isPayable = stDirection == "paid",
+                            debtId = null,
+                            splitGroupName = g.name,
+                            isSettled = true,
+                            settledAmount = settledTotal,
+                            settledDate = today
+                        )
+                        settledPromptSplit = Triple(g, participant, receiptDraft)
+                    }
                 }
             )
         }
     ) {
-        PocketField(label = "Member") {
+        PocketField(label = "Settlement type") {
+            SegmentedControl(
+                value = stDirection,
+                onChange = { nextDir ->
+                    stDirection = nextDir
+                    if (nextDir == "peer") {
+                        stAccountId = null
+                        val nonSelf = settleGroupParticipants.filter { !it.isSelf }
+                        if (stParticipantId == null || settleGroupParticipants.find { it.id == stParticipantId }?.isSelf == true) {
+                            stParticipantId = nonSelf.firstOrNull()?.id ?: settleGroupParticipants.firstOrNull()?.id
+                        }
+                        if (stToParticipantId == null || stToParticipantId == stParticipantId) {
+                            stToParticipantId = nonSelf.firstOrNull { it.id != stParticipantId }?.id
+                                ?: settleGroupParticipants.firstOrNull { it.id != stParticipantId }?.id
+                        }
+                    } else {
+                        stToParticipantId = null
+                    }
+                },
+                options = listOf(
+                    SegmentOption("received", "I received"),
+                    SegmentOption("paid", "I paid"),
+                    SegmentOption("peer", "Member → Member")
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("split_settle_direction_selector")
+            )
+        }
+
+        PocketField(label = if (stDirection == "peer") "Paid by (From member)" else "Member") {
             CustomizableDropdownField(
                 value = stParticipantId,
-                onValueChange = { stParticipantId = it },
-                options = activeSettleGroup?.participants?.map {
-                    SelectOption<Int?>(it.id, if (it.isSelf) "${it.name} (You)" else it.name)
-                } ?: emptyList(),
+                onValueChange = { nextId ->
+                    stParticipantId = nextId
+                    if (stDirection == "peer" && stToParticipantId == nextId) {
+                        stToParticipantId = settleGroupParticipants.firstOrNull { it.id != nextId }?.id
+                    }
+                },
+                options = settleGroupParticipants.map {
+                    SelectOption<Int?>(it.id, if (it.isSelf) "Me (You)" else it.name)
+                },
                 addActionLabel = "+ Add New Person",
                 addDialogTitle = "Add Group Member",
                 addDialogSubtitle = activeSettleGroup?.let { "Adds to '${it.name}' and selects them" },
@@ -1992,19 +2721,24 @@ fun SplitScreen(
                 testTag = "split_settle_member_dropdown"
             )
         }
+
+        if (stDirection == "peer") {
+            PocketField(label = "Paid to (Receiving member)") {
+                PocketSelect(
+                    value = stToParticipantId,
+                    onValueChange = { stToParticipantId = it },
+                    options = settleGroupParticipants
+                        .filter { it.id != stParticipantId }
+                        .map { SelectOption<Int?>(it.id, if (it.isSelf) "Me (You)" else it.name) },
+                    placeholder = "Select receiving member"
+                )
+            }
+        }
+
         PocketField(label = "Amount") {
             PocketMoneyInput(value = stAmount, onValueChange = { stAmount = it })
         }
-        PocketField(label = "Direction") {
-            SegmentedControl(
-                value = stDirection,
-                onChange = { stDirection = it },
-                options = listOf(
-                    SegmentOption("received", "I received"),
-                    SegmentOption("paid", "I paid")
-                )
-            )
-        }
+
         PocketField(label = "Payment method") {
             val (settleMethodOptions, customSettleMethods) = buildStringDropdownOptions(
                 standard = FormatUtils.STANDARD_PAYMENT_METHODS,
@@ -2036,13 +2770,42 @@ fun SplitScreen(
                 testTag = "split_settle_method_dropdown"
             )
         }
-        PocketField(label = "Record to an account") {
-            PocketSelect(
-                value = stAccountId,
-                onValueChange = { stAccountId = it },
-                options = listOf(SelectOption<Int?>(null, "Without an account")) +
-                    state.accounts.map { SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") }
-            )
+
+        if (stDirection == "peer") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.amberGlow.copy(alpha = 0.14f))
+                    .border(1.dp, Color(0xFFB4791B).copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Info,
+                    contentDescription = null,
+                    tint = Color(0xFF9A6700),
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Direct settlement between group members — your account balances will not be affected.",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 11.sp,
+                    color = c.ink900
+                )
+            }
+        } else {
+            PocketField(
+                label = if (stDirection == "received") "Deposit to account (optional)" else "Paid from account (optional)"
+            ) {
+                PocketSelect(
+                    value = stAccountId,
+                    onValueChange = { stAccountId = it },
+                    options = listOf(SelectOption<Int?>(null, "Without an account")) +
+                        state.accounts.map { SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") }
+                )
+            }
         }
     }
 
@@ -2083,7 +2846,8 @@ fun SplitScreen(
             PocketField(label = "Share (%)", modifier = Modifier.weight(1f)) {
                 PocketInput(
                     value = newMemShare,
-                    onValueChange = { newMemShare = it },
+                    onValueChange = { newMemShare = sanitizePercentInput(it) },
+                    placeholder = "25",
                     capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
                     keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
                     autoCapitalize = false
@@ -2146,8 +2910,25 @@ fun SplitScreen(
         )
     }
 
-    // Multi-Language Payment Reminder Preview Modal (Split & Share settlements)
-    val splitReminderDraft = remindSplitTarget?.let { (group, participant) ->
+    // Multi-Language Payment Reminder / Thank You Receipt Preview Modal (Split & Share settlements)
+    val splitReminderDraft = splitDraftOverride ?: remindSplitTarget?.let { (group, participant) ->
+        val isSettled = abs(participant.netPaise) <= 50L
+        val latestSettlement = group.settlements
+            .filter { it.entity.participantId == participant.id || it.entity.toParticipantId == participant.id }
+            .maxByOrNull { it.date }
+        val settledAsPayable = isSettled && latestSettlement?.direction == "paid"
+        val pendingAsPayable = !isSettled && participant.netPaise > 50L
+        val totalDirSettledPaise = group.settlements
+            .filter { it.entity.participantId == participant.id && it.direction == (latestSettlement?.direction ?: "received") }
+            .sumOf { it.amountPaise }
+        val settledAmtPaise = when {
+            settledAsPayable && totalDirSettledPaise > 0L -> totalDirSettledPaise
+            participant.owedPaise > 50L -> max(participant.owedPaise, totalDirSettledPaise)
+            totalDirSettledPaise > 0L -> totalDirSettledPaise
+            else -> participant.paidPaise
+        }
+        val settledAmt = settledAmtPaise / 100.0
+        val settledDate = latestSettlement?.date ?: FormatUtils.todayStr()
         val purposeNote = buildString {
             append("Split share — ${group.name}")
             if (!group.description.isNullOrBlank()) {
@@ -2157,21 +2938,27 @@ fun SplitScreen(
         ReminderDraftContext(
             recipientName = participant.name,
             phone = participant.phone.orEmpty(),
-            amount = abs(participant.net),
+            amount = if (isSettled) settledAmt else (abs(participant.netPaise) / 100.0),
             dueDate = null,
             purpose = purposeNote,
             isOverdue = false,
             isDueToday = false,
-            isPayable = false,
+            isPayable = if (isSettled) settledAsPayable else pendingAsPayable,
             debtId = null,
-            splitGroupName = group.name
+            splitGroupName = group.name,
+            isSettled = isSettled,
+            settledAmount = settledAmt,
+            settledDate = if (isSettled) settledDate else null
         )
     }
     PaymentReminderPreviewModal(
         draft = splitReminderDraft,
         state = state,
         viewModel = viewModel,
-        onClose = { remindSplitTarget = null },
+        onClose = {
+            remindSplitTarget = null
+            splitDraftOverride = null
+        },
         onSend = { finalPhone, finalMessage, viaWhatsApp ->
             val target = remindSplitTarget ?: return@PaymentReminderPreviewModal
             viewModel.sendSplitReminder(
@@ -2183,6 +2970,19 @@ fun SplitScreen(
                 viaWhatsApp = viaWhatsApp
             )
             remindSplitTarget = null
+            splitDraftOverride = null
+        }
+    )
+
+    // Quick Post-Settlement Prompt ("Send Thank You Receipt")
+    PostSettlementReceiptPromptModal(
+        draft = settledPromptSplit?.third,
+        onDismiss = { settledPromptSplit = null },
+        onSendThankYou = {
+            val target = settledPromptSplit ?: return@PostSettlementReceiptPromptModal
+            settledPromptSplit = null
+            remindSplitTarget = target.first to target.second
+            splitDraftOverride = target.third
         }
     )
 }
@@ -2281,11 +3081,20 @@ fun PaymentReminderPreviewModal(
         )
     }
 
+    val isSettledMode = draft?.isSettled == true
+    val effectiveSettledAmt = draft?.let { if (it.settledAmount > 0.0) it.settledAmount else it.amount } ?: 0.0
+    val effectiveSettledDate = draft?.settledDate?.trim()?.takeIf { it.isNotBlank() } ?: FormatUtils.todayStr()
+
     val subtitleText = draft?.let { d ->
         buildString {
             append(d.recipientName)
             append(" · ")
-            append(FormatUtils.money(d.amount))
+            if (d.isSettled) {
+                append("Settled ")
+                append(FormatUtils.money(effectiveSettledAmt))
+            } else {
+                append(FormatUtils.money(d.amount))
+            }
             if (!d.purpose.isNullOrBlank()) {
                 append(" · ")
                 append(d.purpose.trim())
@@ -2296,7 +3105,7 @@ fun PaymentReminderPreviewModal(
     PocketModal(
         open = draft != null,
         onClose = onClose,
-        title = "Payment Reminder Preview",
+        title = if (isSettledMode) "Payment Thank You & Receipt Preview" else "Payment Reminder Preview",
         sub = subtitleText,
         footer = {
             PocketBtn(
@@ -2316,7 +3125,10 @@ fun PaymentReminderPreviewModal(
                         return@PocketBtn
                     }
                     if (messageText.trim().isBlank()) {
-                        viewModel.showToast("Reminder message cannot be empty", com.example.viewmodel.ToastKind.ERROR)
+                        viewModel.showToast(
+                            if (isSettledMode) "Thank You / Receipt message cannot be empty" else "Reminder message cannot be empty",
+                            com.example.viewmodel.ToastKind.ERROR
+                        )
                         return@PocketBtn
                     }
                     onSend(cleanPhone, messageText.trim(), false)
@@ -2334,7 +3146,10 @@ fun PaymentReminderPreviewModal(
                         return@PocketBtn
                     }
                     if (messageText.trim().isBlank()) {
-                        viewModel.showToast("Reminder message cannot be empty", com.example.viewmodel.ToastKind.ERROR)
+                        viewModel.showToast(
+                            if (isSettledMode) "Thank You / Receipt message cannot be empty" else "Reminder message cannot be empty",
+                            com.example.viewmodel.ToastKind.ERROR
+                        )
                         return@PocketBtn
                     }
                     onSend(cleanPhone, messageText.trim(), true)
@@ -2344,79 +3159,167 @@ fun PaymentReminderPreviewModal(
     ) {
         val currentDraft = draft ?: return@PocketModal
 
-        // 1. Sender / Workspace Identity & Purpose Banner
-        Row(
+        // 1. Sender / Workspace Identity & Purpose / Settlement Summary Banner
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(13.dp))
                 .background(
-                    if (senderIdentity.isBusinessWorkspace) c.amberGlow.copy(alpha = 0.14f)
-                    else c.brand50.copy(alpha = 0.7f)
+                    when {
+                        currentDraft.isSettled -> c.brand50.copy(alpha = 0.85f)
+                        senderIdentity.isBusinessWorkspace -> c.amberGlow.copy(alpha = 0.14f)
+                        else -> c.brand50.copy(alpha = 0.7f)
+                    }
                 )
                 .border(
                     1.dp,
-                    if (senderIdentity.isBusinessWorkspace) c.amberGlow.copy(alpha = 0.35f)
-                    else c.brand600.copy(alpha = 0.24f),
+                    when {
+                        currentDraft.isSettled -> c.brand600.copy(alpha = 0.35f)
+                        senderIdentity.isBusinessWorkspace -> c.amberGlow.copy(alpha = 0.35f)
+                        else -> c.brand600.copy(alpha = 0.24f)
+                    },
                     RoundedCornerShape(13.dp)
                 )
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (senderIdentity.isBusinessWorkspace) Color(0xFFB4791B) else c.brand600),
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = if (senderIdentity.isBusinessWorkspace) Icons.Default.Storefront else Icons.Default.Person,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            when {
+                                currentDraft.isSettled -> c.brand600
+                                senderIdentity.isBusinessWorkspace -> Color(0xFFB4791B)
+                                else -> c.brand600
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
+                    Icon(
+                        imageVector = when {
+                            currentDraft.isSettled -> Icons.Default.CheckCircle
+                            senderIdentity.isBusinessWorkspace -> Icons.Default.Storefront
+                            else -> Icons.Default.Person
+                        },
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Sending as ${senderIdentity.senderName}",
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            color = c.ink900,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (currentDraft.isSettled) {
+                            PocketBadge(text = "Settled Receipt", tone = BadgeTone.GOOD)
+                        }
+                        PocketBadge(
+                            text = if (senderIdentity.isBusinessWorkspace) "Business / Shop" else "Personal",
+                            tone = if (senderIdentity.isBusinessWorkspace) BadgeTone.WARN else BadgeTone.BRAND
+                        )
+                    }
+                    if (!currentDraft.isSettled) {
+                        val metaLine = buildString {
+                            if (!currentDraft.purpose.isNullOrBlank()) {
+                                append("Purpose: ${currentDraft.purpose.trim()}")
+                            }
+                            if (!currentDraft.dueDate.isNullOrBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append("Due: ${FormatUtils.formatDate(currentDraft.dueDate)}")
+                            }
+                            if (isEmpty()) {
+                                append("Includes recipient, sender identity & exact balance")
+                            }
+                        }
+                        Text(
+                            text = metaLine,
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.sp,
+                            color = c.ink700,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            if (currentDraft.isSettled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(c.paper50)
+                            .border(1.dp, c.brand600.copy(alpha = 0.2f), RoundedCornerShape(9.dp))
+                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "SETTLED TOTAL",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.5.sp,
+                            color = c.ink600
+                        )
+                        Text(
+                            text = FormatUtils.money(effectiveSettledAmt),
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = c.brand700
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(c.paper50)
+                            .border(1.dp, c.brand600.copy(alpha = 0.2f), RoundedCornerShape(9.dp))
+                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "SETTLED DATE",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.5.sp,
+                            color = c.ink600
+                        )
+                        Text(
+                            text = FormatUtils.formatDate(effectiveSettledDate),
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            color = c.ink900
+                        )
+                    }
+                }
+                if (!currentDraft.purpose.isNullOrBlank()) {
                     Text(
-                        text = "Sending as ${senderIdentity.senderName}",
-                        fontFamily = SoraFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.5.sp,
-                        color = c.ink900,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    PocketBadge(
-                        text = if (senderIdentity.isBusinessWorkspace) "Business / Shop" else "Personal",
-                        tone = if (senderIdentity.isBusinessWorkspace) BadgeTone.WARN else BadgeTone.BRAND
+                        text = "Purpose: ${currentDraft.purpose.trim()}",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        color = c.ink800
                     )
                 }
-                val metaLine = buildString {
-                    if (!currentDraft.purpose.isNullOrBlank()) {
-                        append("Purpose: ${currentDraft.purpose.trim()}")
-                    }
-                    if (!currentDraft.dueDate.isNullOrBlank()) {
-                        if (isNotEmpty()) append(" · ")
-                        append("Due: ${FormatUtils.formatDate(currentDraft.dueDate)}")
-                    }
-                    if (isEmpty()) {
-                        append("Includes recipient, sender identity & exact balance")
-                    }
-                }
-                Text(
-                    text = metaLine,
-                    fontFamily = PlusJakartaFontFamily,
-                    fontSize = 11.sp,
-                    color = c.ink700,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
 
@@ -2441,7 +3344,7 @@ fun PaymentReminderPreviewModal(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "LANGUAGE (8 OFFLINE TEMPLATES)",
+                    text = if (currentDraft.isSettled) "RECEIPT LANGUAGE (8 OFFLINE TEMPLATES)" else "LANGUAGE (8 OFFLINE TEMPLATES)",
                     fontFamily = SoraFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 10.5.sp,
@@ -2497,7 +3400,11 @@ fun PaymentReminderPreviewModal(
         // 4. Template Style & Saved Custom Templates Chip Row
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                text = if (currentDraft.isPayable) "TEMPLATE & CUSTOM PRESETS" else "TEMPLATE STYLE",
+                text = when {
+                    currentDraft.isSettled -> "RECEIPT STYLE & CUSTOM PRESETS"
+                    currentDraft.isPayable -> "TEMPLATE & CUSTOM PRESETS"
+                    else -> "TEMPLATE STYLE"
+                },
                 fontFamily = SoraFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 10.5.sp,
@@ -2508,6 +3415,13 @@ fun PaymentReminderPreviewModal(
                 val others = allCustomTemplates.filter { it.languageCode != selectedLanguage.code }
                 matching + others
             }
+            val visibleStyles = remember(currentDraft.isSettled) {
+                if (currentDraft.isSettled) {
+                    listOf(ReminderTemplateStyle.PERSONAL, ReminderTemplateStyle.BUSINESS)
+                } else {
+                    ReminderTemplateStyle.entries
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2516,12 +3430,21 @@ fun PaymentReminderPreviewModal(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ReminderTemplateStyle.entries.forEach { style ->
+                visibleStyles.forEach { style ->
                     val isSelected = selectedCustomId == null && selectedStyle == style
                     val accent = when (style) {
                         ReminderTemplateStyle.PERSONAL -> c.brand600
                         ReminderTemplateStyle.BUSINESS -> Color(0xFF1D4ED8)
                         ReminderTemplateStyle.URGENT -> c.coral
+                    }
+                    val styleLabel = if (currentDraft.isSettled) {
+                        when (style) {
+                            ReminderTemplateStyle.PERSONAL -> "Personal Thank You"
+                            ReminderTemplateStyle.BUSINESS -> "Business / Shop Receipt"
+                            ReminderTemplateStyle.URGENT -> style.shortLabel
+                        }
+                    } else {
+                        style.shortLabel
                     }
                     Box(
                         modifier = Modifier
@@ -2541,7 +3464,7 @@ fun PaymentReminderPreviewModal(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = style.shortLabel,
+                            text = styleLabel,
                             fontFamily = PlusJakartaFontFamily,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                             fontSize = 11.5.sp,
@@ -2604,13 +3527,13 @@ fun PaymentReminderPreviewModal(
 
         // 5. Editable Multi-line Message Preview Box
         PocketField(
-            label = "Editable message preview",
+            label = if (currentDraft.isSettled) "Editable Thank You / Receipt preview" else "Editable message preview",
             hint = "Tweak any wording before opening WhatsApp or SMS"
         ) {
             PocketInput(
                 value = messageText,
                 onValueChange = { messageText = it },
-                placeholder = "Write your payment reminder message...",
+                placeholder = if (currentDraft.isSettled) "Write your thank you / receipt message..." else "Write your payment reminder message...",
                 singleLine = false,
                 autoCapitalize = false,
                 modifier = Modifier
@@ -2679,7 +3602,7 @@ fun PaymentReminderPreviewModal(
                         PocketInput(
                             value = customTemplateName,
                             onValueChange = { customTemplateName = it },
-                            placeholder = "e.g. Monthly Shop Bill, Friendly Follow-up",
+                            placeholder = if (currentDraft.isSettled) "e.g. Shop Payment Receipt, Friendly Thanks" else "e.g. Monthly Shop Bill, Friendly Follow-up",
                             modifier = Modifier.testTag("custom_template_name_input")
                         )
                     }
@@ -2690,7 +3613,11 @@ fun PaymentReminderPreviewModal(
                         PocketInput(
                             value = customTemplateBody,
                             onValueChange = { customTemplateBody = it },
-                            placeholder = "Hi {Recipient}, please pay {Amount} to {Sender} for {Purpose}...",
+                            placeholder = if (currentDraft.isSettled) {
+                                "Thank you {Recipient}, received {SettledAmount} on {SettledDate} at {Sender}..."
+                            } else {
+                                "Hi {Recipient}, please pay {Amount} to {Sender} for {Purpose}..."
+                            },
                             singleLine = false,
                             autoCapitalize = false,
                             modifier = Modifier
@@ -2698,11 +3625,16 @@ fun PaymentReminderPreviewModal(
                                 .testTag("custom_template_body_input")
                         )
                     }
+                    val placeholderChips = if (currentDraft.isSettled) {
+                        ReminderTemplates.SUPPORTED_RECEIPT_PLACEHOLDERS
+                    } else {
+                        ReminderTemplates.SUPPORTED_PLACEHOLDERS
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        ReminderTemplates.SUPPORTED_PLACEHOLDERS.forEach { ph ->
+                        placeholderChips.forEach { ph ->
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
@@ -2757,5 +3689,88 @@ fun PaymentReminderPreviewModal(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun PostSettlementReceiptPromptModal(
+    draft: ReminderDraftContext?,
+    onDismiss: () -> Unit,
+    onSendThankYou: () -> Unit
+) {
+    val c = PocketTheme.colors
+    val settledAmt = draft?.let { if (it.settledAmount > 0.0) it.settledAmount else it.amount } ?: 0.0
+    val settledDate = draft?.settledDate?.trim()?.takeIf { it.isNotBlank() } ?: FormatUtils.todayStr()
+
+    PocketModal(
+        open = draft != null,
+        onClose = onDismiss,
+        title = "Payment Settled!",
+        sub = draft?.let { "${it.recipientName} · Balance cleared (${FormatUtils.money(0.0)} remaining)" },
+        footer = {
+            PocketBtn(
+                text = "Done / Later",
+                variant = BtnVariant.GHOST,
+                testTag = "post_settlement_dismiss_button",
+                onClick = onDismiss
+            )
+            PocketBtn(
+                text = "Send Thank You / Receipt",
+                size = BtnSize.SM,
+                variant = BtnVariant.PRIMARY,
+                testTag = "post_settlement_send_receipt_button",
+                onClick = onSendThankYou
+            )
+        }
+    ) {
+        val current = draft ?: return@PocketModal
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(c.brand50.copy(alpha = 0.85f))
+                .border(1.dp, c.brand600.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.brand600),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "Settled",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "Settled ${FormatUtils.money(settledAmt)}",
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.5.sp,
+                    color = c.ink900
+                )
+                Text(
+                    text = "Date: ${FormatUtils.formatDate(settledDate)}${current.purpose?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 11.5.sp,
+                    color = c.ink700,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Text(
+            text = "Would you like to send ${current.recipientName} a quick Thank You message or payment receipt on WhatsApp or SMS in your preferred language?",
+            fontFamily = PlusJakartaFontFamily,
+            fontSize = 12.5.sp,
+            color = c.ink700
+        )
     }
 }

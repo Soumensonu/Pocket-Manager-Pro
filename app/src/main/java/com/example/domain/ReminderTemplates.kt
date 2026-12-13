@@ -72,7 +72,10 @@ data class ReminderDraftContext(
     val isDueToday: Boolean = false,
     val isPayable: Boolean = false,
     val debtId: Int? = null,
-    val splitGroupName: String? = null
+    val splitGroupName: String? = null,
+    val isSettled: Boolean = false,
+    val settledAmount: Double = 0.0,
+    val settledDate: String? = null
 )
 
 object ReminderTemplates {
@@ -85,6 +88,14 @@ object ReminderTemplates {
         "{Purpose}"
     )
 
+    val SUPPORTED_RECEIPT_PLACEHOLDERS = listOf(
+        "{Recipient}",
+        "{Sender}",
+        "{SettledAmount}",
+        "{SettledDate}",
+        "{Purpose}"
+    )
+
     private val BUSINESS_NAME_KEYWORDS = listOf(
         "shop", "store", "business", "mart", "traders", "enterprise",
         "agency", "clinic", "pharmacy", "medical", "hardware", "garments",
@@ -92,15 +103,8 @@ object ReminderTemplates {
         "works", "services", "company", "pvt", "llp", "wholesale", "retail"
     )
 
-    fun isBusinessWorkspace(profile: ProfileMetadata): Boolean {
-        val iconKey = profile.icon.trim().lowercase()
-        if (iconKey == "business" || iconKey == "store") return true
-        val lowerName = profile.name.trim().lowercase()
-        if (lowerName == "personal" || iconKey == "person" || iconKey == "family") {
-            return BUSINESS_NAME_KEYWORDS.any { kw -> lowerName.contains(kw) }
-        }
-        return BUSINESS_NAME_KEYWORDS.any { kw -> lowerName.contains(kw) }
-    }
+    fun isBusinessWorkspace(profile: ProfileMetadata): Boolean =
+        profile.isBusinessOrWorkWorkspace()
 
     fun resolveSenderIdentity(
         activeProfile: ProfileMetadata,
@@ -152,6 +156,13 @@ object ReminderTemplates {
         draft: ReminderDraftContext,
         senderIdentity: ResolvedSenderIdentity
     ): ReminderTemplateStyle {
+        if (draft.isSettled) {
+            return if (senderIdentity.isBusinessWorkspace) {
+                ReminderTemplateStyle.BUSINESS
+            } else {
+                ReminderTemplateStyle.PERSONAL
+            }
+        }
         return when {
             !draft.isPayable && (draft.isOverdue || draft.isDueToday) -> ReminderTemplateStyle.URGENT
             senderIdentity.isBusinessWorkspace -> ReminderTemplateStyle.BUSINESS
@@ -190,11 +201,121 @@ object ReminderTemplates {
         }
     }
 
-    fun builtInRawTemplate(
+    fun formatSettledDateClause(language: ReminderLanguage, settledDate: String?): String {
+        val clean = settledDate?.trim()?.takeIf { it.isNotBlank() } ?: FormatUtils.todayStr()
+        val formatted = FormatUtils.formatDate(clean)
+        return when (language) {
+            ReminderLanguage.ENGLISH -> " on $formatted"
+            ReminderLanguage.BENGALI -> " ($formatted তারিখে)"
+            ReminderLanguage.HINDI -> " ($formatted को)"
+            ReminderLanguage.ODIA -> " ($formatted ତାରିଖରେ)"
+            ReminderLanguage.MALAYALAM -> " ($formatted-ന്)"
+            ReminderLanguage.TAMIL -> " ($formatted அன்று)"
+            ReminderLanguage.KANNADA -> " ($formatted ರಂದು)"
+            ReminderLanguage.TELUGU -> " ($formatted నాడు)"
+        }
+    }
+
+    fun builtInReceiptRawTemplate(
         language: ReminderLanguage,
         style: ReminderTemplateStyle,
         isPayable: Boolean = false
     ): String {
+        if (isPayable) {
+            return when (language) {
+                ReminderLanguage.ENGLISH ->
+                    "Hello {Recipient}, this is {Sender}. I have completed the full payment of {SettledAmount}{PurposeClause}{SettledDateClause}. Our balance is now fully settled ({ZeroBalance} pending). Thank you for your patience and support!"
+                ReminderLanguage.BENGALI ->
+                    "নমস্কার {Recipient}, আমি {Sender} বলছি। আপনার প্রাপ্য {SettledAmount}{PurposeClause}{SettledDateClause} সম্পূর্ণ পরিশোধ করে দিয়েছি। এখন হিসাব সম্পূর্ণ পরিষ্কার ({ZeroBalance} বাকি)। আপনার সহযোগিতার জন্য ধন্যবাদ!"
+                ReminderLanguage.HINDI ->
+                    "नमस्ते {Recipient}, मैं {Sender} बोल रहा हूँ। आपका {SettledAmount}{PurposeClause}{SettledDateClause} पूरा भुगतान कर दिया गया है। अब हिसाब चुकता हो गया है ({ZeroBalance} बकाया)। आपके सहयोग के लिए धन्यवाद!"
+                ReminderLanguage.ODIA ->
+                    "ନମସ୍କାର {Recipient}, ମୁଁ {Sender} କହୁଛି। ଆପଣଙ୍କୁ ଦେବାକୁ ଥିବା {SettledAmount}{PurposeClause}{SettledDateClause} ସମ୍ପୂର୍ଣ୍ଣ ପରିଶୋଧ କରିଦେଇଛି। ବର୍ତ୍ତମାନ ହିସାବ ପରିଷ୍କାର ଅଛି ({ZeroBalance} ବାକି)। ଆପଣଙ୍କ ସହଯୋଗ ପାଇଁ ଧନ୍ୟବାଦ!"
+                ReminderLanguage.MALAYALAM ->
+                    "നമസ്കാരം {Recipient}, ഞാൻ {Sender} ആണ്. നിങ്ങൾക്ക് നൽകാനുണ്ടായിരുന്ന {SettledAmount}{PurposeClause}{SettledDateClause} പൂർണ്ണമായി അടച്ചുതീർത്തിരിക്കുന്നു (ബാക്കി: {ZeroBalance}). നിങ്ങളുടെ ക്ഷമയ്ക്കും സഹകരണത്തിനും നന്ദി!"
+                ReminderLanguage.TAMIL ->
+                    "வணக்கம் {Recipient}, நான் {Sender}. உங்களுக்கு செலுத்த வேண்டிய {SettledAmount}{PurposeClause}{SettledDateClause} முழுமையாக செலுத்திவிட்டேன் (நிலுவை: {ZeroBalance}). உங்கள் பொறுமைக்கும் ஒத்துழைப்புக்கும் நன்றி!"
+                ReminderLanguage.KANNADA ->
+                    "ನಮಸ್ಕಾರ {Recipient}, ನಾನು {Sender}. ನಿಮಗೆ ಪಾವತಿಸಬೇಕಿದ್ದ {SettledAmount}{PurposeClause}{SettledDateClause} ಸಂಪೂರ್ಣವಾಗಿ ಪಾವತಿಸಿದ್ದೇನೆ (ಬಾಕಿ: {ZeroBalance}). ನಿಮ್ಮ ತಾಳ್ಮೆ ಮತ್ತು ಸಹಕಾರಕ್ಕೆ ಧನ್ಯವಾದಗಳು!"
+                ReminderLanguage.TELUGU ->
+                    "నమస్కారం {Recipient}, నేను {Sender}. మీకు చెల్లించాల్సిన {SettledAmount}{PurposeClause}{SettledDateClause} పూర్తిగా చెల్లించాను (బాకీ: {ZeroBalance}). మీ సహనానికి మరియు సహకారానికి ధన్యవాదాలు!"
+            }
+        }
+
+        val effectiveStyle = if (style == ReminderTemplateStyle.BUSINESS) {
+            ReminderTemplateStyle.BUSINESS
+        } else {
+            ReminderTemplateStyle.PERSONAL
+        }
+
+        return when (language) {
+            ReminderLanguage.ENGLISH -> when (effectiveStyle) {
+                ReminderTemplateStyle.BUSINESS ->
+                    "Payment Receipt — {Sender}\nDear {Recipient}, thank you for your payment of {SettledAmount}{PurposeClause}{SettledDateClause}. Status: Fully Settled (Pending Balance: {ZeroBalance}). We appreciate your business!"
+                else ->
+                    "Hi {Recipient}, thank you! Payment of {SettledAmount}{PurposeClause}{SettledDateClause} has been received by {Sender}. Your balance is now clear ({ZeroBalance} pending). Thank you!"
+            }
+
+            ReminderLanguage.BENGALI -> when (effectiveStyle) {
+                ReminderTemplateStyle.BUSINESS ->
+                    "পেমেন্ট রসিদ — {Sender}\nপ্রিয় {Recipient}, {SettledAmount}{PurposeClause}{SettledDateClause} পরিশোধ করার জন্য ধন্যবাদ। আপনার বকেয়া সম্পূর্ণ মিটে গেছে (বাকি: {ZeroBalance})। আমাদের সাথে থাকার জন্য কৃতজ্ঞতা!"
+                else ->
+                    "ধন্যবাদ {Recipient}! আমি {Sender} জানাচ্ছি যে আপনার {SettledAmount}{PurposeClause}{SettledDateClause} পেমেন্ট সফলভাবে পেয়েছি। এখন আর কোনো বাকি নেই ({ZeroBalance})। সময়মতো পরিশোধ করার জন্য অসংখ্য ধন্যবাদ!"
+            }
+
+            ReminderLanguage.HINDI -> when (effectiveStyle) {
+                ReminderTemplateStyle.BUSINESS ->
+                    "भुगतान रसीद — {Sender}\nप्रिय {Recipient}, {SettledAmount}{PurposeClause}{SettledDateClause} के भुगतान के लिए धन्यवाद। स्थिति: पूर्ण भुगतान (बकाया: {ZeroBalance})। आपके विश्वास और सहयोग के लिए आभार!"
+                else ->
+                    "धन्यवाद {Recipient}! मैं {Sender} पुष्टि करता हूँ कि आपका {SettledAmount}{PurposeClause}{SettledDateClause} भुगतान प्राप्त हो गया है। अब कोई बकाया नहीं है ({ZeroBalance})। समय पर भुगतान के लिए बहुत-बहुत धन्यवाद!"
+            }
+
+            ReminderLanguage.ODIA -> when (effectiveStyle) {
+                ReminderTemplateStyle.BUSINESS ->
+                    "ଦେୟ ରସିଦ — {Sender}\nପ୍ରିୟ {Recipient}, {SettledAmount}{PurposeClause}{SettledDateClause} ପରିଶୋଧ କରିଥିବାରୁ ଧନ୍ୟବାଦ। ସ୍ଥିତି: ସମ୍ପୂର୍ଣ୍ଣ ପରିଶୋଧ (ବାକି: {ZeroBalance})। ଆମ ସହିତ ଜଡ଼ିତ ଥିବାରୁ କୃତଜ୍ଞତା!"
+                else ->
+                    "ଧନ୍ୟବାଦ {Recipient}! ମୁଁ {Sender} ଜଣାଉଛି ଯେ ଆପଣଙ୍କ {SettledAmount}{PurposeClause}{SettledDateClause} ଦେୟ ସଫଳତାର ସହ ପାଇଛି। ବର୍ତ୍ତମାନ କୌଣସି ବାକି ନାହିଁ ({ZeroBalance})। ସମୟମତେ ପରିଶୋଧ କରିଥିବାରୁ ହୃଦୟରୁ ଧନ୍ୟବାଦ!"
+            }
+
+            ReminderLanguage.MALAYALAM -> when (effectiveStyle) {
+                ReminderTemplateStyle.BUSINESS ->
+                    "പേയ്‌മെന്റ് രസീത് — {Sender}\nപ്രിയ {Recipient}, {SettledAmount}{PurposeClause}{SettledDateClause} അടച്ചതിന് നന്ദി. സ്ഥിതി: പൂർണ്ണമായി തീർപ്പാക്കി (ബാക്കി: {ZeroBalance}). നിങ്ങളുടെ സഹകരണത്തിന് നന്ദി!"
+                else ->
+                    "നന്ദി {Recipient}! നിങ്ങളുടെ {SettledAmount}{PurposeClause}{SettledDateClause} പേയ്‌മെന്റ് ലഭിച്ചതായി {Sender} സ്ഥിരീകരിക്കുന്നു. ഇനി ബാക്കി തുകയൊന്നുമില്ല ({ZeroBalance}). കൃത്യസമയത്ത് പണം നൽകിയതിന് ഹൃദയം നിറഞ്ഞ നന്ദി!"
+            }
+
+            ReminderLanguage.TAMIL -> when (effectiveStyle) {
+                ReminderTemplateStyle.BUSINESS ->
+                    "பணம் செலுத்திய ரசீது — {Sender}\nஅன்புள்ள {Recipient}, {SettledAmount}{PurposeClause}{SettledDateClause} செலுத்தியமைக்கு நன்றி. நிலை: முழுமையாக தீர்க்கப்பட்டது (நிலுவை: {ZeroBalance}). உங்கள் ஒத்துழைப்புக்கு நன்றி!"
+                else ->
+                    "நன்றி {Recipient}! உங்கள் {SettledAmount}{PurposeClause}{SettledDateClause} தொகை வெற்றிகரமாக பெறப்பட்டது என {Sender} உறுதி செய்கிறேன். இனி நிலுவைத் தொகை ஏதுமில்லை ({ZeroBalance}). சரியான நேரத்தில் செலுத்தியமைக்கு மிக்க நன்றி!"
+            }
+
+            ReminderLanguage.KANNADA -> when (effectiveStyle) {
+                ReminderTemplateStyle.BUSINESS ->
+                    "ಪಾವತಿ ರಸೀದಿ — {Sender}\nಪ್ರಿಯ {Recipient}, {SettledAmount}{PurposeClause}{SettledDateClause} ಪಾವತಿಸಿದ್ದಕ್ಕಾಗಿ ಧನ್ಯವಾದಗಳು. ಸ್ಥಿತಿ: ಸಂಪೂರ್ಣವಾಗಿ ಇತ್ಯರ್ಥವಾಗಿದೆ (ಬಾಕಿ: {ZeroBalance}). ನಿಮ್ಮ ಸಹಕಾರಕ್ಕೆ ಧನ್ಯವಾದಗಳು!"
+                else ->
+                    "ಧನ್ಯವಾದಗಳು {Recipient}! ನಿಮ್ಮ {SettledAmount}{PurposeClause}{SettledDateClause} ಪಾವತಿಯನ್ನು ಸ್ವೀಕರಿಸಲಾಗಿದೆ ಎಂದು {Sender} ದೃಢೀಕರಿಸುತ್ತೇನೆ. ಈಗ ಯಾವುದೇ ಬಾಕಿ ಇಲ್ಲ ({ZeroBalance}). ಸಮಯಕ್ಕೆ ಸರಿಯಾಗಿ ಪಾವತಿಸಿದ್ದಕ್ಕಾಗಿ ತುಂಬಾ ಧನ್ಯವಾದಗಳು!"
+            }
+
+            ReminderLanguage.TELUGU -> when (effectiveStyle) {
+                ReminderTemplateStyle.BUSINESS ->
+                    "చెల్లింపు రసీదు — {Sender}\nప్రియమైన {Recipient}, {SettledAmount}{PurposeClause}{SettledDateClause} చెల్లించినందుకు ధన్యవాదాలు. స్థితి: పూర్తిగా సెటిల్ అయింది (బాకీ: {ZeroBalance}). మీ సహకారానికి ధన్యవాదాలు!"
+                else ->
+                    "ధన్యవాదాలు {Recipient}! మీ {SettledAmount}{PurposeClause}{SettledDateClause} చెల్లింపు అందిందని {Sender} ధృవీకరిస్తున్నాను. ఇప్పుడు ఎలాంటి బాకీ లేదు ({ZeroBalance}). సమయానికి చెల్లించినందుకు హృదయపూర్వక ధన్యవాదాలు!"
+            }
+        }
+    }
+
+    fun builtInRawTemplate(
+        language: ReminderLanguage,
+        style: ReminderTemplateStyle,
+        isPayable: Boolean = false,
+        isSettled: Boolean = false
+    ): String {
+        if (isSettled) {
+            return builtInReceiptRawTemplate(language, style, isPayable)
+        }
         if (isPayable) {
             return when (language) {
                 ReminderLanguage.ENGLISH ->
@@ -297,7 +418,7 @@ object ReminderTemplates {
         draft: ReminderDraftContext,
         senderIdentity: ResolvedSenderIdentity
     ): String {
-        val raw = builtInRawTemplate(language, style, draft.isPayable)
+        val raw = builtInRawTemplate(language, style, draft.isPayable, draft.isSettled)
         return fillPlaceholders(
             templateBody = raw,
             language = language,
@@ -328,20 +449,30 @@ object ReminderTemplates {
     ): String {
         val recipient = draft.recipientName.trim().ifBlank { "Friend" }
         val sender = senderIdentity.senderName.trim().ifBlank { "Pocket Manager" }
-        val amountStr = FormatUtils.money(draft.amount)
+        val effectiveSettledAmt = if (draft.settledAmount > 0.0) draft.settledAmount else draft.amount
+        val amountStr = FormatUtils.money(if (draft.isSettled) effectiveSettledAmt else draft.amount)
+        val settledAmountStr = FormatUtils.money(effectiveSettledAmt)
+        val zeroBalanceStr = FormatUtils.money(0.0)
         val formattedDue = draft.dueDate?.trim()?.takeIf { it.isNotBlank() }?.let { FormatUtils.formatDate(it) } ?: ""
+        val settledDateKey = draft.settledDate?.trim()?.takeIf { it.isNotBlank() } ?: FormatUtils.todayStr()
+        val formattedSettledDate = FormatUtils.formatDate(settledDateKey)
         val cleanPurpose = draft.purpose?.trim().orEmpty()
         val purposeClause = formatPurposeClause(language, cleanPurpose)
         val dueClause = formatDueClause(language, draft.dueDate)
+        val settledDateClause = formatSettledDateClause(language, settledDateKey)
 
         var rendered = templateBody
             .replace("{Recipient}", recipient, ignoreCase = true)
             .replace("{Sender}", sender, ignoreCase = true)
+            .replace("{SettledAmount}", settledAmountStr, ignoreCase = true)
             .replace("{Amount}", amountStr, ignoreCase = true)
+            .replace("{ZeroBalance}", zeroBalanceStr, ignoreCase = true)
             .replace("{PurposeClause}", purposeClause, ignoreCase = true)
             .replace("{DueClause}", dueClause, ignoreCase = true)
+            .replace("{SettledDateClause}", settledDateClause, ignoreCase = true)
+            .replace("{SettledDate}", formattedSettledDate, ignoreCase = true)
             .replace("{DueDate}", formattedDue.ifBlank { "as soon as possible" }, ignoreCase = true)
-            .replace("{Purpose}", cleanPurpose.ifBlank { "pending balance" }, ignoreCase = true)
+            .replace("{Purpose}", cleanPurpose.ifBlank { if (draft.isSettled) "settled payment" else "pending balance" }, ignoreCase = true)
 
         // Collapse accidental double spaces cleanly while preserving intentional line breaks
         rendered = rendered
@@ -354,7 +485,7 @@ object ReminderTemplates {
     /**
      * Converts a concrete edited preview message back into a reusable placeholder template
      * by replacing the current draft's concrete values with `{Recipient}`, `{Sender}`,
-     * `{Amount}`, `{DueDate}`, and `{Purpose}` when present.
+     * `{Amount}` / `{SettledAmount}`, `{DueDate}` / `{SettledDate}`, and `{Purpose}` when present.
      */
     fun templatizePreviewText(
         editedMessage: String,
@@ -362,14 +493,18 @@ object ReminderTemplates {
         senderIdentity: ResolvedSenderIdentity
     ): String {
         var result = editedMessage.trim()
-        val amountStr = FormatUtils.money(draft.amount)
+        val effectiveSettledAmt = if (draft.settledAmount > 0.0) draft.settledAmount else draft.amount
+        val amountStr = FormatUtils.money(if (draft.isSettled) effectiveSettledAmt else draft.amount)
         val formattedDue = draft.dueDate?.trim()?.takeIf { it.isNotBlank() }?.let { FormatUtils.formatDate(it) }
+        val formattedSettledDate = FormatUtils.formatDate(
+            draft.settledDate?.trim()?.takeIf { it.isNotBlank() } ?: FormatUtils.todayStr()
+        )
         val cleanPurpose = draft.purpose?.trim()?.takeIf { it.isNotBlank() }
         val cleanRecipient = draft.recipientName.trim().takeIf { it.isNotBlank() }
         val cleanSender = senderIdentity.senderName.trim().takeIf { it.isNotBlank() }
 
         if (amountStr.isNotBlank()) {
-            result = result.replace(amountStr, "{Amount}")
+            result = result.replace(amountStr, if (draft.isSettled) "{SettledAmount}" else "{Amount}")
         }
         if (cleanSender != null) {
             result = result.replace(cleanSender, "{Sender}")
@@ -377,7 +512,9 @@ object ReminderTemplates {
         if (cleanRecipient != null) {
             result = result.replace(cleanRecipient, "{Recipient}")
         }
-        if (formattedDue != null) {
+        if (draft.isSettled && formattedSettledDate.isNotBlank()) {
+            result = result.replace(formattedSettledDate, "{SettledDate}")
+        } else if (formattedDue != null) {
             result = result.replace(formattedDue, "{DueDate}")
         }
         if (cleanPurpose != null && cleanPurpose.length >= 3) {

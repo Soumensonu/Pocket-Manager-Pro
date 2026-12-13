@@ -42,6 +42,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -738,6 +740,38 @@ fun PocketInput(
     )
 }
 
+fun sanitizeMoneyInput(raw: String): String {
+    val sb = StringBuilder()
+    var hasDot = false
+    var decimals = 0
+    for (ch in raw) {
+        when {
+            ch.isDigit() -> {
+                if (hasDot) {
+                    if (decimals < 2) {
+                        sb.append(ch)
+                        decimals++
+                    }
+                } else {
+                    sb.append(ch)
+                }
+            }
+            ch == '.' && !hasDot -> {
+                if (sb.isEmpty()) sb.append('0')
+                sb.append('.')
+                hasDot = true
+            }
+        }
+    }
+    val cleaned = sb.toString()
+    // Prevent a blocking leading "0" when typing digits (e.g. "05" -> "5"), while keeping "0", "0.", "0.50"
+    return if (cleaned.length >= 2 && cleaned[0] == '0' && cleaned[1] != '.') {
+        cleaned.trimStart('0').ifEmpty { "0" }
+    } else {
+        cleaned
+    }
+}
+
 @Composable
 fun PocketMoneyInput(
     value: String,
@@ -747,7 +781,7 @@ fun PocketMoneyInput(
 ) {
     PocketInput(
         value = value,
-        onValueChange = onValueChange,
+        onValueChange = { raw -> onValueChange(sanitizeMoneyInput(raw)) },
         placeholder = placeholder,
         keyboardType = KeyboardType.Decimal,
         capitalization = KeyboardCapitalization.None,
@@ -825,6 +859,8 @@ fun PocketDateInput(
     allowEmpty: Boolean = false
 ) {
     val c = PocketTheme.colors
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var showDatePicker by remember { mutableStateOf(false) }
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val coroutineScope = rememberCoroutineScope()
@@ -852,7 +888,11 @@ fun PocketDateInput(
             },
             trailingIcon = {
                 IconButton(
-                    onClick = { showDatePicker = true },
+                    onClick = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        showDatePicker = true
+                    },
                     modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
@@ -969,6 +1009,8 @@ fun <T> PocketSelect(
     placeholder: String = "Select"
 ) {
     val c = PocketTheme.colors
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var expanded by remember { mutableStateOf(false) }
     val selectedLabel = options.find { it.value == value }?.label ?: placeholder
 
@@ -980,7 +1022,11 @@ fun <T> PocketSelect(
                 .clip(RoundedCornerShape(12.dp))
                 .background(c.paper50)
                 .border(1.dp, c.ink900.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
-                .clickable { expanded = true }
+                .clickable {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    expanded = true
+                }
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -1019,6 +1065,8 @@ fun <T> PocketSelect(
                         )
                     },
                     onClick = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
                         onValueChange(opt.value)
                         expanded = false
                     }
@@ -1080,6 +1128,8 @@ fun <T> CustomizableDropdownField(
     testTag: String? = null
 ) {
     val c = PocketTheme.colors
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var expanded by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
     var primaryInput by remember { mutableStateOf("") }
@@ -1093,7 +1143,11 @@ fun <T> CustomizableDropdownField(
         .clip(RoundedCornerShape(12.dp))
         .background(c.paper50)
         .border(1.dp, c.ink900.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
-        .clickable { expanded = true }
+        .clickable {
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            expanded = true
+        }
         .padding(horizontal = 12.dp, vertical = 10.dp)
 
     Box(modifier = modifier.fillMaxWidth()) {
@@ -1182,6 +1236,8 @@ fun <T> CustomizableDropdownField(
                         }
                     },
                     onClick = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
                         onValueChange(opt.value)
                         expanded = false
                     }
@@ -1241,6 +1297,8 @@ fun <T> CustomizableDropdownField(
                 onClick = {
                     val cleanPrimary = primaryInput.trim()
                     if (cleanPrimary.isNotBlank()) {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
                         onAddCustom(cleanPrimary, secondaryInput.trim())
                         showAddDialog = false
                     }
@@ -1287,9 +1345,23 @@ fun PocketModal(
 ) {
     if (!open) return
     val c = PocketTheme.colors
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    DisposableEffect(Unit) {
+        onDispose {
+            keyboardController?.hide()
+        }
+    }
+
+    val dismissModal: () -> Unit = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        onClose()
+    }
 
     Dialog(
-        onDismissRequest = onClose,
+        onDismissRequest = dismissModal,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
@@ -1336,7 +1408,7 @@ fun PocketModal(
                         }
                     }
                     IconButton(
-                        onClick = onClose,
+                        onClick = dismissModal,
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(

@@ -46,7 +46,9 @@ data class TxRow(
     val categoryName: String?,
     val categoryColor: String,
     val categoryIcon: String,
-    val parentName: String?
+    val parentName: String?,
+    val beneficiaryMemberName: String? = null,
+    val beneficiaryMemberRelationship: String? = null
 ) {
     val id: Int get() = entity.id
     val type: String get() = entity.type
@@ -55,6 +57,7 @@ data class TxRow(
     val toAccountId: Int? get() = entity.toAccountId
     val categoryId: Int? get() = entity.categoryId
     val personId: Int? get() = entity.personId
+    val beneficiaryMemberId: Int? get() = entity.beneficiaryMemberId
     val party: String? get() = entity.party
     val note: String? get() = entity.note
     val date: String get() = entity.date
@@ -197,8 +200,34 @@ data class ExpenseMemberShare(
     val participantName: String,
     val included: Boolean,
     val percent: Double,
-    val amount: Double
+    val amount: Double,
+    val amountPaise: Long = 0L,
+    val isSelf: Boolean = false
 )
+
+data class ExpenseObligationLine(
+    val debtorParticipantId: Int,
+    val debtorName: String,
+    val debtorIsSelf: Boolean,
+    val creditorParticipantId: Int,
+    val creditorName: String,
+    val creditorIsSelf: Boolean,
+    val amountPaise: Long
+) {
+    val amount: Double get() = amountPaise / 100.0
+}
+
+data class PairwiseSettlementLine(
+    val fromParticipantId: Int,
+    val fromName: String,
+    val fromIsSelf: Boolean,
+    val toParticipantId: Int,
+    val toName: String,
+    val toIsSelf: Boolean,
+    val amountPaise: Long
+) {
+    val amount: Double get() = amountPaise / 100.0
+}
 
 data class ParticipantDetail(
     val entity: GroupParticipantEntity,
@@ -207,7 +236,10 @@ data class ParticipantDetail(
     val paid: Double,
     val net: Double, // positive = will receive, negative = must pay
     val includedExpenseCount: Int = 0,
-    val excludedExpenseCount: Int = 0
+    val excludedExpenseCount: Int = 0,
+    val owedPaise: Long = 0L,
+    val paidPaise: Long = 0L,
+    val netPaise: Long = 0L
 ) {
     val id: Int get() = entity.id
     val name: String get() = entity.name
@@ -221,7 +253,11 @@ data class GroupExpenseDetail(
     val paidByName: String?,
     val accountName: String?,
     val categoryName: String?,
-    val memberShares: List<ExpenseMemberShare> = emptyList()
+    val memberShares: List<ExpenseMemberShare> = emptyList(),
+    val paidByIsSelf: Boolean = true,
+    val resolvedPaidByParticipantId: Int? = null,
+    val amountPaise: Long = 0L,
+    val obligationLines: List<ExpenseObligationLine> = emptyList()
 ) {
     val id: Int get() = entity.id
     val title: String get() = entity.title
@@ -230,12 +266,15 @@ data class GroupExpenseDetail(
     val note: String? get() = entity.note
     val splitMode: String get() = entity.splitMode
     val splitSharesJson: String? get() = entity.splitSharesJson
+    val affectAccountBalance: Boolean get() = entity.affectAccountBalance
 }
 
 data class SettlementDetail(
     val entity: SettlementEntity,
     val participantName: String,
-    val accountName: String?
+    val accountName: String?,
+    val toParticipantName: String? = null,
+    val amountPaise: Long = 0L
 ) {
     val id: Int get() = entity.id
     val amount: Double get() = entity.amount
@@ -251,7 +290,14 @@ data class GroupDetail(
     val settlements: List<SettlementDetail>,
     val totalExpense: Double,
     val myNet: Double,
-    val unsettled: Double
+    val unsettled: Double,
+    val totalExpensePaise: Long = 0L,
+    val myNetPaise: Long = 0L,
+    val unsettledPaise: Long = 0L,
+    val youGetBackPaise: Long = 0L,
+    val youOwePaise: Long = 0L,
+    val netPairwiseSettlements: List<PairwiseSettlementLine> = emptyList(),
+    val rawPairwiseSettlements: List<PairwiseSettlementLine> = emptyList()
 ) {
     val id: Int get() = entity.id
     val name: String get() = entity.name
@@ -440,6 +486,9 @@ object FinanceEngine {
         }
     }
 
+    private fun toPaise(amount: Double): Long = MemberExpenseReportEngine.toMinorUnits(amount)
+    private fun fromPaise(paise: Long): Double = paise / 100.0
+
     fun computeChecklists(
         checklists: List<ChecklistEntity>,
         items: List<ChecklistItemEntity>
@@ -449,16 +498,16 @@ object FinanceEngine {
             val total = mine.size
             val checked = mine.count { it.isChecked }
             val progress = if (total > 0) round2((checked.toDouble() / total) * 100.0) else 0.0
-            val totalCost = round2(mine.sumOf { it.estimatedCost })
-            val checkedCost = round2(mine.filter { it.isChecked }.sumOf { it.estimatedCost })
+            val totalCostPaise = mine.sumOf { toPaise(it.estimatedCost) }
+            val checkedCostPaise = mine.filter { it.isChecked }.sumOf { toPaise(it.estimatedCost) }
             ChecklistDetail(
                 entity = cl,
                 items = mine,
                 totalCount = total,
                 checkedCount = checked,
                 progress = progress,
-                totalEstimatedCost = totalCost,
-                checkedCost = checkedCost
+                totalEstimatedCost = fromPaise(totalCostPaise),
+                checkedCost = fromPaise(checkedCostPaise)
             )
         }
     }
@@ -604,75 +653,89 @@ object FinanceEngine {
         debtPays: List<DebtPaymentEntity>,
         debts: List<DebtEntity>,
         stls: List<SettlementEntity>,
-        gexps: List<GroupExpenseEntity>
+        gexps: List<GroupExpenseEntity>,
+        groupParts: List<GroupParticipantEntity> = emptyList()
     ): List<AccountBalance> {
         val today = FormatUtils.todayStr()
         val monthStart = "${today.take(7)}-01"
+        val selfPartIds = groupParts.filter { it.isSelf }.map { it.id }.toSet()
 
         class MutableBal(
             val entity: AccountEntity,
-            var balance: Double,
-            var monthIn: Double = 0.0,
-            var monthOut: Double = 0.0
+            var balancePaise: Long,
+            var monthInPaise: Long = 0L,
+            var monthOutPaise: Long = 0L
         )
 
         val map = LinkedHashMap<Int, MutableBal>()
         for (a in accts) {
-            map[a.id] = MutableBal(a, a.openingBalance)
+            map[a.id] = MutableBal(a, toPaise(a.openingBalance))
         }
 
-        fun add(id: Int?, amt: Double, monthAmt: Double = 0.0) {
+        fun addPaise(id: Int?, amtPaise: Long, monthAmtPaise: Long = 0L) {
             if (id == null) return
             val row = map[id] ?: return
-            row.balance += amt
-            if (monthAmt > 0) row.monthIn += monthAmt
-            if (monthAmt < 0) row.monthOut += -monthAmt
+            row.balancePaise += amtPaise
+            if (monthAmtPaise > 0L) row.monthInPaise += monthAmtPaise
+            if (monthAmtPaise < 0L) row.monthOutPaise += -monthAmtPaise
         }
 
         for (t in txs) {
-            val inMonth = if (t.date in monthStart..today) t.amount else 0.0
+            val amtP = toPaise(t.amount)
+            val inMonthP = if (t.date in monthStart..today) amtP else 0L
             when (t.type) {
-                "income" -> add(t.accountId, t.amount, inMonth)
-                "expense" -> add(t.accountId, -t.amount, -inMonth)
+                "income" -> addPaise(t.accountId, amtP, inMonthP)
+                "expense" -> addPaise(t.accountId, -amtP, -inMonthP)
                 else -> {
-                    add(t.accountId, -t.amount)
-                    add(t.toAccountId, t.amount)
+                    addPaise(t.accountId, -amtP)
+                    addPaise(t.toAccountId, amtP)
                 }
             }
         }
 
         for (g in goalTxns) {
-            if (g.type == "deposit") add(g.fromAccountId, -g.amount)
-            if (g.type == "withdraw") add(g.toAccountId, g.amount)
+            val amtP = toPaise(g.amount)
+            if (g.type == "deposit") addPaise(g.fromAccountId, -amtP)
+            if (g.type == "withdraw") addPaise(g.toAccountId, amtP)
         }
 
         for (d in debts) {
             if (d.affectAccountBalance && d.accountId != null) {
-                add(d.accountId, if (d.kind == "receivable") -d.amount else d.amount)
+                val amtP = toPaise(d.amount)
+                addPaise(d.accountId, if (d.kind == "receivable") -amtP else amtP)
             }
         }
 
         val debtKind = debts.associate { it.id to it.kind }
         for (p in debtPays) {
             val kind = debtKind[p.debtId]
-            add(p.accountId, if (kind == "receivable") p.amount else -p.amount)
+            val amtP = toPaise(p.amount)
+            addPaise(p.accountId, if (kind == "receivable") amtP else -amtP)
         }
 
         for (st in stls) {
-            add(st.accountId, if (st.direction == "received") st.amount else -st.amount)
+            if (st.direction == "peer") continue
+            val amtP = toPaise(st.amount)
+            addPaise(st.accountId, if (st.direction == "received") amtP else -amtP)
         }
 
         for (ge in gexps) {
-            val inMonth = if (ge.date in monthStart..today) ge.amount else 0.0
-            add(ge.accountId, -ge.amount, -inMonth)
+            val isPaidBySelf = ge.paidByParticipantId == null ||
+                selfPartIds.isEmpty() ||
+                selfPartIds.contains(ge.paidByParticipantId)
+            if (isPaidBySelf && ge.affectAccountBalance && ge.accountId != null) {
+                val amtP = toPaise(ge.amount)
+                val inMonthP = if (ge.date in monthStart..today) amtP else 0L
+                addPaise(ge.accountId, -amtP, -inMonthP)
+            }
         }
 
         return map.values.map {
             AccountBalance(
                 entity = it.entity,
-                balance = round2(it.balance),
-                monthIn = round2(it.monthIn),
-                monthOut = round2(it.monthOut)
+                balance = fromPaise(it.balancePaise),
+                monthIn = fromPaise(it.monthInPaise),
+                monthOut = fromPaise(it.monthOutPaise)
             )
         }
     }
@@ -689,21 +752,24 @@ object FinanceEngine {
 
         return goals.map { g ->
             val mine = txns.filter { it.goalId == g.id }
-            val deposited = mine.filter { it.type == "deposit" }.sumOf { it.amount }
-            val withdrawn = mine.filter { it.type == "withdraw" }.sumOf { it.amount }
-            val spent = mine.filter { it.type == "spend" }.sumOf { it.amount }
-            val saved = round2(deposited - withdrawn - spent)
-            val remaining = max(0.0, round2(g.targetAmount - saved))
-            val progress = if (g.targetAmount > 0) min(100.0, (saved / g.targetAmount) * 100.0) else 0.0
+            val depositedPaise = mine.filter { it.type == "deposit" }.sumOf { toPaise(it.amount) }
+            val withdrawnPaise = mine.filter { it.type == "withdraw" }.sumOf { toPaise(it.amount) }
+            val spentPaise = mine.filter { it.type == "spend" }.sumOf { toPaise(it.amount) }
+            val savedPaise = depositedPaise - withdrawnPaise - spentPaise
+            val targetPaise = toPaise(g.targetAmount)
+            val remainingPaise = maxOf(0L, targetPaise - savedPaise)
+            val saved = fromPaise(savedPaise)
+            val remaining = fromPaise(remainingPaise)
+            val progress = if (targetPaise > 0L) min(100.0, (savedPaise.toDouble() / targetPaise.toDouble()) * 100.0) else 0.0
             val daysLeft = g.deadline?.takeIf { it.isNotBlank() }?.let { FormatUtils.daysBetween(today, it) }
             val perDayNeeded = if (daysLeft != null && daysLeft > 0) round2(remaining / daysLeft) else remaining
 
             GoalDetail(
                 entity = g,
                 saved = saved,
-                deposited = round2(deposited),
-                withdrawn = round2(withdrawn),
-                spent = round2(spent),
+                deposited = fromPaise(depositedPaise),
+                withdrawn = fromPaise(withdrawnPaise),
+                spent = fromPaise(spentPaise),
                 remaining = remaining,
                 progress = round2(progress),
                 daysLeft = daysLeft,
@@ -731,17 +797,18 @@ object FinanceEngine {
 
         return debts.map { d ->
             val mine = pays.filter { it.debtId == d.id }
-            val paid = round2(mine.sumOf { it.amount })
-            val remaining = round2(max(0.0, d.amount - paid))
+            val amountPaise = toPaise(d.amount)
+            val paidPaise = mine.sumOf { toPaise(it.amount) }
+            val remainingPaise = maxOf(0L, amountPaise - paidPaise)
             val daysLeft = d.dueDate?.takeIf { it.isNotBlank() }?.let { FormatUtils.daysBetween(today, it) }
 
             DebtDetail(
                 entity = d,
-                paid = paid,
-                remaining = remaining,
-                progress = if (d.amount > 0) round2(min(100.0, (paid / d.amount) * 100.0)) else 0.0,
+                paid = fromPaise(paidPaise),
+                remaining = fromPaise(remainingPaise),
+                progress = if (amountPaise > 0L) round2(min(100.0, (paidPaise.toDouble() / amountPaise.toDouble()) * 100.0)) else 0.0,
                 daysLeft = daysLeft,
-                isOverdue = daysLeft != null && daysLeft < 0 && remaining > 0.0,
+                isOverdue = daysLeft != null && daysLeft < 0 && remainingPaise > 0L,
                 payments = mine.map { p ->
                     DebtPaymentDetail(
                         entity = p,
@@ -759,11 +826,18 @@ object FinanceEngine {
         items: List<BudgetItemEntity>,
         txs: List<TransactionEntity>,
         cats: List<CategoryEntity>,
-        gexps: List<GroupExpenseEntity> = emptyList()
+        gexps: List<GroupExpenseEntity> = emptyList(),
+        groupParts: List<GroupParticipantEntity> = emptyList()
     ): List<BudgetDetail> {
         val catById = cats.associateBy { it.id }
         val expenseTxs = txs.filter { it.type == "expense" }
-        val accountGroupExps = gexps.filter { it.accountId != null }
+        val selfPartIds = groupParts.filter { it.isSelf }.map { it.id }.toSet()
+        val accountGroupExps = gexps.filter { ge ->
+            val isPaidBySelf = ge.paidByParticipantId == null ||
+                selfPartIds.isEmpty() ||
+                selfPartIds.contains(ge.paidByParticipantId)
+            isPaidBySelf && ge.affectAccountBalance && ge.accountId != null
+        }
 
         return budgets.map { b ->
             val mine = items.filter { it.budgetId == b.id }
@@ -784,30 +858,32 @@ object FinanceEngine {
                 if (bucketIds.isEmpty()) true else (it.categoryId != null && bucketIds.contains(it.categoryId))
             }
 
-            val spentTotal = round2(relevant.sumOf { it.amount } + relevantGexps.sumOf { it.amount })
+            val spentTotalPaise = relevant.sumOf { toPaise(it.amount) } + relevantGexps.sumOf { toPaise(it.amount) }
+            val budgetAmountPaise = toPaise(b.amount)
 
             val detailItems = mine.map { i ->
-                val txActual = inRange.filter { it.categoryId == i.subCategoryId }.sumOf { it.amount }
-                val gexpActual = gexpsInRange.filter { it.categoryId == i.subCategoryId }.sumOf { it.amount }
-                val actual = round2(txActual + gexpActual)
+                val txActualPaise = inRange.filter { it.categoryId == i.subCategoryId }.sumOf { toPaise(it.amount) }
+                val gexpActualPaise = gexpsInRange.filter { it.categoryId == i.subCategoryId }.sumOf { toPaise(it.amount) }
+                val actualPaise = txActualPaise + gexpActualPaise
+                val plannedPaise = toPaise(i.planned)
                 val subCat = i.subCategoryId?.let { catById[it] }
                 BudgetItemDetail(
                     entity = i,
-                    actual = actual,
-                    progress = if (i.planned > 0) round2(min(999.0, (actual / i.planned) * 100.0)) else 0.0,
+                    actual = fromPaise(actualPaise),
+                    progress = if (plannedPaise > 0L) round2(min(999.0, (actualPaise.toDouble() / plannedPaise.toDouble()) * 100.0)) else 0.0,
                     color = subCat?.color ?: "#12866a",
                     icon = subCat?.icon ?: "tag"
                 )
             }
 
-            val totalPlanned = round2(if (detailItems.isNotEmpty()) detailItems.sumOf { it.planned } else b.amount)
+            val totalPlannedPaise = if (detailItems.isNotEmpty()) detailItems.sumOf { toPaise(it.planned) } else budgetAmountPaise
             BudgetDetail(
                 entity = b,
                 categoryName = b.categoryId?.let { catById[it]?.name },
-                spent = spentTotal,
-                remaining = round2(b.amount - spentTotal),
-                progress = if (b.amount > 0) round2(min(999.0, (spentTotal / b.amount) * 100.0)) else 0.0,
-                totalPlanned = totalPlanned,
+                spent = fromPaise(spentTotalPaise),
+                remaining = fromPaise(budgetAmountPaise - spentTotalPaise),
+                progress = if (budgetAmountPaise > 0L) round2(min(999.0, (spentTotalPaise.toDouble() / budgetAmountPaise.toDouble()) * 100.0)) else 0.0,
+                totalPlanned = fromPaise(totalPlannedPaise),
                 items = detailItems,
                 txCount = relevant.size + relevantGexps.size
             )
@@ -850,28 +926,34 @@ object FinanceEngine {
         participants: List<GroupParticipantEntity>
     ): List<ExpenseMemberShare> {
         if (participants.isEmpty()) return emptyList()
+        val totalPaise = MemberExpenseReportEngine.toMinorUnits(expense.amount)
         val parsed = parseExpenseSplitConfig(expense.splitSharesJson)
 
         // Legacy fallback when no per-expense split config exists
         if (parsed.isEmpty()) {
-            val shareSum = round2(participants.sumOf { it.sharePercent })
-            var allocated = 0.0
+            val weights = participants.map { p -> max(0L, (p.sharePercent * 100.0).roundToLong()) }
+            val weightSum = weights.sum()
+            val effectiveWeights = if (weightSum > 0L) weights else List(participants.size) { 1L }
+            val effectiveSum = effectiveWeights.sum().coerceAtLeast(1L)
+            var allocatedPaise = 0L
             return participants.mapIndexed { idx, p ->
-                val ratio = if (shareSum > 0.0) p.sharePercent / shareSum else 1.0 / participants.size
-                val pct = round2(ratio * 100.0)
-                val amt = if (idx == participants.lastIndex) {
-                    round2(expense.amount - allocated)
+                val w = effectiveWeights[idx]
+                val sharePaise = if (idx == participants.lastIndex) {
+                    (totalPaise - allocatedPaise).coerceAtLeast(0L)
                 } else {
-                    val raw = round2(expense.amount * ratio)
-                    allocated = round2(allocated + raw)
+                    val raw = (totalPaise * w + effectiveSum / 2L) / effectiveSum
+                    allocatedPaise += raw
                     raw
                 }
+                val pctBp = MemberExpenseReportEngine.shareBasisPoints(w, effectiveSum)
                 ExpenseMemberShare(
                     participantId = p.id,
                     participantName = p.name,
                     included = true,
-                    percent = pct,
-                    amount = amt
+                    percent = pctBp / 100.0,
+                    amount = sharePaise / 100.0,
+                    amountPaise = sharePaise,
+                    isSelf = p.isSelf
                 )
             }
         }
@@ -884,40 +966,47 @@ object FinanceEngine {
                     participantName = p.name,
                     included = false,
                     percent = 0.0,
-                    amount = 0.0
+                    amount = 0.0,
+                    amountPaise = 0L,
+                    isSelf = p.isSelf
                 )
             }
         }
 
         val isPercentageMode = expense.splitMode == "percentage"
-        val rawPctSum = if (isPercentageMode) {
-            includedParts.sumOf { p -> max(0.0, parsed[p.id]?.percent ?: 0.0) }
+        val pctWeightsBp = if (isPercentageMode) {
+            includedParts.map { p -> max(0L, ((parsed[p.id]?.percent ?: 0.0) * 100.0).roundToLong()) }
         } else {
-            0.0
+            emptyList()
         }
-        val usePercentage = isPercentageMode && rawPctSum > 0.0001
+        val pctWeightSum = pctWeightsBp.sum()
+        val usePercentage = isPercentageMode && pctWeightSum > 0L
 
-        val shareMap = LinkedHashMap<Int, Pair<Double, Double>>() // id -> (percent, amount)
-        var allocated = 0.0
+        val shareMap = LinkedHashMap<Int, Pair<Double, Long>>() // id -> (percent, amountPaise)
+        var allocatedPaise = 0L
         includedParts.forEachIndexed { idx, p ->
-            val ratio = if (usePercentage) {
-                max(0.0, parsed[p.id]?.percent ?: 0.0) / rawPctSum
+            val sharePaise: Long
+            val pctDouble: Double
+            if (usePercentage) {
+                val w = pctWeightsBp[idx]
+                pctDouble = w / 100.0
+                sharePaise = if (idx == includedParts.lastIndex) {
+                    (totalPaise - allocatedPaise).coerceAtLeast(0L)
+                } else {
+                    val raw = (totalPaise * w + pctWeightSum / 2L) / pctWeightSum
+                    allocatedPaise += raw
+                    raw
+                }
             } else {
-                1.0 / includedParts.size
+                val count = includedParts.size.toLong()
+                val pctBp = MemberExpenseReportEngine.shareBasisPoints(1L, count)
+                pctDouble = pctBp / 100.0
+                val base = totalPaise / count
+                val rem = totalPaise % count
+                sharePaise = if (idx.toLong() < rem) base + 1L else base
+                allocatedPaise += sharePaise
             }
-            val pct = if (usePercentage) {
-                round2(max(0.0, parsed[p.id]?.percent ?: 0.0))
-            } else {
-                round2(ratio * 100.0)
-            }
-            val amt = if (idx == includedParts.lastIndex) {
-                round2(expense.amount - allocated)
-            } else {
-                val raw = round2(expense.amount * ratio)
-                allocated = round2(allocated + raw)
-                raw
-            }
-            shareMap[p.id] = pct to amt
+            shareMap[p.id] = pctDouble to sharePaise
         }
 
         return participants.map { p ->
@@ -928,7 +1017,9 @@ object FinanceEngine {
                     participantName = p.name,
                     included = true,
                     percent = pair.first,
-                    amount = pair.second
+                    amount = pair.second / 100.0,
+                    amountPaise = pair.second,
+                    isSelf = p.isSelf
                 )
             } else {
                 ExpenseMemberShare(
@@ -936,7 +1027,9 @@ object FinanceEngine {
                     participantName = p.name,
                     included = false,
                     percent = 0.0,
-                    amount = 0.0
+                    amount = 0.0,
+                    amountPaise = 0L,
+                    isSelf = p.isSelf
                 )
             }
         }
@@ -957,79 +1050,289 @@ object FinanceEngine {
             val myParts = parts.filter { it.groupId == g.id }
             val myExps = exps.filter { it.groupId == g.id }
             val myStls = stls.filter { it.groupId == g.id }
-            val totalInitialPaid = myParts.sumOf { it.initialPaid }
-            val totalExpense = round2(totalInitialPaid + myExps.sumOf { it.amount })
-            val shareSum = round2(myParts.sumOf { it.sharePercent })
+            val partById = myParts.associateBy { it.id }
+            val selfPart = myParts.find { it.isSelf } ?: myParts.firstOrNull()
+            val selfId = selfPart?.id
+
+            // Exact Long minor-unit (paise) accumulators
+            val initialPaidPaiseMap = myParts.associate { it.id to MemberExpenseReportEngine.toMinorUnits(it.initialPaid) }
+            val totalInitialPaidPaise = initialPaidPaiseMap.values.sum()
+            val expensesSumPaise = myExps.sumOf { MemberExpenseReportEngine.toMinorUnits(it.amount) }
+            val totalExpensePaise = totalInitialPaidPaise + expensesSumPaise
+
+            // Raw un-netted directed obligations: (debtorId -> creditorId) -> amountPaise
+            val rawDirected = LinkedHashMap<Pair<Int, Int>, Long>()
+            fun addRawDirected(fromId: Int, toId: Int, paise: Long) {
+                if (fromId == toId || paise <= 0L) return
+                val key = fromId to toId
+                rawDirected[key] = (rawDirected[key] ?: 0L) + paise
+            }
+
+            // Legacy initialPaid distribution (exact Long)
+            val initialOwedPaiseMap = HashMap<Int, Long>()
+            if (totalInitialPaidPaise > 0L && myParts.isNotEmpty()) {
+                val weights = myParts.map { max(0L, (it.sharePercent * 100.0).roundToLong()) }
+                val wSum = weights.sum()
+                val effWeights = if (wSum > 0L) weights else List(myParts.size) { 1L }
+                val effSum = effWeights.sum().coerceAtLeast(1L)
+                for (payer in myParts) {
+                    val initPaise = initialPaidPaiseMap[payer.id] ?: 0L
+                    if (initPaise <= 0L) continue
+                    var alloc = 0L
+                    myParts.forEachIndexed { idx, member ->
+                        val share = if (idx == myParts.lastIndex) {
+                            (initPaise - alloc).coerceAtLeast(0L)
+                        } else {
+                            val s = (initPaise * effWeights[idx] + effSum / 2L) / effSum
+                            alloc += s
+                            s
+                        }
+                        initialOwedPaiseMap[member.id] = (initialOwedPaiseMap[member.id] ?: 0L) + share
+                        if (member.id != payer.id) {
+                            addRawDirected(member.id, payer.id, share)
+                        }
+                    }
+                }
+            }
+
+            val directPaidByExpensePaise = HashMap<Int, Long>()
+            val expensesOwedPaiseMap = HashMap<Int, Long>()
 
             val expenseDetails = myExps.map { e ->
+                val expPaise = MemberExpenseReportEngine.toMinorUnits(e.amount)
+                val resolvedPayer = e.paidByParticipantId?.let { partById[it] } ?: selfPart
+                val payerId = resolvedPayer?.id
+                val paidByIsSelf = resolvedPayer?.isSelf ?: true
+                val resolvedPayerName = resolvedPayer?.name ?: "Me"
+                val shares = computeExpenseMemberShares(e, myParts)
+
+                if (payerId != null) {
+                    directPaidByExpensePaise[payerId] = (directPaidByExpensePaise[payerId] ?: 0L) + expPaise
+                }
+
+                val obligations = mutableListOf<ExpenseObligationLine>()
+                for (ms in shares) {
+                    if (ms.included && ms.amountPaise > 0L) {
+                        expensesOwedPaiseMap[ms.participantId] =
+                            (expensesOwedPaiseMap[ms.participantId] ?: 0L) + ms.amountPaise
+                        if (payerId != null && ms.participantId != payerId) {
+                            addRawDirected(ms.participantId, payerId, ms.amountPaise)
+                            obligations.add(
+                                ExpenseObligationLine(
+                                    debtorParticipantId = ms.participantId,
+                                    debtorName = ms.participantName,
+                                    debtorIsSelf = ms.isSelf,
+                                    creditorParticipantId = payerId,
+                                    creditorName = resolvedPayerName,
+                                    creditorIsSelf = paidByIsSelf,
+                                    amountPaise = ms.amountPaise
+                                )
+                            )
+                        }
+                    }
+                }
+
                 GroupExpenseDetail(
                     entity = e,
-                    paidByName = myParts.find { it.id == e.paidByParticipantId }?.name,
-                    accountName = e.accountId?.let { acctName[it] },
+                    paidByName = resolvedPayerName,
+                    accountName = if (paidByIsSelf && e.affectAccountBalance) e.accountId?.let { acctName[it] } else null,
                     categoryName = e.categoryId?.let { catName[it] },
-                    memberShares = computeExpenseMemberShares(e, myParts)
+                    memberShares = shares,
+                    paidByIsSelf = paidByIsSelf,
+                    resolvedPaidByParticipantId = payerId,
+                    amountPaise = expPaise,
+                    obligationLines = obligations
+                )
+            }
+
+            // Apply recorded settlements in exact Long paise
+            // settlementFlow[fromId to toId] += paise
+            val settlementPaidPaise = HashMap<Int, Long>()
+            val settlementReceivedPaise = HashMap<Int, Long>()
+            val settledDirected = HashMap<Pair<Int, Int>, Long>()
+
+            val settlementDetails = myStls.map { st ->
+                val stPaise = MemberExpenseReportEngine.toMinorUnits(st.amount)
+                val fromId: Int?
+                val toId: Int?
+                when (st.direction) {
+                    "peer" -> {
+                        fromId = st.participantId
+                        toId = st.toParticipantId
+                    }
+                    "paid" -> {
+                        // Self paid st.participantId
+                        fromId = selfId
+                        toId = st.participantId
+                    }
+                    else -> {
+                        // "received": st.participantId paid Self
+                        fromId = st.participantId
+                        toId = selfId
+                    }
+                }
+                if (fromId != null && toId != null && fromId != toId && stPaise > 0L) {
+                    settlementPaidPaise[fromId] = (settlementPaidPaise[fromId] ?: 0L) + stPaise
+                    settlementReceivedPaise[toId] = (settlementReceivedPaise[toId] ?: 0L) + stPaise
+                    val key = fromId to toId
+                    settledDirected[key] = (settledDirected[key] ?: 0L) + stPaise
+                }
+                SettlementDetail(
+                    entity = st,
+                    participantName = partById[st.participantId]?.name ?: "?",
+                    accountName = if (st.direction != "peer") st.accountId?.let { acctName[it] } else null,
+                    toParticipantName = st.toParticipantId?.let { partById[it]?.name },
+                    amountPaise = stPaise
                 )
             }
 
             val participants = myParts.map { p ->
-                val legacyShare = if (shareSum > 0) p.sharePercent / shareSum else 1.0 / max(1, myParts.size)
-                val initialOwed = round2(totalInitialPaid * legacyShare)
-                val expensesOwed = round2(
-                    expenseDetails.sumOf { exp ->
-                        exp.memberShares.find { it.participantId == p.id }?.amount ?: 0.0
-                    }
-                )
-                val owed = round2(initialOwed + expensesOwed)
+                val owedPaise = (initialOwedPaiseMap[p.id] ?: 0L) + (expensesOwedPaiseMap[p.id] ?: 0L)
+                val directPaidPaise = (initialPaidPaiseMap[p.id] ?: 0L) + (directPaidByExpensePaise[p.id] ?: 0L)
+                val totalPaidPaise = directPaidPaise + (settlementPaidPaise[p.id] ?: 0L)
+                val netPaise = totalPaidPaise - owedPaise - (settlementReceivedPaise[p.id] ?: 0L)
+
                 val includedCount = expenseDetails.count { exp ->
                     exp.memberShares.any { it.participantId == p.id && it.included }
                 }
                 val excludedCount = expenseDetails.count { exp ->
                     exp.memberShares.any { it.participantId == p.id && !it.included }
                 }
-                val effectiveSharePct = if (totalExpense > 0.0) {
-                    round2((owed / totalExpense) * 100.0)
+                val effectiveSharePct = if (totalExpensePaise > 0L) {
+                    MemberExpenseReportEngine.shareBasisPoints(owedPaise, totalExpensePaise) / 100.0
                 } else {
-                    round2(legacyShare * 100.0)
+                    val shareSum = myParts.sumOf { it.sharePercent }
+                    if (shareSum > 0.0) round2((p.sharePercent / shareSum) * 100.0)
+                    else round2(100.0 / max(1, myParts.size))
                 }
-                val directPaid = round2(p.initialPaid + myExps.filter { it.paidByParticipantId == p.id }.sumOf { it.amount })
-                val settledReceived = round2(myStls.filter { it.participantId == p.id && it.direction == "received" }.sumOf { it.amount })
-                val settledPaid = round2(myStls.filter { it.participantId == p.id && it.direction == "paid" }.sumOf { it.amount })
-                val selfReceivedFromOthers = if (p.isSelf) {
-                    round2(myStls.filter { it.participantId != p.id && it.direction == "received" }.sumOf { it.amount })
-                } else 0.0
-                val selfPaidToOthers = if (p.isSelf) {
-                    round2(myStls.filter { it.participantId != p.id && it.direction == "paid" }.sumOf { it.amount })
-                } else 0.0
-                val paid = round2(directPaid + settledReceived + selfPaidToOthers)
-                val net = round2(paid - owed - settledPaid - selfReceivedFromOthers)
+
                 ParticipantDetail(
                     entity = p,
                     sharePercent = effectiveSharePct,
-                    owed = owed,
-                    paid = paid,
-                    net = net,
+                    owed = owedPaise / 100.0,
+                    paid = totalPaidPaise / 100.0,
+                    net = netPaise / 100.0,
                     includedExpenseCount = includedCount,
-                    excludedExpenseCount = excludedCount
+                    excludedExpenseCount = excludedCount,
+                    owedPaise = owedPaise,
+                    paidPaise = totalPaidPaise,
+                    netPaise = netPaise
                 )
             }
 
-            val self = participants.find { it.isSelf }
-            val unsettled = round2(participants.filter { it.net < 0 }.sumOf { -it.net })
+            // Raw un-netted pairwise obligations (before mutual pair offsetting)
+            val rawPairwiseLines = rawDirected.entries
+                .mapNotNull { (pair, rawPaise) ->
+                    val (fromId, toId) = pair
+                    val alreadySettled = settledDirected[pair] ?: 0L
+                    val remaining = (rawPaise - alreadySettled).coerceAtLeast(0L)
+                    if (remaining <= 0L) return@mapNotNull null
+                    val fromP = partById[fromId] ?: return@mapNotNull null
+                    val toP = partById[toId] ?: return@mapNotNull null
+                    PairwiseSettlementLine(
+                        fromParticipantId = fromId,
+                        fromName = fromP.name,
+                        fromIsSelf = fromP.isSelf,
+                        toParticipantId = toId,
+                        toName = toP.name,
+                        toIsSelf = toP.isSelf,
+                        amountPaise = remaining
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<PairwiseSettlementLine> { it.fromIsSelf || it.toIsSelf }
+                        .thenByDescending { it.amountPaise }
+                )
+
+            // Smart Net / Simplified Pairwise Settlements (exact Long paise)
+            val remDebt = HashMap<Int, Long>()
+            val remCredit = HashMap<Int, Long>()
+            for (p in participants) {
+                if (p.netPaise < 0L) remDebt[p.id] = -p.netPaise
+                else if (p.netPaise > 0L) remCredit[p.id] = p.netPaise
+            }
+
+            val netTransfers = LinkedHashMap<Pair<Int, Int>, Long>()
+
+            // Phase 1: Prioritize direct mutual pair offsets so e.g. "You owe Santu ₹500 net" stays natural
+            val allPairs = (rawDirected.keys + settledDirected.keys)
+                .map { (a, b) -> if (a < b) a to b else b to a }
+                .distinct()
+            for ((a, b) in allPairs) {
+                val aToB = (rawDirected[a to b] ?: 0L) - (settledDirected[a to b] ?: 0L)
+                val bToA = (rawDirected[b to a] ?: 0L) - (settledDirected[b to a] ?: 0L)
+                val netAtoB = aToB - bToA
+                val (debtor, creditor, directNet) = when {
+                    netAtoB > 0L -> Triple(a, b, netAtoB)
+                    netAtoB < 0L -> Triple(b, a, -netAtoB)
+                    else -> continue
+                }
+                val dRem = remDebt[debtor] ?: 0L
+                val cRem = remCredit[creditor] ?: 0L
+                if (dRem > 0L && cRem > 0L) {
+                    val amt = minOf(dRem, cRem, directNet)
+                    if (amt > 0L) {
+                        val key = debtor to creditor
+                        netTransfers[key] = (netTransfers[key] ?: 0L) + amt
+                        remDebt[debtor] = dRem - amt
+                        remCredit[creditor] = cRem - amt
+                    }
+                }
+            }
+
+            // Phase 2: Greedy minimum-transfer clearing for any residual multi-party chains
+            while (true) {
+                val topDebtor = remDebt.entries.filter { it.value > 0L }.maxByOrNull { it.value } ?: break
+                val topCreditor = remCredit.entries.filter { it.value > 0L }.maxByOrNull { it.value } ?: break
+                val amt = minOf(topDebtor.value, topCreditor.value)
+                if (amt <= 0L) break
+                val key = topDebtor.key to topCreditor.key
+                netTransfers[key] = (netTransfers[key] ?: 0L) + amt
+                remDebt[topDebtor.key] = topDebtor.value - amt
+                remCredit[topCreditor.key] = topCreditor.value - amt
+            }
+
+            val netPairwiseLines = netTransfers.entries
+                .mapNotNull { (pair, amtPaise) ->
+                    if (amtPaise <= 0L) return@mapNotNull null
+                    val fromP = partById[pair.first] ?: return@mapNotNull null
+                    val toP = partById[pair.second] ?: return@mapNotNull null
+                    PairwiseSettlementLine(
+                        fromParticipantId = pair.first,
+                        fromName = fromP.name,
+                        fromIsSelf = fromP.isSelf,
+                        toParticipantId = pair.second,
+                        toName = toP.name,
+                        toIsSelf = toP.isSelf,
+                        amountPaise = amtPaise
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<PairwiseSettlementLine> { it.fromIsSelf || it.toIsSelf }
+                        .thenByDescending { it.amountPaise }
+                )
+
+            val selfDetail = participants.find { it.isSelf }
+            val myNetPaise = selfDetail?.netPaise ?: 0L
+            val unsettledPaise = netPairwiseLines.sumOf { it.amountPaise }
+            val youGetBackPaise = netPairwiseLines.filter { it.toIsSelf }.sumOf { it.amountPaise }
+            val youOwePaise = netPairwiseLines.filter { it.fromIsSelf }.sumOf { it.amountPaise }
 
             GroupDetail(
                 entity = g,
                 participants = participants,
-                totalExpense = totalExpense,
-                myNet = self?.net ?: 0.0,
-                unsettled = unsettled,
+                totalExpense = totalExpensePaise / 100.0,
+                myNet = myNetPaise / 100.0,
+                unsettled = unsettledPaise / 100.0,
                 expenses = expenseDetails,
-                settlements = myStls.map { x ->
-                    SettlementDetail(
-                        entity = x,
-                        participantName = myParts.find { it.id == x.participantId }?.name ?: "?",
-                        accountName = x.accountId?.let { acctName[it] }
-                    )
-                }
+                settlements = settlementDetails,
+                totalExpensePaise = totalExpensePaise,
+                myNetPaise = myNetPaise,
+                unsettledPaise = unsettledPaise,
+                youGetBackPaise = youGetBackPaise,
+                youOwePaise = youOwePaise,
+                netPairwiseSettlements = netPairwiseLines,
+                rawPairwiseSettlements = rawPairwiseLines
             )
         }
     }
@@ -1047,19 +1350,20 @@ object FinanceEngine {
             val personDebts = debts.filter {
                 it.personId == p.id || it.partyName.trim().lowercase() == nameLower
             }
-            val inc = round2(personTxs.filter { it.type == "income" }.sumOf { it.amount })
-            val exp = round2(personTxs.filter { it.type == "expense" }.sumOf { it.amount })
-            val rec = round2(personDebts.filter { it.kind == "receivable" }.sumOf { it.remaining })
-            val pay = round2(personDebts.filter { it.kind == "payable" }.sumOf { it.remaining })
+            val incPaise = personTxs.filter { it.type == "income" }.sumOf { toPaise(it.amount) }
+            val expPaise = personTxs.filter { it.type == "expense" }.sumOf { toPaise(it.amount) }
+            val volPaise = personTxs.sumOf { toPaise(it.amount) }
+            val recPaise = personDebts.filter { it.kind == "receivable" }.sumOf { toPaise(it.remaining) }
+            val payPaise = personDebts.filter { it.kind == "payable" }.sumOf { toPaise(it.remaining) }
             PersonRow(
                 entity = p,
                 transactionCount = personTxs.size,
-                transactionVolume = round2(personTxs.sumOf { it.amount }),
-                totalIncomeFromPerson = inc,
-                totalExpenseToPerson = exp,
-                openReceivable = rec,
-                openPayable = pay,
-                openDues = round2(rec + pay)
+                transactionVolume = fromPaise(volPaise),
+                totalIncomeFromPerson = fromPaise(incPaise),
+                totalExpenseToPerson = fromPaise(expPaise),
+                openReceivable = fromPaise(recPaise),
+                openPayable = fromPaise(payPaise),
+                openDues = fromPaise(recPaise + payPaise)
             )
         }
     }
@@ -1094,15 +1398,18 @@ object FinanceEngine {
         txs: List<TransactionEntity>,
         accts: List<AccountEntity>,
         cats: List<CategoryEntity>,
-        people: List<PersonEntity>
+        people: List<PersonEntity>,
+        familyMembers: List<FamilyMemberEntity> = emptyList()
     ): List<TxRow> {
         val acctById = accts.associateBy { it.id }
         val catById = cats.associateBy { it.id }
         val personById = people.associateBy { it.id }
+        val memberById = familyMembers.associateBy { it.id }
 
         return txs.map { t ->
             val cat = t.categoryId?.let { catById[it] }
             val parent = cat?.parentId?.let { catById[it] }
+            val beneficiary = t.beneficiaryMemberId?.let { memberById[it] }
             TxRow(
                 entity = t,
                 accountName = acctById[t.accountId]?.name,
@@ -1111,7 +1418,9 @@ object FinanceEngine {
                 categoryName = cat?.name,
                 categoryColor = cat?.color ?: "#2b5049",
                 categoryIcon = cat?.icon ?: "tag",
-                parentName = parent?.name
+                parentName = parent?.name,
+                beneficiaryMemberName = beneficiary?.name,
+                beneficiaryMemberRelationship = beneficiary?.relationship
             )
         }
     }
@@ -1125,7 +1434,8 @@ object FinanceEngine {
         budgets: List<BudgetDetail>,
         groups: List<GroupDetail>,
         cats: List<CategoryEntity>,
-        gexps: List<GroupExpenseEntity> = emptyList()
+        gexps: List<GroupExpenseEntity> = emptyList(),
+        groupParts: List<GroupParticipantEntity> = emptyList()
     ): DashboardData {
         val today = FormatUtils.todayStr()
         val monthStart = "${today.take(7)}-01"
@@ -1143,34 +1453,46 @@ object FinanceEngine {
         val catName = cats.associate { it.id to it.name }
         val catColor = cats.associate { it.id to it.color }
         val parentOf = cats.associate { it.id to it.parentId }
+        val selfPartIds = groupParts.filter { it.isSelf }.map { it.id }.toSet()
 
-        val accountGroupExps = gexps.filter { it.accountId != null }
+        val accountGroupExps = gexps.filter { ge ->
+            val isPaidBySelf = ge.paidByParticipantId == null ||
+                selfPartIds.isEmpty() ||
+                selfPartIds.contains(ge.paidByParticipantId)
+            isPaidBySelf && ge.affectAccountBalance && ge.accountId != null
+        }
 
-        val totalBalance = round2(accts.sumOf { it.balance })
+        val totalBalancePaise = accts.sumOf { toPaise(it.balance) }
         val todayTx = txs.filter { it.date == today }
         val todayGexps = accountGroupExps.filter { it.date == today }
-        val todayIncome = round2(todayTx.filter { it.type == "income" }.sumOf { it.amount })
-        val todayExpense = round2(todayTx.filter { it.type == "expense" }.sumOf { it.amount } + todayGexps.sumOf { it.amount })
+        val todayIncomePaise = todayTx.filter { it.type == "income" }.sumOf { toPaise(it.amount) }
+        val todayExpensePaise = todayTx.filter { it.type == "expense" }.sumOf { toPaise(it.amount) } +
+            todayGexps.sumOf { toPaise(it.amount) }
 
         val monthTx = txs.filter { it.date in monthStart..today }
         val monthGexps = accountGroupExps.filter { it.date in monthStart..today }
-        val monthIncome = round2(monthTx.filter { it.type == "income" }.sumOf { it.amount })
-        val monthExpense = round2(monthTx.filter { it.type == "expense" }.sumOf { it.amount } + monthGexps.sumOf { it.amount })
+        val monthIncomePaise = monthTx.filter { it.type == "income" }.sumOf { toPaise(it.amount) }
+        val monthExpensePaise = monthTx.filter { it.type == "expense" }.sumOf { toPaise(it.amount) } +
+            monthGexps.sumOf { toPaise(it.amount) }
 
         val prevTx = txs.filter { it.date >= prevMonthStart && it.date < monthStart }
         val prevGexps = accountGroupExps.filter { it.date >= prevMonthStart && it.date < monthStart }
-        val prevExpense = round2(prevTx.filter { it.type == "expense" }.sumOf { it.amount } + prevGexps.sumOf { it.amount })
-        val prevIncome = round2(prevTx.filter { it.type == "income" }.sumOf { it.amount })
+        val prevExpensePaise = prevTx.filter { it.type == "expense" }.sumOf { toPaise(it.amount) } +
+            prevGexps.sumOf { toPaise(it.amount) }
+        val prevIncomePaise = prevTx.filter { it.type == "income" }.sumOf { toPaise(it.amount) }
 
         val trend = (13 downTo 0).map { i ->
             val d = FormatUtils.addDays(today, -i)
             val dayRows = txs.filter { it.date == d }
             val dayGexps = accountGroupExps.filter { it.date == d }
+            val dayIncPaise = dayRows.filter { it.type == "income" }.sumOf { toPaise(it.amount) }
+            val dayExpPaise = dayRows.filter { it.type == "expense" }.sumOf { toPaise(it.amount) } +
+                dayGexps.sumOf { toPaise(it.amount) }
             TrendPoint(
                 day = d,
                 label = "${d.substring(8, 10)}/${d.substring(5, 7)}",
-                income = round2(dayRows.filter { it.type == "income" }.sumOf { it.amount }),
-                expense = round2(dayRows.filter { it.type == "expense" }.sumOf { it.amount } + dayGexps.sumOf { it.amount })
+                income = fromPaise(dayIncPaise),
+                expense = fromPaise(dayExpPaise)
             )
         }
 
@@ -1183,18 +1505,19 @@ object FinanceEngine {
             val key = sdf.format(cal.time).take(7)
             val rows = txs.filter { it.date.take(7) == key }
             val gexpRows = accountGroupExps.filter { it.date.take(7) == key }
-            val inc = round2(rows.filter { it.type == "income" }.sumOf { it.amount })
-            val exp = round2(rows.filter { it.type == "expense" }.sumOf { it.amount } + gexpRows.sumOf { it.amount })
+            val incPaise = rows.filter { it.type == "income" }.sumOf { toPaise(it.amount) }
+            val expPaise = rows.filter { it.type == "expense" }.sumOf { toPaise(it.amount) } +
+                gexpRows.sumOf { toPaise(it.amount) }
             CashflowPoint(
                 key = key,
                 label = "${key.substring(5, 7)}/${key.substring(2, 4)}",
-                income = inc,
-                expense = exp,
-                savings = round2(inc - exp)
+                income = fromPaise(incPaise),
+                expense = fromPaise(expPaise),
+                savings = fromPaise(incPaise - expPaise)
             )
         }
 
-        val byCat = LinkedHashMap<Int, Double>()
+        val byCatPaise = LinkedHashMap<Int, Long>()
         for (t in monthTx.filter { it.type == "expense" && it.categoryId != null }) {
             var cid: Int? = t.categoryId
             var guard = 0
@@ -1202,7 +1525,7 @@ object FinanceEngine {
                 cid = parentOf[cid]
             }
             if (cid != null) {
-                byCat[cid] = round2((byCat[cid] ?: 0.0) + t.amount)
+                byCatPaise[cid] = (byCatPaise[cid] ?: 0L) + toPaise(t.amount)
             }
         }
         for (ge in monthGexps.filter { it.categoryId != null }) {
@@ -1212,44 +1535,46 @@ object FinanceEngine {
                 cid = parentOf[cid]
             }
             if (cid != null) {
-                byCat[cid] = round2((byCat[cid] ?: 0.0) + ge.amount)
+                byCatPaise[cid] = (byCatPaise[cid] ?: 0L) + toPaise(ge.amount)
             }
         }
 
-        val categorySplit = byCat.entries.map { (id, value) ->
+        val categorySplit = byCatPaise.entries.map { (id, paise) ->
             CategorySlice(
                 id = id,
                 name = catName[id] ?: "Other",
                 color = catColor[id] ?: "#2b5049",
-                value = value
+                value = fromPaise(paise)
             )
         }.sortedByDescending { it.value }
 
-        val receivable = round2(debts.filter { it.kind == "receivable" }.sumOf { it.remaining })
-        val payable = round2(debts.filter { it.kind == "payable" }.sumOf { it.remaining })
+        val receivablePaise = debts.filter { it.kind == "receivable" }.sumOf { toPaise(it.remaining) }
+        val payablePaise = debts.filter { it.kind == "payable" }.sumOf { toPaise(it.remaining) }
         val overdue = debts.filter { it.isOverdue }
-        val goalTarget = round2(goals.sumOf { it.targetAmount })
-        val goalSaved = round2(goals.sumOf { it.saved })
+        val overduePaise = overdue.sumOf { toPaise(it.remaining) }
+        val goalTargetPaise = goals.sumOf { toPaise(it.targetAmount) }
+        val goalSavedPaise = goals.sumOf { toPaise(it.saved) }
 
         val activeBudgets = budgets.filter { today in it.startDate..it.endDate }
-        val budgetTotal = round2(activeBudgets.sumOf { it.amount })
-        val budgetSpent = round2(activeBudgets.sumOf { it.spent })
+        val budgetTotalPaise = activeBudgets.sumOf { toPaise(it.amount) }
+        val budgetSpentPaise = activeBudgets.sumOf { toPaise(it.spent) }
         val overBudgetCount = budgets.count { it.progress > 100.0 || it.items.any { item -> item.planned > 0 && item.actual > item.planned } }
+        val splitUnsettledPaise = groups.sumOf { toPaise(it.unsettled) }
 
         val dayOfMonth = max(1, today.takeLast(2).toIntOrNull() ?: 1)
 
         return DashboardData(
             today = today,
             accounts = accts,
-            totalBalance = totalBalance,
-            todayIncome = todayIncome,
-            todayExpense = todayExpense,
-            todayNet = round2(todayIncome - todayExpense),
-            monthIncome = monthIncome,
-            monthExpense = monthExpense,
-            monthNet = round2(monthIncome - monthExpense),
-            prevIncome = prevIncome,
-            prevExpense = prevExpense,
+            totalBalance = fromPaise(totalBalancePaise),
+            todayIncome = fromPaise(todayIncomePaise),
+            todayExpense = fromPaise(todayExpensePaise),
+            todayNet = fromPaise(todayIncomePaise - todayExpensePaise),
+            monthIncome = fromPaise(monthIncomePaise),
+            monthExpense = fromPaise(monthExpensePaise),
+            monthNet = fromPaise(monthIncomePaise - monthExpensePaise),
+            prevIncome = fromPaise(prevIncomePaise),
+            prevExpense = fromPaise(prevExpensePaise),
             trend = trend,
             cashflow = cashflow,
             categorySplit = categorySplit,
@@ -1260,21 +1585,21 @@ object FinanceEngine {
             groups = groups,
             recent = txRows.take(8),
             summary = DashboardSummary(
-                receivable = receivable,
-                payable = payable,
-                netDebt = round2(receivable - payable),
+                receivable = fromPaise(receivablePaise),
+                payable = fromPaise(payablePaise),
+                netDebt = fromPaise(receivablePaise - payablePaise),
                 overdueCount = overdue.size,
-                overdueAmount = round2(overdue.sumOf { it.remaining }),
-                goalTarget = goalTarget,
-                goalSaved = goalSaved,
-                goalProgress = if (goalTarget > 0) round2((goalSaved / goalTarget) * 100.0) else 0.0,
-                budgetTotal = budgetTotal,
-                budgetSpent = budgetSpent,
-                budgetProgress = if (budgetTotal > 0) round2((budgetSpent / budgetTotal) * 100.0) else 0.0,
+                overdueAmount = fromPaise(overduePaise),
+                goalTarget = fromPaise(goalTargetPaise),
+                goalSaved = fromPaise(goalSavedPaise),
+                goalProgress = if (goalTargetPaise > 0L) round2((goalSavedPaise.toDouble() / goalTargetPaise.toDouble()) * 100.0) else 0.0,
+                budgetTotal = fromPaise(budgetTotalPaise),
+                budgetSpent = fromPaise(budgetSpentPaise),
+                budgetProgress = if (budgetTotalPaise > 0L) round2((budgetSpentPaise.toDouble() / budgetTotalPaise.toDouble()) * 100.0) else 0.0,
                 overBudgetCount = overBudgetCount,
-                splitUnsettled = round2(groups.sumOf { it.unsettled }),
-                savingsRate = if (monthIncome > 0) round2(((monthIncome - monthExpense) / monthIncome) * 100.0) else 0.0,
-                avgDailyExpense = if (monthExpense > 0) round2(monthExpense / dayOfMonth) else 0.0
+                splitUnsettled = fromPaise(splitUnsettledPaise),
+                savingsRate = if (monthIncomePaise > 0L) round2(((monthIncomePaise - monthExpensePaise).toDouble() / monthIncomePaise.toDouble()) * 100.0) else 0.0,
+                avgDailyExpense = if (monthExpensePaise > 0L) round2(fromPaise(monthExpensePaise) / dayOfMonth) else 0.0
             )
         )
     }

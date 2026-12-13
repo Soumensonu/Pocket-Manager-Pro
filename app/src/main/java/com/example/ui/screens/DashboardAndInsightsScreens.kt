@@ -534,6 +534,14 @@ fun DashboardScreen(
             )
         }
 
+        // Quick-access Expense Attribution Report Card (Family Member Report / Staff & Asset Report)
+        MemberReportShortcutCard(
+            state = state,
+            testTag = "dashboard_member_report_card",
+            compact = false,
+            onClick = { viewModel.navigateTo(AppScreen.MEMBER_REPORT) }
+        )
+
         // 6 Module Feature Cards
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SectionLabel(text = "Your modules at a glance")
@@ -1369,6 +1377,14 @@ fun InsightsScreen(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // 1-tap Expense Attribution Report Entry Card
+        MemberReportShortcutCard(
+            state = state,
+            testTag = "insights_member_report_card",
+            compact = false,
+            onClick = { viewModel.navigateTo(AppScreen.MEMBER_REPORT) }
+        )
+
         Panel {
             Row(
                 modifier = Modifier.fillMaxWidth(),

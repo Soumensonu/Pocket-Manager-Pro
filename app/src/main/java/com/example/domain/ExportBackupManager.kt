@@ -312,6 +312,19 @@ object ExportBackupManager {
             }
         })
 
+        data.put("familyMembers", JSONArray().apply {
+            dao.getFamilyMembersList().forEach { fm ->
+                put(JSONObject().apply {
+                    put("id", fm.id)
+                    put("workspaceId", fm.workspaceId)
+                    put("name", fm.name)
+                    put("relationship", fm.relationship)
+                    put("isActive", fm.isActive)
+                    put("createdAt", fm.createdAt)
+                })
+            }
+        })
+
         data.put("recurringPayments", JSONArray().apply {
             dao.getRecurringPaymentsList().forEach { r ->
                 put(JSONObject().apply {
@@ -349,6 +362,7 @@ object ExportBackupManager {
                     put("party", t.party ?: JSONObject.NULL)
                     put("note", t.note ?: JSONObject.NULL)
                     put("date", t.date)
+                    put("beneficiaryMemberId", t.beneficiaryMemberId ?: JSONObject.NULL)
                 })
             }
         })
@@ -422,6 +436,7 @@ object ExportBackupManager {
                     put("note", ge.note ?: JSONObject.NULL)
                     put("splitMode", ge.splitMode)
                     put("splitSharesJson", ge.splitSharesJson ?: JSONObject.NULL)
+                    put("affectAccountBalance", ge.affectAccountBalance)
                 })
             }
         })
@@ -438,6 +453,7 @@ object ExportBackupManager {
                     put("accountId", s.accountId ?: JSONObject.NULL)
                     put("date", s.date)
                     put("note", s.note ?: JSONObject.NULL)
+                    put("toParticipantId", s.toParticipantId ?: JSONObject.NULL)
                 })
             }
         })
@@ -606,7 +622,7 @@ object ExportBackupManager {
 
         val root = JSONObject().apply {
             put("app", "Pocket Manager")
-            put("version", 4)
+            put("version", 5)
             put("exportedAt", FormatUtils.nowDateTimeStr())
             put("data", data)
         }
@@ -625,7 +641,11 @@ object ExportBackupManager {
         return if (v > 0) v else null
     }
 
-    suspend fun restoreBackupJson(dao: PocketDao, jsonContent: String): Int {
+    suspend fun restoreBackupJson(
+        dao: PocketDao,
+        jsonContent: String,
+        isBusinessWorkspace: Boolean = false
+    ): Int {
         val parsed = JSONObject(jsonContent)
         val data = parsed.optJSONObject("data") ?: parsed
         val accountsArr = data.optJSONArray("accounts")
@@ -648,6 +668,7 @@ object ExportBackupManager {
         dao.clearTransactions()
         dao.clearRecurringPayments()
         dao.clearPeople()
+        dao.clearFamilyMembers()
         dao.clearCategories()
         dao.clearAccounts()
         dao.clearReminders()
@@ -707,6 +728,25 @@ object ExportBackupManager {
             totalImported += list.size
         }
 
+        val familyMembersArr = data.optJSONArray("familyMembers")
+        if (familyMembersArr != null) {
+            val list = (0 until familyMembersArr.length()).map { i ->
+                val o = familyMembersArr.getJSONObject(i)
+                FamilyMemberEntity(
+                    id = o.optInt("id", 0),
+                    workspaceId = o.optString("workspaceId", "default").ifBlank { "default" },
+                    name = o.optString("name", "Member").ifBlank { "Member" },
+                    relationship = o.optString("relationship", "Other").ifBlank { "Other" },
+                    isActive = o.optBoolean("isActive", true),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                )
+            }
+            dao.insertFamilyMembers(list)
+            totalImported += list.size
+        } else if (!isBusinessWorkspace) {
+            PocketDatabase.seedDefaultFamilyMembersIfEmpty(dao)
+        }
+
         data.optJSONArray("recurringPayments")?.let { arr ->
             val list = (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
@@ -747,7 +787,8 @@ object ExportBackupManager {
                     recurringPaymentId = o.optNullableInt("recurringPaymentId"),
                     party = o.optNullableString("party"),
                     note = o.optNullableString("note"),
-                    date = o.optString("date", FormatUtils.todayStr()).take(10)
+                    date = o.optString("date", FormatUtils.todayStr()).take(10),
+                    beneficiaryMemberId = o.optNullableInt("beneficiaryMemberId")
                 )
             }
             dao.insertTransactions(list)
@@ -804,10 +845,11 @@ object ExportBackupManager {
             totalImported += list.size
         }
 
+        val restoredSelfPartIds = mutableSetOf<Int>()
         data.optJSONArray("groupParticipants")?.let { arr ->
             val list = (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
-                GroupParticipantEntity(
+                val part = GroupParticipantEntity(
                     id = o.optInt("id", 0),
                     groupId = o.optInt("groupId", 1),
                     name = o.optString("name", "Member"),
@@ -816,6 +858,10 @@ object ExportBackupManager {
                     isSelf = o.optBoolean("isSelf", false),
                     initialPaid = o.optDouble("initialPaid", 0.0)
                 )
+                if (part.isSelf && part.id > 0) {
+                    restoredSelfPartIds.add(part.id)
+                }
+                part
             }
             dao.insertGroupParticipants(list)
             totalImported += list.size
@@ -824,18 +870,29 @@ object ExportBackupManager {
         data.optJSONArray("groupExpenses")?.let { arr ->
             val list = (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
+                val paidById = o.optNullableInt("paidByParticipantId")
+                val acctId = o.optNullableInt("accountId")
+                val isPaidBySelf = paidById == null ||
+                    restoredSelfPartIds.isEmpty() ||
+                    paidById in restoredSelfPartIds
+                val safeAffectBalance = if (o.has("affectAccountBalance")) {
+                    o.optBoolean("affectAccountBalance", false) && isPaidBySelf && acctId != null
+                } else {
+                    isPaidBySelf && acctId != null
+                }
                 GroupExpenseEntity(
                     id = o.optInt("id", 0),
                     groupId = o.optInt("groupId", 1),
                     title = o.optString("title", "Expense"),
                     amount = o.optDouble("amount", 0.0),
-                    paidByParticipantId = o.optNullableInt("paidByParticipantId"),
-                    accountId = o.optNullableInt("accountId"),
+                    paidByParticipantId = paidById,
+                    accountId = if (isPaidBySelf) acctId else null,
                     categoryId = o.optNullableInt("categoryId"),
                     date = o.optString("date", FormatUtils.todayStr()).take(10),
                     note = o.optNullableString("note"),
                     splitMode = o.optString("splitMode", "legacy").ifBlank { "legacy" },
-                    splitSharesJson = o.optNullableString("splitSharesJson")
+                    splitSharesJson = o.optNullableString("splitSharesJson"),
+                    affectAccountBalance = safeAffectBalance
                 )
             }
             dao.insertGroupExpenses(list)
@@ -854,7 +911,8 @@ object ExportBackupManager {
                     method = o.optString("method", "cash"),
                     accountId = o.optNullableInt("accountId"),
                     date = o.optString("date", FormatUtils.todayStr()).take(10),
-                    note = o.optNullableString("note")
+                    note = o.optNullableString("note"),
+                    toParticipantId = o.optNullableInt("toParticipantId")
                 )
             }
             dao.insertSettlements(list)
@@ -864,6 +922,12 @@ object ExportBackupManager {
         data.optJSONArray("debts")?.let { arr ->
             val list = (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
+                val acctId = o.optNullableInt("accountId")
+                val safeAffectBalance = if (o.has("affectAccountBalance")) {
+                    o.optBoolean("affectAccountBalance", true)
+                } else {
+                    acctId != null
+                }
                 DebtEntity(
                     id = o.optInt("id", 0),
                     partyName = o.optString("partyName", "Contact"),
@@ -871,13 +935,13 @@ object ExportBackupManager {
                     phone = o.optNullableString("phone"),
                     kind = o.optString("kind", "receivable"),
                     amount = o.optDouble("amount", 0.0),
-                    accountId = o.optNullableInt("accountId"),
+                    accountId = acctId,
                     reason = o.optNullableString("reason"),
                     dueDate = o.optNullableString("dueDate")?.take(10),
                     status = o.optString("status", "open"),
                     alertEnabled = o.optBoolean("alertEnabled", true),
                     alertDaysBefore = o.optInt("alertDaysBefore", 3),
-                    affectAccountBalance = o.optBoolean("affectAccountBalance", true)
+                    affectAccountBalance = safeAffectBalance
                 )
             }
             dao.insertDebts(list)
@@ -1013,6 +1077,40 @@ object ExportBackupManager {
                 )
             }
             dao.insertNotes(list)
+            totalImported += list.size
+        }
+
+        data.optJSONArray("checklists")?.let { arr ->
+            val list = (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                ChecklistEntity(
+                    id = o.optInt("id", 0),
+                    title = o.optString("title", "Checklist"),
+                    category = o.optString("category", "shopping"),
+                    color = o.optString("color", "#0b6b54"),
+                    icon = o.optString("icon", "list"),
+                    trackCost = o.optBoolean("trackCost", true),
+                    isArchived = o.optBoolean("isArchived", false)
+                )
+            }
+            dao.insertChecklists(list)
+            totalImported += list.size
+        }
+
+        data.optJSONArray("checklistItems")?.let { arr ->
+            val list = (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                ChecklistItemEntity(
+                    id = o.optInt("id", 0),
+                    checklistId = o.optInt("checklistId", 1),
+                    title = o.optString("title", "Item"),
+                    quantity = o.optString("quantity", ""),
+                    estimatedCost = o.optDouble("estimatedCost", 0.0),
+                    isChecked = o.optBoolean("isChecked", false),
+                    sortOrder = o.optInt("sortOrder", i)
+                )
+            }
+            dao.insertChecklistItems(list)
             totalImported += list.size
         }
 

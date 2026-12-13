@@ -11,20 +11,44 @@ data class ProfileMetadata(
     val name: String,
     val icon: String,
     val dbName: String,
-    val createdAt: String
+    val createdAt: String,
+    val workspaceType: String = "" // "personal", "business", or "" (legacy auto-detect)
 ) {
     companion object {
         const val DEFAULT_ID = "default"
         const val DEFAULT_DB_NAME = "pocket_manager.db"
         const val LEGACY_DB_NAME = "pocket_manager_os.db"
+        const val TYPE_PERSONAL = "personal"
+        const val TYPE_BUSINESS = "business"
 
         val DEFAULT = ProfileMetadata(
             id = DEFAULT_ID,
             name = "Personal",
             icon = "person",
             dbName = DEFAULT_DB_NAME,
-            createdAt = "2025-01-01"
+            createdAt = "2025-01-01",
+            workspaceType = TYPE_PERSONAL
         )
+
+        private val BUSINESS_WORKSPACE_KEYWORDS = listOf(
+            "shop", "store", "business", "work", "office", "mart", "traders",
+            "enterprise", "agency", "clinic", "pharmacy", "medical", "hardware",
+            "garments", "electronics", "kirana", "cafe", "restaurant", "studio",
+            "works", "services", "company", "pvt", "llp", "wholesale", "retail",
+            "factory", "workshop", "farm", "contractor", "construction",
+            "logistics", "transport", "salon", "boutique", "bakery", "hotel",
+            "dairy", "freelance"
+        )
+    }
+
+    fun isBusinessOrWorkWorkspace(): Boolean {
+        val explicit = workspaceType.trim().lowercase()
+        if (explicit == TYPE_BUSINESS) return true
+        if (explicit == TYPE_PERSONAL) return false
+        val iconKey = icon.trim().lowercase()
+        if (iconKey == "business" || iconKey == "store" || iconKey == "work") return true
+        val lowerName = name.trim().lowercase()
+        return BUSINESS_WORKSPACE_KEYWORDS.any { kw -> lowerName.contains(kw) }
     }
 }
 
@@ -62,7 +86,8 @@ class ProfileManager private constructor(private val appContext: Context) {
                 name = "Personal",
                 icon = "person",
                 dbName = ProfileMetadata.DEFAULT_DB_NAME,
-                createdAt = FormatUtils.todayStr()
+                createdAt = FormatUtils.todayStr(),
+                workspaceType = ProfileMetadata.TYPE_PERSONAL
             )
             saveProfilesInternal(listOf(defaultProfile))
             prefs.edit().putString(KEY_ACTIVE_PROFILE_ID, defaultProfile.id).apply()
@@ -88,16 +113,24 @@ class ProfileManager private constructor(private val appContext: Context) {
     }
 
     @Synchronized
-    fun createProfile(name: String, icon: String = "person"): ProfileMetadata {
+    fun createProfile(
+        name: String,
+        icon: String = "person",
+        workspaceType: String = ""
+    ): ProfileMetadata {
         val cleanName = name.trim().ifBlank { "New Profile" }
         val cleanIcon = icon.trim().ifBlank { "person" }
+        val cleanType = workspaceType.trim().lowercase().let {
+            if (it == ProfileMetadata.TYPE_PERSONAL || it == ProfileMetadata.TYPE_BUSINESS) it else ""
+        }
         val uuid = UUID.randomUUID().toString().replace("-", "").take(10).lowercase()
         val newProfile = ProfileMetadata(
             id = "prof_$uuid",
             name = cleanName,
             icon = cleanIcon,
             dbName = "pocket_manager_$uuid.db",
-            createdAt = FormatUtils.todayStr()
+            createdAt = FormatUtils.todayStr(),
+            workspaceType = cleanType
         )
         val updated = getProfiles() + newProfile
         saveProfilesInternal(updated)
@@ -108,16 +141,25 @@ class ProfileManager private constructor(private val appContext: Context) {
     }
 
     @Synchronized
-    fun renameProfile(id: String, newName: String, newIcon: String): ProfileMetadata? {
+    fun renameProfile(
+        id: String,
+        newName: String,
+        newIcon: String,
+        newWorkspaceType: String = ""
+    ): ProfileMetadata? {
         val cleanName = newName.trim()
         if (cleanName.isBlank()) return null
+        val cleanType = newWorkspaceType.trim().lowercase().let {
+            if (it == ProfileMetadata.TYPE_PERSONAL || it == ProfileMetadata.TYPE_BUSINESS) it else ""
+        }
         val profiles = getProfiles()
         var updatedProfile: ProfileMetadata? = null
         val updatedList = profiles.map { prof ->
             if (prof.id == id) {
                 prof.copy(
                     name = cleanName,
-                    icon = newIcon.trim().ifBlank { prof.icon }
+                    icon = newIcon.trim().ifBlank { prof.icon },
+                    workspaceType = cleanType.ifBlank { prof.workspaceType }
                 ).also { updatedProfile = it }
             } else {
                 prof
@@ -172,6 +214,7 @@ class ProfileManager private constructor(private val appContext: Context) {
                 val icon = obj.optString("icon", "person").trim().ifBlank { "person" }
                 val dbName = obj.optString("dbName").trim()
                 val createdAt = obj.optString("createdAt", FormatUtils.todayStr()).trim()
+                val workspaceType = obj.optString("workspaceType", "").trim()
                 if (id.isNotBlank() && name.isNotBlank() && dbName.isNotBlank()) {
                     result.add(
                         ProfileMetadata(
@@ -179,7 +222,8 @@ class ProfileManager private constructor(private val appContext: Context) {
                             name = name,
                             icon = icon,
                             dbName = dbName,
-                            createdAt = createdAt
+                            createdAt = createdAt,
+                            workspaceType = workspaceType
                         )
                     )
                 }
@@ -199,6 +243,7 @@ class ProfileManager private constructor(private val appContext: Context) {
                 put("icon", p.icon)
                 put("dbName", p.dbName)
                 put("createdAt", p.createdAt)
+                put("workspaceType", p.workspaceType)
             }
             arr.put(obj)
         }

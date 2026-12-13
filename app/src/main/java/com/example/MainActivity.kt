@@ -115,6 +115,7 @@ fun screenIcon(screen: AppScreen): ImageVector {
     return when (screen) {
         AppScreen.DASHBOARD -> Icons.Default.Dashboard
         AppScreen.INSIGHTS -> Icons.Default.PieChart
+        AppScreen.MEMBER_REPORT -> Icons.Default.SupervisedUserCircle
         AppScreen.REPORTS -> Icons.Default.PictureAsPdf
         AppScreen.ACCOUNTS -> Icons.Default.AccountBalanceWallet
         AppScreen.TRANSACTIONS -> Icons.Default.SwapHoriz
@@ -298,6 +299,7 @@ fun PocketManagerShell(
                                     when (currentScreen) {
                                         AppScreen.DASHBOARD -> DashboardScreen(state, viewModel)
                                         AppScreen.INSIGHTS -> InsightsScreen(state, viewModel)
+                                        AppScreen.MEMBER_REPORT -> MemberExpenseReportScreen(state, viewModel)
                                         AppScreen.REPORTS -> ReportsScreen(state, viewModel)
                                         AppScreen.ACCOUNTS -> AccountsScreen(state, viewModel)
                                         AppScreen.TRANSACTIONS -> TransactionsScreen(state, viewModel)
@@ -520,7 +522,7 @@ private fun TopAppBarHeader(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = currentScreen.label,
+                    text = currentScreen.displayLabel(state.activeProfile.isBusinessOrWorkWorkspace()),
                     fontFamily = SoraFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
@@ -1185,6 +1187,9 @@ private fun DrawerSidebarContent(
                     )
                     items.forEach { item ->
                         val active = item == currentScreen
+                        val isBusinessWorkspace = state.activeProfile.isBusinessOrWorkWorkspace()
+                        val itemLabel = item.displayLabel(isBusinessWorkspace)
+                        val itemHint = item.displayHint(isBusinessWorkspace)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1200,20 +1205,20 @@ private fun DrawerSidebarContent(
                         ) {
                             Icon(
                                 imageVector = screenIcon(item),
-                                contentDescription = item.label,
+                                contentDescription = itemLabel,
                                 tint = if (active) Color(0xFF4EE0B0) else Color.White.copy(alpha = 0.45f),
                                 modifier = Modifier.size(17.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = item.label,
+                                    text = itemLabel,
                                     fontFamily = PlusJakartaFontFamily,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 13.sp,
                                     color = if (active) Color.White else Color.White.copy(alpha = 0.65f)
                                 )
                                 Text(
-                                    text = item.hint,
+                                    text = itemHint,
                                     fontFamily = PlusJakartaFontFamily,
                                     fontSize = 10.sp,
                                     color = Color.White.copy(alpha = 0.35f),

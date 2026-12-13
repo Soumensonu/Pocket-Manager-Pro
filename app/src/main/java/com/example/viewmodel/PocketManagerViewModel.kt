@@ -43,6 +43,7 @@ enum class AppScreen(
 ) {
     DASHBOARD("dashboard", "Dashboard", "Everything at a glance", "Overview", "Dashboard"),
     INSIGHTS("insights", "Insights", "Deep summary & charts", "Overview", "Insights"),
+    MEMBER_REPORT("member_report", "Family Member Report", "Member & general spend breakdown", "Overview", "Members"),
     REPORTS("reports", "Reports & PDF", "Module reports, PDF & CSV", "Overview", "Reports"),
     ACCOUNTS("accounts", "Accounts", "Balances", "Money", "Accounts"),
     TRANSACTIONS("transactions", "Transactions", "Income, expense, transfer", "Money", "Transactions"),
@@ -58,6 +59,16 @@ enum class AppScreen(
     NOTES("notes", "Notes", "Quick capture & tags", "Personal", "Notes"),
     CATEGORIES("categories", "Categories", "Main & sub categories", "System", "Categories"),
     SETTINGS("settings", "Settings", "Profile, locale, backup", "System", "Settings");
+
+    fun displayLabel(isBusinessWorkspace: Boolean): String = when (this) {
+        MEMBER_REPORT -> if (isBusinessWorkspace) "Staff & Asset Report" else "Family Member Report"
+        else -> label
+    }
+
+    fun displayHint(isBusinessWorkspace: Boolean): String = when (this) {
+        MEMBER_REPORT -> if (isBusinessWorkspace) "Staff, asset & project spend" else "Member & general spend breakdown"
+        else -> hint
+    }
 
     companion object {
         val DEFAULT_DOCK_ROUTES = listOf("dashboard", "transactions", "reminders", "notes", "settings")
@@ -87,6 +98,7 @@ enum class AppScreen(
             RECURRING,
             PEOPLE,
             INSIGHTS,
+            MEMBER_REPORT,
             REPORTS
         )
 
@@ -138,6 +150,7 @@ data class AppUiState(
     val allCategoriesFlat: List<CategoryEntity> = emptyList(),
     val txs: List<TxRow> = emptyList(),
     val people: List<PersonRow> = emptyList(),
+    val familyMembers: List<FamilyMemberEntity> = emptyList(),
     val budgets: List<BudgetDetail> = emptyList(),
     val groups: List<GroupDetail> = emptyList(),
     val debts: List<DebtDetail> = emptyList(),
@@ -199,6 +212,9 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _quickAddPrefillPersonId = MutableStateFlow<Int?>(null)
     val quickAddPrefillPersonId: StateFlow<Int?> = _quickAddPrefillPersonId.asStateFlow()
 
+    private val _quickAddEditTx = MutableStateFlow<TxRow?>(null)
+    val quickAddEditTx: StateFlow<TxRow?> = _quickAddEditTx.asStateFlow()
+
     private val _globalSearchOpen = MutableStateFlow(false)
     val globalSearchOpen: StateFlow<Boolean> = _globalSearchOpen.asStateFlow()
 
@@ -243,9 +259,19 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     init {
         attachRoomChangeObserver(_activeProfile.value)
+        if (_activeProfile.value.isBusinessOrWorkWorkspace()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                PocketDatabase.cleanupUntouchedFamilySeedsForBusiness(getApplication(), _activeProfile.value)
+            }
+        }
         viewModelScope.launch {
             _activeProfile.drop(1).collect { profile ->
                 attachRoomChangeObserver(profile)
+                if (profile.isBusinessOrWorkWorkspace()) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        PocketDatabase.cleanupUntouchedFamilySeedsForBusiness(getApplication(), profile)
+                    }
+                }
                 refreshDriveSyncStatus()
                 // Check if the newly switched workspace has a newer cloud backup
                 checkForNewerCloudBackupOnForeground(getApplication(), forceCheck = true)
@@ -267,7 +293,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         roomObserverWarmupUntilMs = System.currentTimeMillis() + 2_500L
 
         val watchedTables = arrayOf(
-            "accounts", "categories", "people", "recurring_payments",
+            "accounts", "categories", "people", "family_members", "recurring_payments",
             "transactions", "budgets", "budget_items", "split_groups",
             "group_participants", "group_expenses", "settlements",
             "debts", "debt_payments", "sms_logs", "goals",
@@ -544,7 +570,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     GoogleDriveBackupManager.extractSyncMetadataFromJson(jsonContent)
 
                 val importedCount = withAutoBackupSuppressed {
-                    ExportBackupManager.restoreBackupJson(dao, jsonContent)
+                    ExportBackupManager.restoreBackupJson(
+                        dao = dao,
+                        jsonContent = jsonContent,
+                        isBusinessWorkspace = activeProf.isBusinessOrWorkWorkspace()
+                    )
                 }
 
                 val syncedTs = maxOf(
@@ -812,31 +842,41 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     // ---------------- Multi-Profile Actions ----------------
-    fun createProfile(name: String, icon: String = "person") {
+    fun createProfile(name: String, icon: String = "person", workspaceType: String = "") {
         val cleanName = name.trim()
         if (cleanName.isBlank()) {
             showToast("Enter a profile name", ToastKind.ERROR)
             return
         }
-        val created = profileManager.createProfile(capFirst(cleanName), icon)
+        val created = profileManager.createProfile(capFirst(cleanName), icon, workspaceType)
         _profiles.value = profileManager.getProfiles()
         _activeProfile.value = created
-        showToast("Created & switched to ${created.name} profile")
+        if (created.isBusinessOrWorkWorkspace()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                PocketDatabase.cleanupUntouchedFamilySeedsForBusiness(getApplication(), created)
+            }
+        }
+        showToast("Created & switched to ${created.name} workspace")
     }
 
-    fun renameProfile(id: String, newName: String, newIcon: String) {
+    fun renameProfile(id: String, newName: String, newIcon: String, newWorkspaceType: String = "") {
         val cleanName = newName.trim()
         if (cleanName.isBlank()) {
             showToast("Enter a profile name", ToastKind.ERROR)
             return
         }
-        val updated = profileManager.renameProfile(id, capFirst(cleanName), newIcon)
+        val updated = profileManager.renameProfile(id, capFirst(cleanName), newIcon, newWorkspaceType)
         if (updated != null) {
             _profiles.value = profileManager.getProfiles()
             if (_activeProfile.value.id == id) {
                 _activeProfile.value = updated
             }
-            showToast("Profile updated to ${updated.name}")
+            if (updated.isBusinessOrWorkWorkspace()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    PocketDatabase.cleanupUntouchedFamilySeedsForBusiness(getApplication(), updated)
+                }
+            }
+            showToast("Workspace updated to ${updated.name}")
         }
     }
 
@@ -908,14 +948,27 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun openQuickAdd(mode: QuickMode = QuickMode.EXPENSE, prefillPersonId: Int? = null) {
+        _quickAddEditTx.value = null
         _quickAddMode.value = mode
         _quickAddPrefillPersonId.value = prefillPersonId
+        _quickAddOpen.value = true
+    }
+
+    fun openEditTransaction(tx: TxRow) {
+        _quickAddPrefillPersonId.value = null
+        _quickAddEditTx.value = tx
+        _quickAddMode.value = when (tx.type) {
+            "income" -> QuickMode.INCOME
+            "transfer" -> QuickMode.TRANSFER
+            else -> QuickMode.EXPENSE
+        }
         _quickAddOpen.value = true
     }
 
     fun closeQuickAdd() {
         _quickAddOpen.value = false
         _quickAddPrefillPersonId.value = null
+        _quickAddEditTx.value = null
     }
 
     fun openGlobalSearch() {
@@ -955,7 +1008,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         val categories: List<CategoryEntity>,
         val txs: List<TransactionEntity>,
         val people: List<PersonEntity>,
-        val recurring: List<RecurringPaymentEntity>
+        val recurring: List<RecurringPaymentEntity>,
+        val familyMembers: List<FamilyMemberEntity>
     )
 
     private data class PlansCore(
@@ -988,12 +1042,19 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val ledgerFlow = _activeProfile.flatMapLatest { profile ->
         val activeDao = PocketDatabase.getDatabase(getApplication(), profile.dbName).pocketDao()
         combine(
-            activeDao.observeAccounts(),
-            activeDao.observeCategories(),
-            activeDao.observeTransactions(),
-            activeDao.observePeople(),
-            activeDao.observeRecurringPayments()
-        ) { a, c, t, p, r -> LedgerCore(a, c, t, p, r) }
+            combine(
+                activeDao.observeAccounts(),
+                activeDao.observeCategories(),
+                activeDao.observeTransactions()
+            ) { a, c, t -> Triple(a, c, t) },
+            combine(
+                activeDao.observePeople(),
+                activeDao.observeRecurringPayments(),
+                activeDao.observeFamilyMembers()
+            ) { p, r, fm -> Triple(p, r, fm) }
+        ) { t1, t2 ->
+            LedgerCore(t1.first, t1.second, t1.third, t2.first, t2.second, t2.third)
+        }
     }
 
     private val plansFlow = _activeProfile.flatMapLatest { profile ->
@@ -1066,14 +1127,16 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             debtPays = social.debtPays,
             debts = social.debts,
             stls = social.settlements,
-            gexps = social.groupExps
+            gexps = social.groupExps,
+            groupParts = social.groupParts
         )
         val catTree = FinanceEngine.buildCategoryTree(ledger.categories)
         val txRows = FinanceEngine.computeTransactions(
             txs = ledger.txs,
             accts = ledger.accounts,
             cats = ledger.categories,
-            people = ledger.people
+            people = ledger.people,
+            familyMembers = ledger.familyMembers
         )
         val goalsDetail = FinanceEngine.computeGoals(
             goals = plans.goals,
@@ -1092,7 +1155,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             items = plans.budgetItems,
             txs = ledger.txs,
             cats = ledger.categories,
-            gexps = social.groupExps
+            gexps = social.groupExps,
+            groupParts = social.groupParts
         )
         val groupsDetail = FinanceEngine.computeGroups(
             groups = social.groups,
@@ -1134,7 +1198,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             budgets = budgetsDetail,
             groups = groupsDetail,
             cats = ledger.categories,
-            gexps = social.groupExps
+            gexps = social.groupExps,
+            groupParts = social.groupParts
         )
 
         AppUiState(
@@ -1148,6 +1213,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             allCategoriesFlat = ledger.categories,
             txs = txRows,
             people = peopleRows,
+            familyMembers = ledger.familyMembers,
             budgets = budgetsDetail,
             groups = groupsDetail,
             debts = debtsDetail,
@@ -1233,6 +1299,82 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    // ---------------- Family Members / Business Allocation Targets Mutations ----------------
+    fun addFamilyMember(
+        name: String,
+        relationship: String = "Other",
+        onCreated: (Int) -> Unit = {}
+    ) {
+        val isBusiness = _activeProfile.value.isBusinessOrWorkWorkspace()
+        val sectionLabel = if (isBusiness) "Staff, Assets & Projects" else "Family Members"
+        val cleanName = capFirst(name)
+        if (cleanName.isBlank()) {
+            showToast(if (isBusiness) "Enter a name" else "Enter the family member's name", ToastKind.ERROR)
+            return
+        }
+        val cleanRel = capFirst(relationship).ifBlank { "Other" }
+        val workspaceKey = _activeProfile.value.dbName
+        viewModelScope.launch {
+            val existing = dao.getFamilyMembersList().find {
+                it.name.trim().equals(cleanName, ignoreCase = true)
+            }
+            if (existing != null) {
+                if (!existing.isActive) {
+                    dao.updateFamilyMember(existing.copy(relationship = cleanRel, isActive = true))
+                    showToast("$cleanName reactivated in $sectionLabel")
+                } else {
+                    showToast("$cleanName is already in $sectionLabel", ToastKind.INFO)
+                }
+                onCreated(existing.id)
+                return@launch
+            }
+            val newId = dao.insertFamilyMember(
+                FamilyMemberEntity(
+                    workspaceId = workspaceKey,
+                    name = cleanName,
+                    relationship = cleanRel,
+                    isActive = true,
+                    createdAt = System.currentTimeMillis()
+                )
+            ).toInt()
+            showToast("$cleanName added to $sectionLabel")
+            onCreated(newId)
+        }
+    }
+
+    fun updateFamilyMember(
+        id: Int,
+        name: String,
+        relationship: String
+    ) {
+        val isBusiness = _activeProfile.value.isBusinessOrWorkWorkspace()
+        val cleanName = capFirst(name)
+        if (cleanName.isBlank()) {
+            showToast(if (isBusiness) "Enter a name" else "Enter the family member's name", ToastKind.ERROR)
+            return
+        }
+        val cleanRel = capFirst(relationship).ifBlank { "Other" }
+        viewModelScope.launch {
+            val existing = dao.getFamilyMembersList().find { it.id == id } ?: return@launch
+            dao.updateFamilyMember(
+                existing.copy(
+                    name = cleanName,
+                    relationship = cleanRel
+                )
+            )
+            showToast(if (isBusiness) "Entry updated" else "Family member updated")
+        }
+    }
+
+    fun toggleFamilyMemberActive(id: Int, isActive: Boolean) {
+        val isBusiness = _activeProfile.value.isBusinessOrWorkWorkspace()
+        viewModelScope.launch {
+            dao.setFamilyMemberActive(id = id, isActive = isActive)
+            val entityWord = if (isBusiness) "Item" else "Member"
+            showToast(if (isActive) "$entityWord activated" else "$entityWord deactivated (history preserved)")
+        }
+    }
+
     // ---------------- Transactions & Split-Expense Mutations ----------------
     fun addTransaction(
         type: String,
@@ -1246,13 +1388,24 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         date: String = FormatUtils.todayStr(),
         splitGroupId: Int? = null,
         splitPaidByParticipantId: Int? = null,
+        splitAffectAccountBalance: Boolean = true,
+        beneficiaryMemberId: Int? = null,
         onSuccess: () -> Unit = {}
     ) {
         if (amount <= 0) {
             showToast("Enter a valid amount", ToastKind.ERROR)
             return
         }
-        if (accountId == null || accountId <= 0) {
+        val isSplitExpense = type == "expense" && splitGroupId != null && splitGroupId > 0
+        val splitGroup = if (isSplitExpense) uiState.value.groups.find { it.id == splitGroupId } else null
+        val chosenSplitPayer = if (isSplitExpense) {
+            splitGroup?.participants?.find { it.id == splitPaidByParticipantId }
+                ?: splitGroup?.participants?.find { it.isSelf }
+        } else null
+        val isSplitPaidBySelf = if (isSplitExpense) (chosenSplitPayer?.isSelf ?: true) else true
+        val requiresAccount = !isSplitExpense || (isSplitPaidBySelf && splitAffectAccountBalance)
+
+        if (requiresAccount && (accountId == null || accountId <= 0)) {
             showToast("Pick an account", ToastKind.ERROR)
             return
         }
@@ -1265,8 +1418,13 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             val cleanParty = party.trim().ifBlank { null }?.let { capFirst(it) }
             val cleanNote = note.trim().ifBlank { null }?.let { capFirst(it) }
 
-            if (type == "expense" && splitGroupId != null && splitGroupId > 0) {
-                // Record as Group Expense (FinanceEngine automatically deducts from accountId & updates member shares!)
+            if (isSplitExpense && splitGroupId != null) {
+                val dbParticipants = dao.getParticipantsByGroup(splitGroupId)
+                val dbSelf = dbParticipants.find { it.isSelf }
+                val dbPayer = dbParticipants.find { it.id == splitPaidByParticipantId } ?: dbSelf
+                val paidBySelf = dbPayer?.isSelf ?: true
+                val effectiveAffect = paidBySelf && splitAffectAccountBalance && accountId != null && accountId > 0
+                val effectiveAccountId = if (effectiveAffect) accountId else null
                 val catName = uiState.value.allCategoriesFlat.find { it.id == categoryId }?.name
                 val exTitle = cleanParty ?: cleanNote ?: catName ?: "Shared Expense"
                 dao.insertGroupExpense(
@@ -1274,26 +1432,34 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         groupId = splitGroupId,
                         title = exTitle,
                         amount = amount,
-                        paidByParticipantId = splitPaidByParticipantId,
-                        accountId = accountId,
+                        paidByParticipantId = splitPaidByParticipantId ?: dbSelf?.id,
+                        accountId = effectiveAccountId,
+                        affectAccountBalance = effectiveAffect,
                         categoryId = categoryId,
                         date = cleanDate,
                         note = cleanNote
                     )
                 )
-                showToast("${FormatUtils.money(amount)} split across group & deducted from account")
+                val toastMsg = when {
+                    !paidBySelf -> "${FormatUtils.money(amount)} split across group (paid by ${dbPayer?.name ?: "member"} — your accounts unchanged)"
+                    !effectiveAffect -> "${FormatUtils.money(amount)} split across group (your accounts unchanged)"
+                    else -> "${FormatUtils.money(amount)} split across group & deducted from account"
+                }
+                showToast(toastMsg)
             } else {
+                val txAccountId = accountId ?: return@launch
                 dao.insertTransaction(
                     TransactionEntity(
                         type = type,
                         amount = amount,
-                        accountId = accountId,
+                        accountId = txAccountId,
                         toAccountId = if (type == "transfer") toAccountId else null,
                         categoryId = categoryId,
                         personId = personId,
                         party = cleanParty,
                         note = cleanNote,
-                        date = cleanDate
+                        date = cleanDate,
+                        beneficiaryMemberId = if (type == "expense") beneficiaryMemberId else null
                     )
                 )
 
@@ -1309,6 +1475,57 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     showToast(msg)
                 }
             }
+            onSuccess()
+        }
+    }
+
+    fun updateTransaction(
+        txId: Int,
+        type: String,
+        amount: Double,
+        accountId: Int?,
+        toAccountId: Int? = null,
+        categoryId: Int? = null,
+        personId: Int? = null,
+        party: String = "",
+        note: String = "",
+        date: String = FormatUtils.todayStr(),
+        beneficiaryMemberId: Int? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (amount <= 0) {
+            showToast("Enter a valid amount", ToastKind.ERROR)
+            return
+        }
+        if (accountId == null || accountId <= 0) {
+            showToast("Pick an account", ToastKind.ERROR)
+            return
+        }
+        if (type == "transfer" && (toAccountId == null || toAccountId == accountId)) {
+            showToast("Choose a different destination account", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            val existing = dao.getTransactionById(txId) ?: return@launch
+            val cleanDate = date.ifBlank { existing.date }
+            val cleanParty = party.trim().ifBlank { null }?.let { capFirst(it) }
+            val cleanNote = note.trim().ifBlank { null }?.let { capFirst(it) }
+
+            dao.updateTransaction(
+                existing.copy(
+                    type = type,
+                    amount = amount,
+                    accountId = accountId,
+                    toAccountId = if (type == "transfer") toAccountId else null,
+                    categoryId = if (type == "transfer") null else categoryId,
+                    personId = if (type == "transfer") null else personId,
+                    party = cleanParty,
+                    note = cleanNote,
+                    date = cleanDate,
+                    beneficiaryMemberId = if (type == "expense") beneficiaryMemberId else null
+                )
+            )
+            showToast("Transaction updated")
             onSuccess()
         }
     }
@@ -2077,16 +2294,22 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             userAuth = _userAuth.value,
             settings = uiState.value.settings
         )
+        val isSettled = debt.remaining < 0.5
+        val settledAmt = if (debt.paid > 0.0) debt.paid else debt.amount
+        val settledDate = debt.payments.maxByOrNull { it.date }?.date ?: FormatUtils.todayStr()
         val fallbackDraft = ReminderDraftContext(
             recipientName = debt.partyName,
             phone = phone,
-            amount = debt.remaining,
+            amount = if (isSettled) settledAmt else debt.remaining,
             dueDate = debt.dueDate,
             purpose = debt.reason,
-            isOverdue = debt.isOverdue,
-            isDueToday = debt.daysLeft == 0,
+            isOverdue = if (isSettled) false else debt.isOverdue,
+            isDueToday = if (isSettled) false else debt.daysLeft == 0,
             isPayable = debt.kind != "receivable",
-            debtId = debt.id
+            debtId = debt.id,
+            isSettled = isSettled,
+            settledAmount = settledAmt,
+            settledDate = if (isSettled) settledDate else null
         )
         val cleanMessage = message.trim().ifBlank {
             ReminderTemplates.renderBuiltIn(
@@ -2404,7 +2627,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         categoryId: Int?,
         note: String,
         splitMode: String = "equal",
-        splitSharesJson: String? = null
+        splitSharesJson: String? = null,
+        affectAccountBalance: Boolean = true
     ) {
         saveGroupExpense(
             editId = null,
@@ -2416,7 +2640,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             categoryId = categoryId,
             note = note,
             splitMode = splitMode,
-            splitSharesJson = splitSharesJson
+            splitSharesJson = splitSharesJson,
+            affectAccountBalance = affectAccountBalance
         )
     }
 
@@ -2430,13 +2655,23 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         categoryId: Int?,
         note: String,
         splitMode: String = "equal",
-        splitSharesJson: String? = null
+        splitSharesJson: String? = null,
+        affectAccountBalance: Boolean = true
     ) {
         if (title.isBlank() || amount <= 0) {
             showToast("Enter an expense title and amount", ToastKind.ERROR)
             return
         }
         viewModelScope.launch {
+            val participants = dao.getParticipantsByGroup(groupId)
+            val selfParticipant = participants.find { it.isSelf }
+            val resolvedPayer = participants.find { it.id == paidByParticipantId } ?: selfParticipant
+            val isPaidBySelf = resolvedPayer?.isSelf ?: true
+            // Account Balance Rule: ONLY deduct from user's account when Paid By is "Me" AND affectAccountBalance is enabled
+            val effectiveAffect = isPaidBySelf && affectAccountBalance && accountId != null && accountId > 0
+            val effectiveAccountId = if (effectiveAffect) accountId else null
+            val resolvedPaidById = paidByParticipantId ?: selfParticipant?.id
+
             if (editId != null) {
                 val existing = dao.getGroupExpenseById(editId)
                 dao.updateGroupExpense(
@@ -2445,8 +2680,9 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         groupId = groupId,
                         title = capFirst(title),
                         amount = amount,
-                        paidByParticipantId = paidByParticipantId,
-                        accountId = accountId,
+                        paidByParticipantId = resolvedPaidById,
+                        accountId = effectiveAccountId,
+                        affectAccountBalance = effectiveAffect,
                         categoryId = categoryId,
                         date = existing?.date ?: FormatUtils.todayStr(),
                         note = note.trim().ifBlank { null }?.let { capFirst(it) },
@@ -2462,8 +2698,9 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         groupId = groupId,
                         title = capFirst(title),
                         amount = amount,
-                        paidByParticipantId = paidByParticipantId,
-                        accountId = accountId,
+                        paidByParticipantId = resolvedPaidById,
+                        accountId = effectiveAccountId,
+                        affectAccountBalance = effectiveAffect,
                         categoryId = categoryId,
                         date = FormatUtils.todayStr(),
                         note = note.trim().ifBlank { null }?.let { capFirst(it) },
@@ -2471,7 +2708,12 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         splitSharesJson = splitSharesJson
                     )
                 )
-                showToast("${FormatUtils.money(amount)} expense added — member shares updated")
+                val msg = if (!isPaidBySelf) {
+                    "${FormatUtils.money(amount)} added (paid by ${resolvedPayer?.name ?: "member"} — your accounts unchanged)"
+                } else {
+                    "${FormatUtils.money(amount)} expense added — member shares updated"
+                }
+                showToast(msg)
             }
         }
     }
@@ -2489,10 +2731,17 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         amount: Double,
         direction: String,
         method: String,
-        accountId: Int?
+        accountId: Int?,
+        toParticipantId: Int? = null,
+        note: String? = null
     ) {
         if (amount <= 0) {
             showToast("Enter the settlement amount", ToastKind.ERROR)
+            return
+        }
+        val isPeer = direction == "peer"
+        if (isPeer && (toParticipantId == null || toParticipantId == participantId)) {
+            showToast("Choose two different group members", ToastKind.ERROR)
             return
         }
         viewModelScope.launch {
@@ -2500,14 +2749,19 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 SettlementEntity(
                     groupId = groupId,
                     participantId = participantId,
+                    toParticipantId = if (isPeer) toParticipantId else null,
                     amount = amount,
                     direction = direction,
                     method = method,
-                    accountId = accountId,
-                    date = FormatUtils.todayStr()
+                    accountId = if (isPeer) null else accountId,
+                    date = FormatUtils.todayStr(),
+                    note = note?.trim()?.ifBlank { null }
                 )
             )
-            showToast("Settlement recorded")
+            showToast(
+                if (isPeer) "Peer settlement recorded — your accounts unchanged"
+                else "Settlement recorded"
+            )
         }
     }
 
@@ -3328,7 +3582,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     it.readText()
                 } ?: throw IllegalArgumentException("Could not read backup file")
                 val importedCount = withAutoBackupSuppressed {
-                    ExportBackupManager.restoreBackupJson(dao, json)
+                    ExportBackupManager.restoreBackupJson(
+                        dao = dao,
+                        jsonContent = json,
+                        isBusinessWorkspace = _activeProfile.value.isBusinessOrWorkWorkspace()
+                    )
                 }
                 syncRestoredReminderSettingsFromDao(dao)
                 DriveSyncPrefs.setLocalLastModified(getApplication(), _activeProfile.value.id, System.currentTimeMillis())
@@ -3478,7 +3736,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 val (_, jsonDeviceModel, jsonUpdatedAt) =
                     GoogleDriveBackupManager.extractSyncMetadataFromJson(jsonContent)
                 val importedCount = withAutoBackupSuppressed {
-                    ExportBackupManager.restoreBackupJson(dao, jsonContent)
+                    ExportBackupManager.restoreBackupJson(
+                        dao = dao,
+                        jsonContent = jsonContent,
+                        isBusinessWorkspace = activeProf.isBusinessOrWorkWorkspace()
+                    )
                 }
                 val syncedTs = maxOf(
                     pendingFile?.effectiveTimestampMillis ?: 0L,

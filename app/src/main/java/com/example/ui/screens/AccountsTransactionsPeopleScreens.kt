@@ -42,6 +42,7 @@ import com.example.ui.theme.PocketTheme
 import com.example.ui.theme.SoraFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.parseHexColor
+import com.example.viewmodel.AppScreen
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.QuickMode
@@ -272,7 +273,7 @@ private fun buildAccountLedgerItems(
     // 4. Split Group Expenses & Settlements
     state.groups.forEach { group ->
         group.expenses.forEach { ge ->
-            if (ge.entity.accountId == accountId) {
+            if (ge.paidByIsSelf && ge.entity.affectAccountBalance && ge.entity.accountId == accountId) {
                 val subParts = listOfNotNull(
                     group.name,
                     ge.categoryName?.takeIf { it.isNotBlank() },
@@ -298,7 +299,7 @@ private fun buildAccountLedgerItems(
             }
         }
         group.settlements.forEach { s ->
-            if (s.entity.accountId == accountId) {
+            if (s.direction != "peer" && s.entity.accountId == accountId) {
                 val isReceived = s.direction == "received"
                 items.add(
                     AccountLedgerItem(
@@ -349,9 +350,9 @@ fun AccountsScreen(
         selectedHistoryAccountId?.let { id -> state.accounts.find { it.id == id } }
     }
 
-    val total = state.accounts.sumOf { it.balance }
-    val monthIn = state.accounts.sumOf { it.monthIn }
-    val monthOut = state.accounts.sumOf { it.monthOut }
+    val total = state.accounts.sumOf { com.example.domain.MemberExpenseReportEngine.toMinorUnits(it.balance) } / 100.0
+    val monthIn = state.accounts.sumOf { com.example.domain.MemberExpenseReportEngine.toMinorUnits(it.monthIn) } / 100.0
+    val monthOut = state.accounts.sumOf { com.example.domain.MemberExpenseReportEngine.toMinorUnits(it.monthOut) } / 100.0
     val maxPositive = max(1.0, state.accounts.maxOfOrNull { max(0.0, it.balance) } ?: 1.0)
 
     fun openCreate() {
@@ -370,7 +371,12 @@ fun AccountsScreen(
         name = a.name
         type = a.type
         institution = a.institution ?: ""
-        openingBalance = a.openingBalance.toString()
+        val obPaise = com.example.domain.MemberExpenseReportEngine.toMinorUnits(a.openingBalance)
+        openingBalance = when {
+            obPaise == 0L -> ""
+            obPaise % 100L == 0L -> (obPaise / 100L).toString()
+            else -> String.format(java.util.Locale.US, "%.2f", obPaise / 100.0)
+        }
         color = a.color
         icon = a.icon
         modalOpen = true
@@ -1183,7 +1189,7 @@ fun TransactionsScreen(
                 if (t.categoryId == null || !ids.contains(t.categoryId)) return@filter false
             }
             if (needle.isNotEmpty()) {
-                val hay = "${t.note ?: ""} ${t.party ?: ""} ${t.personName ?: ""} ${t.categoryName ?: ""} ${t.parentName ?: ""} ${t.accountName ?: ""}".lowercase()
+                val hay = "${t.note ?: ""} ${t.party ?: ""} ${t.personName ?: ""} ${t.beneficiaryMemberName ?: ""} ${t.categoryName ?: ""} ${t.parentName ?: ""} ${t.accountName ?: ""}".lowercase()
                 if (!hay.contains(needle)) return@filter false
             }
             true
@@ -1266,6 +1272,14 @@ fun TransactionsScreen(
             sub = if (income > 0) "Savings ${FormatUtils.pct(((income - expense) / income) * 100.0)}" else "—",
             tone = if (income - expense >= 0) BadgeTone.GOOD else BadgeTone.BAD,
             modifier = Modifier.fillMaxWidth()
+        )
+
+        // 1-tap Expense Attribution Report Entry Card (Family Member Report / Staff & Asset Report)
+        MemberReportShortcutCard(
+            state = state,
+            testTag = "transactions_member_report_card",
+            compact = true,
+            onClick = { viewModel.navigateTo(AppScreen.MEMBER_REPORT) }
         )
 
         // Auto-Detected Bank / UPI Payments Banner
@@ -1524,16 +1538,28 @@ fun TransactionsScreen(
                                         modifier = Modifier.size(17.dp)
                                     )
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = t.categoryName ?: if (t.type == "transfer") "Account transfer" else (t.party ?: "Transaction"),
-                                        fontFamily = PlusJakartaFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.5.sp,
-                                        color = c.ink900,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = t.categoryName ?: if (t.type == "transfer") "Account transfer" else (t.party ?: "Transaction"),
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.5.sp,
+                                            color = c.ink900,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (t.type == "expense" && !t.beneficiaryMemberName.isNullOrBlank()) {
+                                            PocketBadge(
+                                                text = "For: ${t.beneficiaryMemberName}",
+                                                tone = BadgeTone.BRAND
+                                            )
+                                        }
+                                    }
                                     val sub = buildString {
                                         if (t.parentName != null && t.categoryName != null) append("${t.parentName} › ")
                                         append(t.accountName ?: "")
@@ -1557,6 +1583,14 @@ fun TransactionsScreen(
                                     fontSize = 13.5.sp,
                                     color = if (t.type == "income") c.brand600 else if (t.type == "expense") c.coral else c.ink700
                                 )
+                                IconButton(
+                                    onClick = { viewModel.openEditTransaction(t) },
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .testTag("edit_transaction_${t.id}")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit transaction", tint = c.brand600.copy(alpha = 0.8f), modifier = Modifier.size(15.dp))
+                                }
                                 IconButton(
                                     onClick = { viewModel.deleteTransaction(t.id) },
                                     modifier = Modifier.size(30.dp)

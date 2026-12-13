@@ -156,6 +156,34 @@ interface PocketDao {
     @Query("DELETE FROM people WHERE id = :id")
     suspend fun deletePerson(id: Int)
 
+    // Family Members (Beneficiaries for member-wise expense tracking)
+    @Query("SELECT * FROM family_members ORDER BY isActive DESC, id ASC")
+    fun observeFamilyMembers(): Flow<List<FamilyMemberEntity>>
+
+    @Query("SELECT * FROM family_members WHERE isActive = 1 ORDER BY id ASC")
+    fun observeActiveFamilyMembers(): Flow<List<FamilyMemberEntity>>
+
+    @Query("SELECT * FROM family_members ORDER BY id ASC")
+    suspend fun getFamilyMembersList(): List<FamilyMemberEntity>
+
+    @Query("SELECT COUNT(*) FROM family_members")
+    suspend fun getFamilyMembersCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFamilyMember(member: FamilyMemberEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFamilyMembers(members: List<FamilyMemberEntity>)
+
+    @Update
+    suspend fun updateFamilyMember(member: FamilyMemberEntity)
+
+    @Query("UPDATE family_members SET isActive = :isActive WHERE id = :id")
+    suspend fun setFamilyMemberActive(id: Int, isActive: Boolean)
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE beneficiaryMemberId IS NOT NULL")
+    suspend fun countTransactionsWithBeneficiary(): Int
+
     // Recurring Payments
     @Query("SELECT * FROM recurring_payments ORDER BY nextDueDate ASC, id ASC")
     fun observeRecurringPayments(): Flow<List<RecurringPaymentEntity>>
@@ -205,6 +233,9 @@ interface PocketDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTransactions(transactions: List<TransactionEntity>)
+
+    @Update
+    suspend fun updateTransaction(transaction: TransactionEntity)
 
     @Query("DELETE FROM transactions WHERE id = :id")
     suspend fun deleteTransaction(id: Int)
@@ -596,6 +627,8 @@ interface PocketDao {
     suspend fun clearRecurringPayments()
     @Query("DELETE FROM people")
     suspend fun clearPeople()
+    @Query("DELETE FROM family_members")
+    suspend fun clearFamilyMembers()
     @Query("DELETE FROM categories")
     suspend fun clearCategories()
     @Query("DELETE FROM accounts")

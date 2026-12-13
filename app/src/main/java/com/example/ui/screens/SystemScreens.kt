@@ -36,6 +36,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.AppLockTimeout
+import com.example.data.FamilyMemberEntity
 import com.example.domain.AutoPaymentDetectorConfig
 import com.example.domain.DigitStyle
 import com.example.domain.FormatUtils
@@ -423,10 +424,12 @@ fun SettingsScreen(
     var createProfileModalOpen by remember { mutableStateOf(false) }
     var newProfName by remember { mutableStateOf("") }
     var newProfIcon by remember { mutableStateOf("business") }
+    var newProfType by remember { mutableStateOf(com.example.data.ProfileMetadata.TYPE_BUSINESS) }
 
     var editingProfile by remember { mutableStateOf<com.example.data.ProfileMetadata?>(null) }
     var editProfName by remember { mutableStateOf("") }
     var editProfIcon by remember { mutableStateOf("person") }
+    var editProfType by remember { mutableStateOf(com.example.data.ProfileMetadata.TYPE_PERSONAL) }
 
     var pendingDeleteProfile by remember { mutableStateOf<com.example.data.ProfileMetadata?>(null) }
 
@@ -532,6 +535,28 @@ fun SettingsScreen(
     val otaState by GitHubUpdateManager.state.collectAsState()
     val dockScreens by viewModel.bottomDockScreens.collectAsState()
     var quickSwitchModalOpen by remember { mutableStateOf(false) }
+
+    // Family Members (Personal) / Staff, Assets & Projects (Business) Add / Edit Modal State
+    val isBusinessWorkspace = state.activeProfile.isBusinessOrWorkWorkspace()
+    var familyModalOpen by remember { mutableStateOf(false) }
+    var editingFamilyMember by remember { mutableStateOf<FamilyMemberEntity?>(null) }
+    var fmNameInput by remember { mutableStateOf("") }
+    var fmRelationInput by remember { mutableStateOf("Other") }
+    val relationshipPresets = remember(isBusinessWorkspace) {
+        if (isBusinessWorkspace) {
+            listOf(
+                "Staff / Employee",
+                "Machine / Equipment",
+                "Vehicle",
+                "Project / Site",
+                "Shop / Branch",
+                "Material / Item",
+                "Other"
+            )
+        } else {
+            listOf("Myself", "Father", "Mother", "Wife", "Husband", "Son", "Daughter", "Other")
+        }
+    }
 
     data class ClearModuleSpec(
         val key: String,
@@ -677,7 +702,10 @@ fun SettingsScreen(
                                     fontSize = 18.sp,
                                     color = Color.White
                                 )
-                                PocketBadge(text = "Active Workspace", tone = BadgeTone.GOOD)
+                                PocketBadge(
+                                    text = if (isBusinessWorkspace) "Business / Work" else "Personal",
+                                    tone = if (isBusinessWorkspace) BadgeTone.WARN else BadgeTone.GOOD
+                                )
                             }
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
@@ -731,6 +759,7 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 newProfName = ""
+                                newProfType = com.example.data.ProfileMetadata.TYPE_BUSINESS
                                 newProfIcon = "business"
                                 createProfileModalOpen = true
                             }
@@ -1232,6 +1261,7 @@ fun SettingsScreen(
                     variant = BtnVariant.PRIMARY,
                     onClick = {
                         newProfName = ""
+                        newProfType = com.example.data.ProfileMetadata.TYPE_BUSINESS
                         newProfIcon = "business"
                         createProfileModalOpen = true
                     }
@@ -1241,6 +1271,7 @@ fun SettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 state.profiles.forEach { prof ->
                     val isActive = prof.id == state.activeProfile.id
+                    val isProfBusiness = prof.isBusinessOrWorkWorkspace()
                     val canDelete = state.profiles.size > 1
                     Row(
                         modifier = Modifier
@@ -1275,9 +1306,9 @@ fun SettingsScreen(
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
                                     text = prof.name,
@@ -1286,12 +1317,16 @@ fun SettingsScreen(
                                     fontSize = 14.sp,
                                     color = c.ink900
                                 )
+                                PocketBadge(
+                                    text = if (isProfBusiness) "Business / Work" else "Personal",
+                                    tone = if (isProfBusiness) BadgeTone.WARN else BadgeTone.BRAND
+                                )
                                 if (isActive) {
                                     PocketBadge(text = "Active", tone = BadgeTone.GOOD)
                                 }
                             }
                             Text(
-                                text = "Created ${FormatUtils.shortDate(prof.createdAt)} · ${prof.dbName}",
+                                text = "${if (isProfBusiness) "Staff, Assets & Projects" else "Family Members"} · Created ${FormatUtils.shortDate(prof.createdAt)}",
                                 fontFamily = PlusJakartaFontFamily,
                                 fontSize = 10.5.sp,
                                 color = c.ink600
@@ -1310,6 +1345,11 @@ fun SettingsScreen(
                                 editingProfile = prof
                                 editProfName = prof.name
                                 editProfIcon = prof.icon
+                                editProfType = if (prof.isBusinessOrWorkWorkspace()) {
+                                    com.example.data.ProfileMetadata.TYPE_BUSINESS
+                                } else {
+                                    com.example.data.ProfileMetadata.TYPE_PERSONAL
+                                }
                             },
                             modifier = Modifier.size(32.dp)
                         ) {
@@ -1355,6 +1395,192 @@ fun SettingsScreen(
                     )
                 }
             )
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+
+            // Family Members (Personal) / Staff, Assets & Projects (Business) Management Section
+            val activeMembersCount = remember(state.familyMembers) {
+                state.familyMembers.count { it.isActive }
+            }
+            val memberExpenseCounts = remember(state.txs) {
+                state.txs
+                    .filter { it.type == "expense" && it.beneficiaryMemberId != null }
+                    .groupingBy { it.beneficiaryMemberId!! }
+                    .eachCount()
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = if (isBusinessWorkspace) "Staff, Assets & Projects" else "Family Members",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = c.ink900
+                            )
+                            PocketBadge(
+                                text = "${FormatUtils.bn(activeMembersCount)} active",
+                                tone = BadgeTone.GOOD
+                            )
+                        }
+                        Text(
+                            text = if (isBusinessWorkspace) {
+                                "Track expenses by staff member, vehicle, machine, project site, or branch. Deactivating hides an item from new forms while preserving history."
+                            } else {
+                                "Tag member-specific expenses (e.g. Wife, Father, Son). Deactivating hides a member from new forms while preserving history."
+                            },
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.sp,
+                            color = c.ink600
+                        )
+                    }
+                    PocketBtn(
+                        text = if (isBusinessWorkspace) "+ Add New" else "+ Add Member",
+                        size = BtnSize.SM,
+                        variant = BtnVariant.PRIMARY,
+                        testTag = "settings_add_family_member_button",
+                        onClick = {
+                            editingFamilyMember = null
+                            fmNameInput = ""
+                            fmRelationInput = if (isBusinessWorkspace) "Staff / Employee" else "Other"
+                            familyModalOpen = true
+                        }
+                    )
+                }
+
+                if (state.familyMembers.isEmpty()) {
+                    EmptyStateBox(
+                        title = if (isBusinessWorkspace) "No staff, assets or projects yet" else "No family members yet",
+                        sub = if (isBusinessWorkspace) {
+                            "Add staff, vehicles, machines, or project sites to track specific business expenses."
+                        } else {
+                            "Add family members to track personal or household beneficiary expenses."
+                        },
+                        iconName = if (isBusinessWorkspace) "briefcase" else "users"
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state.familyMembers.forEach { member ->
+                            val taggedCount = memberExpenseCounts[member.id] ?: 0
+                            val itemIcon = if (isBusinessWorkspace) {
+                                val relLower = member.relationship.lowercase()
+                                when {
+                                    "vehicle" in relLower || "car" in relLower || "truck" in relLower -> Icons.Default.DirectionsCar
+                                    "machine" in relLower || "equipment" in relLower -> Icons.Default.Build
+                                    "project" in relLower || "site" in relLower -> Icons.Default.Work
+                                    "shop" in relLower || "branch" in relLower || "store" in relLower -> Icons.Default.Storefront
+                                    "material" in relLower || "item" in relLower -> Icons.Default.Inventory2
+                                    else -> Icons.Default.Badge
+                                }
+                            } else {
+                                Icons.Default.Person
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(
+                                        if (member.isActive) c.paper50 else c.paper200.copy(alpha = 0.5f)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (member.isActive) c.ink900.copy(alpha = 0.09f) else c.ink900.copy(alpha = 0.05f),
+                                        shape = RoundedCornerShape(13.dp)
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (member.isActive) c.brand50 else c.paper200)
+                                        .border(
+                                            1.dp,
+                                            if (member.isActive) c.brand600.copy(alpha = 0.22f) else c.ink900.copy(alpha = 0.08f),
+                                            RoundedCornerShape(10.dp)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = itemIcon,
+                                        contentDescription = member.name,
+                                        tint = if (member.isActive) c.brand700 else c.ink600.copy(alpha = 0.55f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = member.name,
+                                            fontFamily = SoraFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp,
+                                            color = if (member.isActive) c.ink900 else c.ink600
+                                        )
+                                        if (!member.relationship.equals(member.name, ignoreCase = true)) {
+                                            PocketBadge(
+                                                text = member.relationship,
+                                                tone = if (member.isActive) BadgeTone.BRAND else BadgeTone.NEUTRAL
+                                            )
+                                        }
+                                        if (!member.isActive) {
+                                            PocketBadge(text = "Inactive", tone = BadgeTone.NEUTRAL)
+                                        }
+                                    }
+                                    Text(
+                                        text = if (taggedCount > 0) {
+                                            "${FormatUtils.bn(taggedCount)} ${if (taggedCount == 1) "expense" else "expenses"} tagged · ${member.relationship}"
+                                        } else {
+                                            if (isBusinessWorkspace) "Type: ${member.relationship}" else "Relationship: ${member.relationship}"
+                                        },
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 11.sp,
+                                        color = c.ink600
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editingFamilyMember = member
+                                        fmNameInput = member.name
+                                        fmRelationInput = member.relationship
+                                        familyModalOpen = true
+                                    },
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("edit_family_member_${member.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "Edit ${member.name}",
+                                        tint = c.brand600,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                Switch(
+                                    checked = member.isActive,
+                                    onCheckedChange = { checked ->
+                                        viewModel.toggleFamilyMemberActive(member.id, checked)
+                                    },
+                                    modifier = Modifier.testTag("toggle_family_member_${member.id}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
 
@@ -2617,6 +2843,7 @@ fun SettingsScreen(
                     onClick = {
                         quickSwitchModalOpen = false
                         newProfName = ""
+                        newProfType = com.example.data.ProfileMetadata.TYPE_BUSINESS
                         newProfIcon = "business"
                         createProfileModalOpen = true
                     }
@@ -2625,6 +2852,7 @@ fun SettingsScreen(
         ) {
             state.profiles.forEach { prof ->
                 val isActive = prof.id == state.activeProfile.id
+                val isProfBusiness = prof.isBusinessOrWorkWorkspace()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2660,15 +2888,24 @@ fun SettingsScreen(
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = prof.name,
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = c.ink900
+                            )
+                            PocketBadge(
+                                text = if (isProfBusiness) "Business / Work" else "Personal",
+                                tone = if (isProfBusiness) BadgeTone.WARN else BadgeTone.BRAND
+                            )
+                        }
                         Text(
-                            text = prof.name,
-                            fontFamily = SoraFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = c.ink900
-                        )
-                        Text(
-                            text = prof.dbName,
+                            text = if (isProfBusiness) "Staff, Assets & Projects workspace" else "Personal & Family workspace",
                             fontFamily = PlusJakartaFontFamily,
                             fontSize = 11.sp,
                             color = c.ink600
@@ -2850,8 +3087,8 @@ fun SettingsScreen(
         PocketModal(
             open = createProfileModalOpen,
             onClose = { createProfileModalOpen = false },
-            title = "Create New Profile",
-            sub = "Creates an isolated database with default categories and clean starter accounts",
+            title = "Create New Workspace",
+            sub = "Creates an isolated database with clean starter accounts and tailored labels",
             footer = {
                 PocketBtn(
                     text = "Cancel",
@@ -2861,22 +3098,133 @@ fun SettingsScreen(
                 PocketBtn(
                     text = "Create & Switch",
                     variant = BtnVariant.PRIMARY,
+                    testTag = "create_workspace_confirm_button",
                     onClick = {
                         if (newProfName.isBlank()) {
-                            viewModel.showToast("Enter a profile name", com.example.viewmodel.ToastKind.ERROR)
+                            viewModel.showToast("Enter a workspace name", com.example.viewmodel.ToastKind.ERROR)
                         } else {
-                            viewModel.createProfile(newProfName, newProfIcon)
+                            viewModel.createProfile(newProfName, newProfIcon, newProfType)
                             createProfileModalOpen = false
                         }
                     }
                 )
             }
         ) {
-            PocketField(label = "Profile name") {
+            PocketField(
+                label = "Workspace type",
+                hint = if (newProfType == com.example.data.ProfileMetadata.TYPE_BUSINESS) {
+                    "Adapts labels to Staff, Assets & Projects and uses your business name on payment reminders."
+                } else {
+                    "Adapts labels to Family Members and uses your personal name on payment reminders."
+                }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val isPersonalSel = newProfType == com.example.data.ProfileMetadata.TYPE_PERSONAL
+                    val isBusinessSel = !isPersonalSel
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isPersonalSel) c.brand50 else c.paper200)
+                            .border(
+                                width = if (isPersonalSel) 1.5.dp else 1.dp,
+                                color = if (isPersonalSel) c.brand600 else c.ink900.copy(alpha = 0.1f),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                newProfType = com.example.data.ProfileMetadata.TYPE_PERSONAL
+                                if (newProfIcon in listOf("business", "store", "work")) {
+                                    newProfIcon = "person"
+                                }
+                            }
+                            .padding(11.dp)
+                            .testTag("create_workspace_type_personal"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = if (isPersonalSel) c.brand700 else c.ink600,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Personal",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = if (isPersonalSel) c.brand700 else c.ink900
+                            )
+                        }
+                        Text(
+                            text = "Family Members & personal finances",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 10.5.sp,
+                            color = c.ink600
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isBusinessSel) c.amberGlow.copy(alpha = 0.16f) else c.paper200)
+                            .border(
+                                width = if (isBusinessSel) 1.5.dp else 1.dp,
+                                color = if (isBusinessSel) Color(0xFFB4791B) else c.ink900.copy(alpha = 0.1f),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                newProfType = com.example.data.ProfileMetadata.TYPE_BUSINESS
+                                if (newProfIcon in listOf("person", "home", "family")) {
+                                    newProfIcon = "business"
+                                }
+                            }
+                            .padding(11.dp)
+                            .testTag("create_workspace_type_business"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Storefront,
+                                contentDescription = null,
+                                tint = if (isBusinessSel) Color(0xFFB4791B) else c.ink600,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Business / Work",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = if (isBusinessSel) Color(0xFF925E10) else c.ink900
+                            )
+                        }
+                        Text(
+                            text = "Staff, Assets & Projects ledger",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 10.5.sp,
+                            color = c.ink600
+                        )
+                    }
+                }
+            }
+            PocketField(label = "Workspace name") {
                 PocketInput(
                     value = newProfName,
                     onValueChange = { newProfName = it },
-                    placeholder = "e.g. Business, Family, Store",
+                    placeholder = if (newProfType == com.example.data.ProfileMetadata.TYPE_BUSINESS) {
+                        "e.g. Giri Electronics, Main Shop, Site Work"
+                    } else {
+                        "e.g. Home Budget, Family, Personal"
+                    },
                     capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
                 )
             }
@@ -2924,8 +3272,8 @@ fun SettingsScreen(
         PocketModal(
             open = editingProfile != null,
             onClose = { editingProfile = null },
-            title = "Edit Profile",
-            sub = "Update the workspace name or icon",
+            title = "Edit Workspace",
+            sub = "Update workspace type, name, or icon",
             footer = {
                 PocketBtn(
                     text = "Cancel",
@@ -2935,13 +3283,14 @@ fun SettingsScreen(
                 PocketBtn(
                     text = "Save Changes",
                     variant = BtnVariant.PRIMARY,
+                    testTag = "edit_workspace_confirm_button",
                     onClick = {
                         val target = editingProfile
                         if (target != null) {
                             if (editProfName.isBlank()) {
-                                viewModel.showToast("Enter a profile name", com.example.viewmodel.ToastKind.ERROR)
+                                viewModel.showToast("Enter a workspace name", com.example.viewmodel.ToastKind.ERROR)
                             } else {
-                                viewModel.renameProfile(target.id, editProfName, editProfIcon)
+                                viewModel.renameProfile(target.id, editProfName, editProfIcon, editProfType)
                                 editingProfile = null
                             }
                         }
@@ -2949,7 +3298,113 @@ fun SettingsScreen(
                 )
             }
         ) {
-            PocketField(label = "Profile name") {
+            PocketField(
+                label = "Workspace type",
+                hint = if (editProfType == com.example.data.ProfileMetadata.TYPE_BUSINESS) {
+                    "Uses Staff, Assets & Projects labels and Business/Shop sender identity."
+                } else {
+                    "Uses Family Members labels and Personal sender identity."
+                }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val isPersonalSel = editProfType == com.example.data.ProfileMetadata.TYPE_PERSONAL
+                    val isBusinessSel = !isPersonalSel
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isPersonalSel) c.brand50 else c.paper200)
+                            .border(
+                                width = if (isPersonalSel) 1.5.dp else 1.dp,
+                                color = if (isPersonalSel) c.brand600 else c.ink900.copy(alpha = 0.1f),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                editProfType = com.example.data.ProfileMetadata.TYPE_PERSONAL
+                                if (editProfIcon in listOf("business", "store", "work")) {
+                                    editProfIcon = "person"
+                                }
+                            }
+                            .padding(11.dp)
+                            .testTag("edit_workspace_type_personal"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Person,
+                                contentDescription = null,
+                                tint = if (isPersonalSel) c.brand700 else c.ink600,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Personal",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = if (isPersonalSel) c.brand700 else c.ink900
+                            )
+                        }
+                        Text(
+                            text = "Family Members",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 10.5.sp,
+                            color = c.ink600
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isBusinessSel) c.amberGlow.copy(alpha = 0.16f) else c.paper200)
+                            .border(
+                                width = if (isBusinessSel) 1.5.dp else 1.dp,
+                                color = if (isBusinessSel) Color(0xFFB4791B) else c.ink900.copy(alpha = 0.1f),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                editProfType = com.example.data.ProfileMetadata.TYPE_BUSINESS
+                                if (editProfIcon in listOf("person", "home", "family")) {
+                                    editProfIcon = "business"
+                                }
+                            }
+                            .padding(11.dp)
+                            .testTag("edit_workspace_type_business"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Storefront,
+                                contentDescription = null,
+                                tint = if (isBusinessSel) Color(0xFFB4791B) else c.ink600,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Business / Work",
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = if (isBusinessSel) Color(0xFF925E10) else c.ink900
+                            )
+                        }
+                        Text(
+                            text = "Staff, Assets & Projects",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 10.5.sp,
+                            color = c.ink600
+                        )
+                    }
+                }
+            }
+            PocketField(label = "Workspace name") {
                 PocketInput(
                     value = editProfName,
                     onValueChange = { editProfName = it },
@@ -2993,6 +3448,125 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+            }
+        }
+
+        // Add / Edit Family Member (Personal) or Staff / Asset / Project (Business) Modal
+        PocketModal(
+            open = familyModalOpen,
+            onClose = { familyModalOpen = false },
+            title = if (isBusinessWorkspace) {
+                if (editingFamilyMember != null) "Edit Staff / Asset / Project" else "Add Staff / Asset / Project"
+            } else {
+                if (editingFamilyMember != null) "Edit Family Member" else "Add Family Member"
+            },
+            sub = if (isBusinessWorkspace) {
+                "Used for staff, asset, or project expenses in '${state.activeProfile.name}'"
+            } else {
+                "Used for member-specific expenses in '${state.activeProfile.name}'"
+            },
+            footer = {
+                PocketBtn(
+                    text = "Cancel",
+                    variant = BtnVariant.GHOST,
+                    onClick = { familyModalOpen = false }
+                )
+                PocketBtn(
+                    text = when {
+                        editingFamilyMember != null -> "Save Changes"
+                        isBusinessWorkspace -> "Add New"
+                        else -> "Add Member"
+                    },
+                    variant = BtnVariant.PRIMARY,
+                    testTag = "confirm_save_family_member_button",
+                    onClick = {
+                        val trimmedName = fmNameInput.trim()
+                        if (trimmedName.isBlank()) {
+                            viewModel.showToast(
+                                if (isBusinessWorkspace) "Please enter a name" else "Please enter a member name",
+                                com.example.viewmodel.ToastKind.ERROR
+                            )
+                            return@PocketBtn
+                        }
+                        val rel = fmRelationInput.trim().ifBlank { "Other" }
+                        val editing = editingFamilyMember
+                        if (editing != null) {
+                            viewModel.updateFamilyMember(editing.id, trimmedName, rel)
+                        } else {
+                            viewModel.addFamilyMember(trimmedName, rel)
+                        }
+                        familyModalOpen = false
+                    }
+                )
+            }
+        ) {
+            PocketField(label = if (isBusinessWorkspace) "Name" else "Member name") {
+                PocketInput(
+                    value = fmNameInput,
+                    onValueChange = { fmNameInput = it },
+                    placeholder = if (isBusinessWorkspace) {
+                        "e.g. Rajesh (Driver), Truck WB-04, Site A"
+                    } else {
+                        "e.g. Wife, Father, Aarav, Mom"
+                    },
+                    capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words,
+                    modifier = Modifier.testTag("family_member_name_input")
+                )
+            }
+            PocketField(
+                label = if (isBusinessWorkspace) "Category / Type" else "Relationship",
+                hint = if (isBusinessWorkspace) {
+                    "Pick a quick type or enter your own"
+                } else {
+                    "Pick a quick relationship or type your own"
+                }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        relationshipPresets.forEach { preset ->
+                            val selected = fmRelationInput.equals(preset, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) c.brand600 else c.paper200.copy(alpha = 0.7f))
+                                    .border(
+                                        1.dp,
+                                        if (selected) c.brand700 else c.ink900.copy(alpha = 0.1f),
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable {
+                                        fmRelationInput = preset
+                                        if (!isBusinessWorkspace && fmNameInput.isBlank() && editingFamilyMember == null && preset != "Other") {
+                                            fmNameInput = preset
+                                        }
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = preset,
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 11.5.sp,
+                                    color = if (selected) Color.White else c.ink800
+                                )
+                            }
+                        }
+                    }
+                    PocketInput(
+                        value = fmRelationInput,
+                        onValueChange = { fmRelationInput = it },
+                        placeholder = if (isBusinessWorkspace) {
+                            "Or type custom type (e.g. Generator, Warehouse)..."
+                        } else {
+                            "Or type custom relationship (e.g. Brother, Grandmother)..."
+                        },
+                        capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words,
+                        modifier = Modifier.testTag("family_member_relationship_input")
+                    )
                 }
             }
         }

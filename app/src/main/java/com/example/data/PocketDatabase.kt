@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.withLock
         AccountEntity::class,
         CategoryEntity::class,
         PersonEntity::class,
+        FamilyMemberEntity::class,
         RecurringPaymentEntity::class,
         TransactionEntity::class,
         BudgetEntity::class,
@@ -39,7 +40,7 @@ import kotlinx.coroutines.sync.withLock
         DetectedPaymentEntity::class,
         AppSettingEntity::class
     ],
-    version = 8,
+    version = 10,
     exportSchema = false
 )
 abstract class PocketDatabase : RoomDatabase() {
@@ -236,6 +237,40 @@ abstract class PocketDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `family_members` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `workspaceId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `relationship` TEXT NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `beneficiaryMemberId` INTEGER")
+            }
+        }
+
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `group_expenses` ADD COLUMN `affectAccountBalance` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `settlements` ADD COLUMN `toParticipantId` INTEGER")
+            }
+        }
+
+        val DEFAULT_FAMILY_MEMBER_SEEDS: List<Pair<String, String>> = listOf(
+            "Myself" to "Myself",
+            "Father" to "Father",
+            "Mother" to "Mother",
+            "Wife" to "Wife",
+            "Son" to "Son",
+            "Daughter" to "Daughter"
+        )
+
         fun getInstance(context: Context): PocketDatabase {
             val activeDbName = ProfileManager.getInstance(context).getActiveProfile().dbName
             return getDatabase(context, activeDbName)
@@ -267,7 +302,9 @@ abstract class PocketDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     .fallbackToDestructiveMigration()
                     .build()
@@ -308,6 +345,7 @@ abstract class PocketDatabase : RoomDatabase() {
             val prefs = context.getSharedPreferences(SEED_PREFS_NAME, Context.MODE_PRIVATE)
             val seededKey = "is_default_seeded_$dbName"
             val cleanV2Key = "clean_categories_v2_$dbName"
+            val familySeededKey = "family_members_seeded_$dbName"
 
             seedMutex.withLock {
                 db.withTransaction {
@@ -337,8 +375,71 @@ abstract class PocketDatabase : RoomDatabase() {
                             prefs.edit().putBoolean(seededKey, true).apply()
                         }
                     }
+
+                    // Seed default family members ONLY for Personal/Family workspaces.
+                    // For Business/Work workspaces, skip family seeding and clean out any untouched default family seeds with zero linked transactions.
+                    val matchingProfile = ProfileManager.getInstance(context)
+                        .getProfiles()
+                        .find { it.dbName == dbName }
+                    val isBusinessWorkspace = matchingProfile?.isBusinessOrWorkWorkspace() == true
+
+                    if (isBusinessWorkspace) {
+                        cleanupUntouchedFamilySeedsIfBusinessInternal(dao)
+                        prefs.edit().putBoolean(familySeededKey, true).apply()
+                    } else if (!prefs.getBoolean(familySeededKey, false)) {
+                        seedDefaultFamilyMembersIfEmpty(dao, workspaceId = dbName)
+                        prefs.edit().putBoolean(familySeededKey, true).apply()
+                    }
                 }
             }
+        }
+
+        suspend fun cleanupUntouchedFamilySeedsForBusiness(
+            context: Context,
+            profile: ProfileMetadata
+        ) {
+            if (!profile.isBusinessOrWorkWorkspace()) return
+            val db = getDatabase(context, profile.dbName)
+            val prefs = context.getSharedPreferences(SEED_PREFS_NAME, Context.MODE_PRIVATE)
+            val familySeededKey = "family_members_seeded_${profile.dbName}"
+            seedMutex.withLock {
+                db.withTransaction {
+                    cleanupUntouchedFamilySeedsIfBusinessInternal(db.pocketDao())
+                    prefs.edit().putBoolean(familySeededKey, true).apply()
+                }
+            }
+        }
+
+        private suspend fun cleanupUntouchedFamilySeedsIfBusinessInternal(dao: PocketDao) {
+            val current = dao.getFamilyMembersList()
+            if (current.isEmpty()) return
+            if (dao.countTransactionsWithBeneficiary() > 0) return
+            val defaultPairs = DEFAULT_FAMILY_MEMBER_SEEDS.toSet()
+            val allUntouchedDefaults = current.size <= defaultPairs.size &&
+                current.all { m ->
+                    m.isActive && (m.name.trim() to m.relationship.trim()) in defaultPairs
+                }
+            if (allUntouchedDefaults) {
+                dao.clearFamilyMembers()
+            }
+        }
+
+        suspend fun seedDefaultFamilyMembersIfEmpty(
+            dao: PocketDao,
+            workspaceId: String = "default"
+        ) {
+            if (dao.getFamilyMembersCount() > 0) return
+            val now = System.currentTimeMillis()
+            val seeds = DEFAULT_FAMILY_MEMBER_SEEDS.mapIndexed { idx, (name, relationship) ->
+                FamilyMemberEntity(
+                    workspaceId = workspaceId,
+                    name = name,
+                    relationship = relationship,
+                    isActive = true,
+                    createdAt = now + idx
+                )
+            }
+            dao.insertFamilyMembers(seeds)
         }
 
         suspend fun seedInitialDataIfEmpty(

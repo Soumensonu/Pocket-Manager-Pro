@@ -21,7 +21,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,30 +53,72 @@ fun QuickAddModal(
     val c = PocketTheme.colors
     val context = LocalContext.current
     val prefillPersonId by viewModel.quickAddPrefillPersonId.collectAsStateWithLifecycle()
+    val editingTx by viewModel.quickAddEditTx.collectAsStateWithLifecycle()
+    val isEditing = editingTx != null
+    val formKey = editingTx?.id ?: -1
 
-    var mode by remember(initialMode) { mutableStateOf(initialMode) }
-    var amount by remember(initialMode) { mutableStateOf("") }
-    var accountId by remember(state.accounts) { mutableStateOf(state.accounts.firstOrNull()?.id) }
-    var toAccountId by remember(state.accounts) {
-        mutableStateOf(state.accounts.drop(1).firstOrNull()?.id ?: state.accounts.firstOrNull()?.id)
+    var mode by remember(initialMode, formKey) { mutableStateOf(initialMode) }
+    var amount by remember(initialMode, formKey) {
+        mutableStateOf(
+            editingTx?.amount?.let { amt ->
+                if (amt % 1.0 == 0.0) amt.toLong().toString() else amt.toString()
+            } ?: ""
+        )
     }
-    var categoryId by remember { mutableStateOf<Int?>(null) }
+    var accountId by remember(state.accounts, formKey) {
+        mutableStateOf(editingTx?.accountId ?: state.accounts.firstOrNull()?.id)
+    }
+    var toAccountId by remember(state.accounts, formKey) {
+        mutableStateOf(
+            editingTx?.toAccountId
+                ?: state.accounts.drop(1).firstOrNull()?.id
+                ?: state.accounts.firstOrNull()?.id
+        )
+    }
+    var categoryId by remember(formKey) { mutableStateOf(editingTx?.categoryId) }
     var goalId by remember(state.goals) { mutableStateOf(state.goals.firstOrNull()?.id) }
-    var personId by remember(prefillPersonId) { mutableStateOf(prefillPersonId) }
-    var party by remember(prefillPersonId) {
-        mutableStateOf(state.people.find { it.id == prefillPersonId }?.name ?: "")
+    var personId by remember(prefillPersonId, formKey) {
+        mutableStateOf(editingTx?.personId ?: prefillPersonId)
     }
-    var note by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf(FormatUtils.todayStr()) }
+    var party by remember(prefillPersonId, formKey) {
+        mutableStateOf(
+            editingTx?.party
+                ?: state.people.find { it.id == prefillPersonId }?.name
+                ?: ""
+        )
+    }
+    var note by remember(formKey) { mutableStateOf(editingTx?.note ?: "") }
+    var date by remember(formKey) { mutableStateOf(editingTx?.date ?: FormatUtils.todayStr()) }
 
-    // Expense scope: "individual" or "split"
-    var expenseScope by remember { mutableStateOf("individual") }
+    // Expense scope: "individual" or "split" (new expense only)
+    var expenseScope by remember(formKey) { mutableStateOf("individual") }
     var selectedGroupId by remember(state.groups) { mutableStateOf(state.groups.firstOrNull()?.id) }
     val activeGroup = state.groups.find { it.id == selectedGroupId }
     var paidByParticipantId by remember(activeGroup) {
         mutableStateOf(
             activeGroup?.participants?.find { it.isSelf }?.id
                 ?: activeGroup?.participants?.firstOrNull()?.id
+        )
+    }
+    var splitAffectAccountBalance by remember(formKey) { mutableStateOf(true) }
+    val isSplitExpenseMode = !isEditing && mode == QuickMode.EXPENSE && expenseScope == "split"
+    val selectedSplitPayer = activeGroup?.participants?.find { it.id == paidByParticipantId }
+        ?: activeGroup?.participants?.find { it.isSelf }
+    val isSplitPayerSelf = selectedSplitPayer?.isSelf ?: true
+
+    // Workspace-aware Expense Allocation ("general" by default, or "member")
+    val isBusinessWorkspace = state.activeProfile.isBusinessOrWorkWorkspace()
+    val activeFamilyMembers = remember(state.familyMembers) {
+        state.familyMembers.filter { it.isActive }
+    }
+    var expenseForMode by remember(formKey) {
+        mutableStateOf(
+            if (editingTx?.type == "expense" && editingTx?.beneficiaryMemberId != null) "member" else "general"
+        )
+    }
+    var beneficiaryMemberId by remember(formKey) {
+        mutableStateOf<Int?>(
+            if (editingTx?.type == "expense") editingTx?.beneficiaryMemberId else null
         )
     }
 
@@ -139,8 +183,16 @@ fun QuickAddModal(
     PocketModal(
         open = open,
         onClose = onClose,
-        title = "New entry",
-        sub = "Record income, individual or group split expense, transfer, or goal deposit",
+        title = if (isEditing) "Edit entry" else "New entry",
+        sub = if (isEditing) {
+            if (isBusinessWorkspace) {
+                "Update amount, source account, category, or allocation"
+            } else {
+                "Update amount, source account, category, or beneficiary member"
+            }
+        } else {
+            "Record income, individual or group split expense, transfer, or goal deposit"
+        },
         footer = {
             PocketBtn(
                 text = "Cancel",
@@ -148,7 +200,11 @@ fun QuickAddModal(
                 onClick = onClose
             )
             PocketBtn(
-                text = if (mode == QuickMode.EXPENSE && expenseScope == "split") "Save & Split" else "Save entry",
+                text = when {
+                    isEditing -> "Save changes"
+                    mode == QuickMode.EXPENSE && expenseScope == "split" -> "Save & Split"
+                    else -> "Save entry"
+                },
                 testTag = "quick_add_save_button",
                 onClick = {
                     if (!isValidYmdDate(date)) {
@@ -156,7 +212,7 @@ fun QuickAddModal(
                         return@PocketBtn
                     }
                     val amt = amount.toDoubleOrNull() ?: 0.0
-                    if (mode == QuickMode.GOAL) {
+                    if (!isEditing && mode == QuickMode.GOAL) {
                         val gId = goalId
                         if (gId == null) {
                             viewModel.showToast("Pick a goal first", ToastKind.ERROR)
@@ -178,25 +234,62 @@ fun QuickAddModal(
                             QuickMode.TRANSFER -> "transfer"
                             else -> "expense"
                         }
-                        val useSplitGroup = if (mode == QuickMode.EXPENSE && expenseScope == "split") selectedGroupId else null
-                        if (mode == QuickMode.EXPENSE && expenseScope == "split" && useSplitGroup == null) {
+                        val useSplitGroup = if (!isEditing && mode == QuickMode.EXPENSE && expenseScope == "split") selectedGroupId else null
+                        if (!isEditing && mode == QuickMode.EXPENSE && expenseScope == "split" && useSplitGroup == null) {
                             viewModel.showToast("Create or select a split group first", ToastKind.ERROR)
                             return@PocketBtn
                         }
-                        viewModel.addTransaction(
-                            type = txType,
-                            amount = amt,
-                            accountId = accountId,
-                            toAccountId = toAccountId,
-                            categoryId = categoryId,
-                            personId = personId,
-                            party = party,
-                            note = note,
-                            date = date,
-                            splitGroupId = useSplitGroup,
-                            splitPaidByParticipantId = paidByParticipantId,
-                            onSuccess = onClose
-                        )
+                        val isIndividualExpense = txType == "expense" && useSplitGroup == null
+                        if (isIndividualExpense && expenseForMode == "member" && beneficiaryMemberId == null) {
+                            viewModel.showToast(
+                                if (isBusinessWorkspace) {
+                                    "Please select a person, asset, or project"
+                                } else {
+                                    "Please select who this expense is for"
+                                },
+                                ToastKind.ERROR
+                            )
+                            return@PocketBtn
+                        }
+                        val resolvedBeneficiaryId = if (isIndividualExpense && expenseForMode == "member") {
+                            beneficiaryMemberId
+                        } else {
+                            null
+                        }
+                        val targetEdit = editingTx
+                        if (targetEdit != null) {
+                            viewModel.updateTransaction(
+                                txId = targetEdit.id,
+                                type = txType,
+                                amount = amt,
+                                accountId = accountId,
+                                toAccountId = toAccountId,
+                                categoryId = categoryId,
+                                personId = personId,
+                                party = party,
+                                note = note,
+                                date = date,
+                                beneficiaryMemberId = resolvedBeneficiaryId,
+                                onSuccess = onClose
+                            )
+                        } else {
+                            viewModel.addTransaction(
+                                type = txType,
+                                amount = amt,
+                                accountId = if (isSplitExpenseMode && (!isSplitPayerSelf || !splitAffectAccountBalance)) null else accountId,
+                                toAccountId = toAccountId,
+                                categoryId = categoryId,
+                                personId = personId,
+                                party = party,
+                                note = note,
+                                date = date,
+                                splitGroupId = useSplitGroup,
+                                splitPaidByParticipantId = paidByParticipantId,
+                                splitAffectAccountBalance = isSplitPayerSelf && splitAffectAccountBalance,
+                                beneficiaryMemberId = resolvedBeneficiaryId,
+                                onSuccess = onClose
+                            )
+                        }
                     }
                 }
             )
@@ -285,31 +378,154 @@ fun QuickAddModal(
 
         SegmentedControl(
             value = mode,
-            onChange = { mode = it; categoryId = null },
-            options = listOf(
-                SegmentOption(QuickMode.EXPENSE, "Expense"),
-                SegmentOption(QuickMode.INCOME, "Income"),
-                SegmentOption(QuickMode.TRANSFER, "Transfer"),
-                SegmentOption(QuickMode.GOAL, "Goal deposit")
-            ),
+            onChange = { nextMode ->
+                mode = nextMode
+                categoryId = null
+                if (nextMode != QuickMode.EXPENSE) {
+                    expenseForMode = "general"
+                    beneficiaryMemberId = null
+                }
+            },
+            options = if (isEditing) {
+                listOf(
+                    SegmentOption(QuickMode.EXPENSE, "Expense"),
+                    SegmentOption(QuickMode.INCOME, "Income"),
+                    SegmentOption(QuickMode.TRANSFER, "Transfer")
+                )
+            } else {
+                listOf(
+                    SegmentOption(QuickMode.EXPENSE, "Expense"),
+                    SegmentOption(QuickMode.INCOME, "Income"),
+                    SegmentOption(QuickMode.TRANSFER, "Transfer"),
+                    SegmentOption(QuickMode.GOAL, "Goal deposit")
+                )
+            },
             modifier = Modifier.fillMaxWidth()
         )
 
-        // Individual vs Split with Group toggle when mode == EXPENSE
-        if (mode == QuickMode.EXPENSE) {
+        // Individual vs Split with Group toggle when mode == EXPENSE (new entries)
+        if (!isEditing && mode == QuickMode.EXPENSE) {
             PocketField(
                 label = "Expense type",
                 hint = if (expenseScope == "split") "Shares equally across group members" else "Personal ledger expense"
             ) {
                 SegmentedControl(
                     value = expenseScope,
-                    onChange = { expenseScope = it },
+                    onChange = { nextScope ->
+                        expenseScope = nextScope
+                        if (nextScope == "split") {
+                            expenseForMode = "general"
+                            beneficiaryMemberId = null
+                        }
+                    },
                     options = listOf(
                         SegmentOption("individual", "Individual Expense"),
                         SegmentOption("split", "Split with Group (${state.groups.size})")
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+
+        // General Expense vs Member-specific / Specific Person, Asset, or Project Allocation (Expense transactions only)
+        if (mode == QuickMode.EXPENSE && expenseScope == "individual") {
+            PocketField(
+                label = "Expense for",
+                hint = if (expenseForMode == "member") {
+                    if (isBusinessWorkspace) {
+                        "Tracked for a specific staff member, asset, or project (separate from Paid By account)"
+                    } else {
+                        "Tracked specifically for one family member (separate from Paid By account)"
+                    }
+                } else {
+                    if (isBusinessWorkspace) {
+                        "General business overhead (rent, utilities, office supplies)"
+                    } else {
+                        "Household / collective expense (groceries, rent, electricity)"
+                    }
+                }
+            ) {
+                SegmentedControl(
+                    value = expenseForMode,
+                    onChange = { nextAlloc ->
+                        expenseForMode = nextAlloc
+                        if (nextAlloc == "general") {
+                            beneficiaryMemberId = null
+                        } else if (beneficiaryMemberId == null) {
+                            beneficiaryMemberId = activeFamilyMembers.firstOrNull()?.id
+                        }
+                    },
+                    options = listOf(
+                        SegmentOption("general", "General Expense"),
+                        SegmentOption(
+                            "member",
+                            if (isBusinessWorkspace) "Specific Person / Asset / Project" else "Member-specific"
+                        )
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("expense_allocation_selector")
+                )
+            }
+
+            if (expenseForMode == "member") {
+                val memberDropdownOptions = remember(activeFamilyMembers, state.familyMembers, beneficiaryMemberId) {
+                    val opts = activeFamilyMembers.map { m ->
+                        val label = if (m.relationship.equals(m.name, ignoreCase = true)) {
+                            m.name
+                        } else {
+                            "${m.name} (${m.relationship})"
+                        }
+                        SelectOption<Int?>(m.id, label)
+                    }.toMutableList()
+                    val selectedId = beneficiaryMemberId
+                    if (selectedId != null && activeFamilyMembers.none { it.id == selectedId }) {
+                        state.familyMembers.find { it.id == selectedId }?.let { inactive ->
+                            opts.add(0, SelectOption<Int?>(inactive.id, "${inactive.name} (Inactive)"))
+                        }
+                    }
+                    opts
+                }
+                PocketField(
+                    label = "Expense For *",
+                    hint = if (isBusinessWorkspace) {
+                        "Choose the staff member, asset, or project"
+                    } else {
+                        "Choose the beneficiary family member"
+                    }
+                ) {
+                    CustomizableDropdownField(
+                        value = beneficiaryMemberId,
+                        onValueChange = { beneficiaryMemberId = it },
+                        options = memberDropdownOptions,
+                        placeholder = if (isBusinessWorkspace) "Select staff, asset, or project" else "Select family member",
+                        addActionLabel = if (isBusinessWorkspace) "+ Add New" else "+ Add Member",
+                        addDialogTitle = if (isBusinessWorkspace) "Add Staff / Asset / Project" else "Add Family Member",
+                        addDialogSubtitle = "Saved to this workspace and selected for this expense",
+                        addInputLabel = if (isBusinessWorkspace) "Name" else "Member Name",
+                        addInputPlaceholder = if (isBusinessWorkspace) {
+                            "e.g. Rajesh (Driver), Truck WB-04, Site A"
+                        } else {
+                            "e.g. Wife, Father, Aarav"
+                        },
+                        secondaryInputLabel = if (isBusinessWorkspace) "Type (optional)" else "Relationship (optional)",
+                        secondaryInputPlaceholder = if (isBusinessWorkspace) {
+                            "e.g. Staff / Employee, Vehicle, Machine, Project"
+                        } else {
+                            "e.g. Wife, Son, Father, Mother, Other"
+                        },
+                        secondaryKeyboardType = KeyboardType.Text,
+                        onAddCustom = { memberName, rel ->
+                            viewModel.addFamilyMember(
+                                name = memberName,
+                                relationship = rel.ifBlank { "Other" }
+                            ) { newId ->
+                                beneficiaryMemberId = newId
+                            }
+                        },
+                        testTag = "expense_for_member_dropdown"
+                    )
+                }
             }
         }
 
@@ -437,6 +653,59 @@ fun QuickAddModal(
                                 testTag = "quick_add_split_paid_by_dropdown"
                             )
                         }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        if (isSplitPayerSelf) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(c.brand600.copy(alpha = 0.08f))
+                                    .border(1.dp, c.brand600.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Affect Account Balance",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp,
+                                        color = c.ink900
+                                    )
+                                    Text(
+                                        text = if (splitAffectAccountBalance) "Deducts from your selected account" else "Tracks split only — accounts untouched",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 10.5.sp,
+                                        color = c.ink600
+                                    )
+                                }
+                                androidx.compose.material3.Switch(
+                                    checked = splitAffectAccountBalance,
+                                    onCheckedChange = { splitAffectAccountBalance = it },
+                                    modifier = Modifier.testTag("quick_add_split_affect_account_switch")
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFFB4791B).copy(alpha = 0.12f))
+                                    .border(1.dp, Color(0xFFB4791B).copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Paid externally by ${selectedSplitPayer?.name ?: "member"} — your account balances will not be affected.",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.5.sp,
+                                    color = c.ink900
+                                )
+                            }
+                        }
                         val amtVal = amount.toDoubleOrNull() ?: 0.0
                         if (amtVal > 0) {
                             val perHead = amtVal / max(1, activeGroup.participants.size)
@@ -475,13 +744,21 @@ fun QuickAddModal(
                 )
             }
         } else {
-            PocketField(label = if (mode == QuickMode.TRANSFER) "From account" else "Account") {
-                PocketSelect(
-                    value = accountId,
-                    onValueChange = { accountId = it },
-                    options = state.accounts.map { SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") },
-                    placeholder = "Choose an account"
-                )
+            if (!isSplitExpenseMode || (isSplitPayerSelf && splitAffectAccountBalance)) {
+                PocketField(
+                    label = when (mode) {
+                        QuickMode.TRANSFER -> "From account"
+                        QuickMode.EXPENSE -> if (isSplitExpenseMode) "Paid From Account" else "Paid by (Source Account)"
+                        else -> "Account"
+                    }
+                ) {
+                    PocketSelect(
+                        value = accountId,
+                        onValueChange = { accountId = it },
+                        options = state.accounts.map { SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") },
+                        placeholder = "Choose an account"
+                    )
+                }
             }
             if (mode == QuickMode.TRANSFER) {
                 PocketField(label = "To account") {
