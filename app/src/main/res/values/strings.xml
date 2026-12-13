@@ -17,4 +17,14 @@
     <string name="nav_categories">Categories</string>
     <string name="nav_settings">Settings</string>
     <string name="quick_add">New entry</string>
+
+    <!-- Home Screen Widgets -->
+    <string name="widget_quick_pulse_label">Quick Action &amp; Today\'s Pulse</string>
+    <string name="widget_quick_pulse_desc">Active workspace balance, today\'s income &amp; expense, Pending SMS badge, and 1-tap Expense, Income, Split &amp; Note shortcuts.</string>
+    <string name="widget_split_dues_label">Split &amp; Share + Upcoming Dues</string>
+    <string name="widget_split_dues_desc">Live Split &amp; Share You Get Back vs. You Owe net totals plus your next upcoming dues and reminders.</string>
+    <string name="widget_checklist_label">Live Interactive Checklist</string>
+    <string name="widget_checklist_desc">View and check off your active checklist items directly from the home screen without opening the app.</string>
+    <string name="widget_pinned_note_label">Pinned Quick Note</string>
+    <string name="widget_pinned_note_desc">Keep your latest pinned or recent note visible on your home screen in a dark-emerald sticky card.</string>
 </resources>

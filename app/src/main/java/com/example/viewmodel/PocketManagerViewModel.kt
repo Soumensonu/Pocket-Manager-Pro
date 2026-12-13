@@ -15,6 +15,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.InvalidationTracker
 import com.example.data.*
 import com.example.domain.*
+import com.example.widget.PocketWidgetUpdater
+import com.example.widget.WidgetContract
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -223,6 +225,15 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _quickAddMode = MutableStateFlow(QuickMode.EXPENSE)
     val quickAddMode: StateFlow<QuickMode> = _quickAddMode.asStateFlow()
 
+    private val _quickAddInitialScope = MutableStateFlow("individual")
+    val quickAddInitialScope: StateFlow<String> = _quickAddInitialScope.asStateFlow()
+
+    private val _pendingOpenAddNoteModal = MutableStateFlow(false)
+    val pendingOpenAddNoteModal: StateFlow<Boolean> = _pendingOpenAddNoteModal.asStateFlow()
+
+    private val _pendingWidgetAction = MutableStateFlow<String?>(null)
+    val pendingWidgetAction: StateFlow<String?> = _pendingWidgetAction.asStateFlow()
+
     private val _quickAddPrefillPersonId = MutableStateFlow<Int?>(null)
     val quickAddPrefillPersonId: StateFlow<Int?> = _quickAddPrefillPersonId.asStateFlow()
 
@@ -312,10 +323,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             "group_participants", "group_expenses", "settlements",
             "debts", "debt_payments", "sms_logs", "goals",
             "goal_transactions", "reminders", "todos", "notes",
-            "checklists", "checklist_items", "app_settings"
+            "checklists", "checklist_items", "detected_payments", "app_settings"
         )
         val observer = object : InvalidationTracker.Observer(watchedTables) {
             override fun onInvalidated(tables: Set<String>) {
+                PocketWidgetUpdater.refreshAllWidgets(appCtx)
                 onLocalDatabaseMutated(profile.id)
             }
         }
@@ -900,6 +912,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         if (switched != null) {
             _profiles.value = profileManager.getProfiles()
             _activeProfile.value = switched
+            PocketWidgetUpdater.refreshAllWidgets(getApplication())
             showToast("Switched to ${switched.name} profile")
         }
     }
@@ -915,6 +928,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         if (deleted) {
             _profiles.value = profileManager.getProfiles()
             _activeProfile.value = profileManager.getActiveProfile()
+            PocketWidgetUpdater.refreshAllWidgets(getApplication())
             showToast("$targetName deleted")
         }
     }
@@ -961,15 +975,21 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun openQuickAdd(mode: QuickMode = QuickMode.EXPENSE, prefillPersonId: Int? = null) {
+    fun openQuickAdd(
+        mode: QuickMode = QuickMode.EXPENSE,
+        prefillPersonId: Int? = null,
+        initialScope: String = "individual"
+    ) {
         _quickAddEditTx.value = null
         _quickAddMode.value = mode
+        _quickAddInitialScope.value = if (mode == QuickMode.EXPENSE && initialScope == "split") "split" else "individual"
         _quickAddPrefillPersonId.value = prefillPersonId
         _quickAddOpen.value = true
     }
 
     fun openEditTransaction(tx: TxRow) {
         _quickAddPrefillPersonId.value = null
+        _quickAddInitialScope.value = "individual"
         _quickAddEditTx.value = tx
         _quickAddMode.value = when (tx.type) {
             "income" -> QuickMode.INCOME
@@ -981,8 +1001,69 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     fun closeQuickAdd() {
         _quickAddOpen.value = false
+        _quickAddInitialScope.value = "individual"
         _quickAddPrefillPersonId.value = null
         _quickAddEditTx.value = null
+    }
+
+    fun handleWidgetAction(action: String?) {
+        val clean = action?.trim().orEmpty()
+        if (clean.isBlank()) return
+        _pendingWidgetAction.value = clean
+        if (!uiState.value.loading && _isAppUnlocked.value && _userAuth.value.isRegistered) {
+            executePendingWidgetActionIfReady()
+        }
+    }
+
+    fun executePendingWidgetActionIfReady() {
+        val action = _pendingWidgetAction.value ?: return
+        _pendingWidgetAction.value = null
+        when (action) {
+            WidgetContract.ACTION_ADD_EXPENSE -> {
+                openQuickAdd(QuickMode.EXPENSE, initialScope = "individual")
+            }
+            WidgetContract.ACTION_ADD_INCOME -> {
+                openQuickAdd(QuickMode.INCOME)
+            }
+            WidgetContract.ACTION_ADD_SPLIT -> {
+                if (uiState.value.groups.isNotEmpty()) {
+                    openQuickAdd(QuickMode.EXPENSE, initialScope = "split")
+                } else {
+                    navigateTo(AppScreen.SPLIT)
+                    showToast("Create a split group first to add a split expense", ToastKind.INFO)
+                }
+            }
+            WidgetContract.ACTION_ADD_NOTE -> {
+                navigateTo(AppScreen.NOTES)
+                _pendingOpenAddNoteModal.value = true
+            }
+            WidgetContract.ACTION_OPEN_SPLIT -> {
+                navigateTo(AppScreen.SPLIT)
+            }
+            WidgetContract.ACTION_OPEN_DEBTS -> {
+                navigateTo(AppScreen.DEBTS)
+            }
+            WidgetContract.ACTION_OPEN_CHECKLISTS -> {
+                navigateTo(AppScreen.CHECKLISTS)
+            }
+            WidgetContract.ACTION_OPEN_NOTES -> {
+                navigateTo(AppScreen.NOTES)
+            }
+            WidgetContract.ACTION_OPEN_SMS_REVIEW -> {
+                navigateTo(AppScreen.DASHBOARD)
+                val firstPending = uiState.value.detectedPayments.firstOrNull()
+                if (firstPending != null) {
+                    openSmsReviewWizard(firstPending)
+                }
+            }
+            WidgetContract.ACTION_OPEN_DASHBOARD -> {
+                navigateTo(AppScreen.DASHBOARD)
+            }
+        }
+    }
+
+    fun consumePendingOpenAddNoteModal() {
+        _pendingOpenAddNoteModal.value = false
     }
 
     fun openGlobalSearch() {
@@ -1730,6 +1811,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 )
                 // Remove from active queue permanently without duplicating
                 dao.updateDetectedPayment(detected.copy(isImported = true))
+                PocketWidgetUpdater.refreshAllWidgets(getApplication())
                 if (targetProfile.id == _activeProfile.value.id) {
                     onLocalDatabaseMutated(targetProfile.id)
                 } else {
@@ -1763,6 +1845,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     fun declineDetectedPayment(detected: DetectedPaymentEntity) {
         viewModelScope.launch {
             dao.updateDetectedPayment(detected.copy(isDismissed = true))
+            PocketWidgetUpdater.refreshAllWidgets(getApplication())
             if (_processingSmsPayment.value?.id == detected.id) {
                 _processingSmsPayment.value = null
                 _smsWizardContext.value = null
@@ -1815,6 +1898,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     receivedAt = System.currentTimeMillis()
                 )
             )
+            PocketWidgetUpdater.refreshAllWidgets(getApplication())
             showToast("Queued ${MemberExpenseReportEngine.formatMinorUnits(exactPaise)} for review — tap Approve & Process to save!")
         }
     }

@@ -53,6 +53,7 @@ fun QuickAddModal(
     val c = PocketTheme.colors
     val context = LocalContext.current
     val prefillPersonId by viewModel.quickAddPrefillPersonId.collectAsStateWithLifecycle()
+    val initialScope by viewModel.quickAddInitialScope.collectAsStateWithLifecycle()
     val editingTx by viewModel.quickAddEditTx.collectAsStateWithLifecycle()
     val isEditing = editingTx != null
     val formKey = editingTx?.id ?: -1
@@ -91,7 +92,9 @@ fun QuickAddModal(
     var date by remember(formKey) { mutableStateOf(editingTx?.date ?: FormatUtils.todayStr()) }
 
     // Expense scope: "individual" or "split" (new expense only)
-    var expenseScope by remember(formKey) { mutableStateOf("individual") }
+    var expenseScope by remember(formKey, initialScope) {
+        mutableStateOf(if (!isEditing && initialMode == QuickMode.EXPENSE) initialScope else "individual")
+    }
     var selectedGroupId by remember(state.groups) { mutableStateOf(state.groups.firstOrNull()?.id) }
     val activeGroup = state.groups.find { it.id == selectedGroupId }
     var paidByParticipantId by remember(activeGroup) {

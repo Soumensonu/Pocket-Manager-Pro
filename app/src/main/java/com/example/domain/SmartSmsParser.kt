@@ -16,6 +16,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.data.DetectedPaymentEntity
 import com.example.data.PocketDatabase
+import com.example.widget.PocketWidgetUpdater
 import com.example.data.TransactionEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -577,6 +578,7 @@ object AutoPaymentIngestionManager {
                             date = exactDate,
                             now = now
                         )
+                        PocketWidgetUpdater.refreshAllWidgets(appCtx)
                     }
                 }
             } catch (_: Exception) {

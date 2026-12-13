@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -55,6 +56,7 @@ import com.example.ui.components.*
 import com.example.ui.screens.*
 import com.example.ui.theme.*
 import com.example.viewmodel.*
+import com.example.widget.WidgetContract
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -62,6 +64,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleWidgetLaunchIntent(intent)
         enableEdgeToEdge()
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -94,6 +97,20 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWidgetLaunchIntent(intent)
+    }
+
+    private fun handleWidgetLaunchIntent(launchIntent: Intent?) {
+        val action = launchIntent?.getStringExtra(WidgetContract.EXTRA_WIDGET_ACTION)
+        if (!action.isNullOrBlank()) {
+            launchIntent.removeExtra(WidgetContract.EXTRA_WIDGET_ACTION)
+            viewModel.handleWidgetAction(action)
         }
     }
 
@@ -165,9 +182,17 @@ fun PocketManagerShell(
         }
     }
 
+    val pendingWidgetAction by viewModel.pendingWidgetAction.collectAsStateWithLifecycle()
+
     LaunchedEffect(Unit) {
         GitHubUpdateManager.checkForUpdatesOnStartup(context)
         viewModel.onAppForegrounded(context)
+    }
+
+    LaunchedEffect(pendingWidgetAction, state.loading) {
+        if (!state.loading && pendingWidgetAction != null) {
+            viewModel.executePendingWidgetActionIfReady()
+        }
     }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)

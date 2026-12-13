@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.NoteEntity
 import com.example.data.ReminderEntity
 import com.example.data.TodoEntity
@@ -685,6 +686,20 @@ fun NotesScreen(
     var tagsInput by remember { mutableStateOf("") }
     var color by remember { mutableStateOf("#ffffff") }
     var isPinned by remember { mutableStateOf(false) }
+
+    val pendingOpenAddNote by viewModel.pendingOpenAddNoteModal.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingOpenAddNote) {
+        if (pendingOpenAddNote) {
+            editId = null
+            title = ""
+            content = ""
+            tagsInput = ""
+            color = "#ffffff"
+            isPinned = false
+            modalOpen = true
+            viewModel.consumePendingOpenAddNoteModal()
+        }
+    }
 
     val allTags = remember(state.notes) {
         state.notes.flatMap { it.tags }.distinct().sorted()
