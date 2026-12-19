@@ -38,6 +38,11 @@ import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.ClientProjectController
 import com.example.viewmodel.PocketManagerViewModel
+import com.example.viewmodel.requestDeleteClient
+import com.example.viewmodel.requestDeleteProject
+import com.example.viewmodel.requestDeleteProjectExpense
+import com.example.viewmodel.requestDeleteProjectPartner
+import com.example.viewmodel.requestDeleteProjectPayment
 
 private val CpEmeraldBg = Color(0xFF0B1A16)
 private val CpEmeraldCard = Color(0xFF102620)
@@ -79,6 +84,7 @@ fun ClientProjectsScreen(
             summary = selectedProjectSummary,
             state = state,
             controller = controller,
+            viewModel = viewModel,
             onBack = { controller.selectedProjectId.value = null },
             onEditProject = {
                 editingProject = selectedProjectSummary.project
@@ -97,7 +103,7 @@ fun ClientProjectsScreen(
                 editingClient = selectedClientRollup.client
                 showClientModal = true
             },
-            onDeleteClient = { controller.deleteClient(selectedClientRollup.client.id) },
+            onDeleteClient = { viewModel.requestDeleteClient(selectedClientRollup.client.id) },
             onAddProject = {
                 editingProject = null
                 presetClientId = selectedClientRollup.client.id
@@ -442,6 +448,7 @@ private fun ProjectDetailView(
     summary: ProjectFinancialSummary,
     state: AppUiState,
     controller: ClientProjectController,
+    viewModel: PocketManagerViewModel,
     onBack: () -> Unit,
     onEditProject: () -> Unit
 ) {
@@ -450,7 +457,6 @@ private fun ProjectDetailView(
     var showAddExpense by remember { mutableStateOf(false) }
     var showPartnerModal by remember { mutableStateOf(false) }
     var editingPartner by remember { mutableStateOf<ProjectPartnerEntity?>(null) }
-    var confirmDeleteProject by remember { mutableStateOf(false) }
 
     val accountNameMap = remember(state.accounts) { state.accounts.associate { it.id to it.name } }
     val partnerNameMap = remember(summary.partners) { summary.partners.associate { it.id to it.name } }
@@ -488,7 +494,7 @@ private fun ProjectDetailView(
             IconButton(onClick = onEditProject) {
                 Icon(Icons.Default.Edit, contentDescription = "Edit project", tint = CpMint)
             }
-            IconButton(onClick = { confirmDeleteProject = true }) {
+            IconButton(onClick = { viewModel.requestDeleteProject(p.id) }) {
                 Icon(Icons.Default.Delete, contentDescription = "Delete project", tint = CpCoral)
             }
         }
@@ -576,7 +582,7 @@ private fun ProjectDetailView(
                             fontSize = 13.sp,
                             color = if (isRefund) CpCoral else CpMint
                         )
-                        IconButton(onClick = { controller.deletePayment(pay.id) }) {
+                        IconButton(onClick = { viewModel.requestDeleteProjectPayment(pay.id, p.title) }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete payment", tint = CpCoral.copy(alpha = 0.85f), modifier = Modifier.size(16.dp))
                         }
                     }
@@ -633,7 +639,7 @@ private fun ProjectDetailView(
                             fontSize = 13.sp,
                             color = if (isRecov) CpAmber else CpCoral
                         )
-                        IconButton(onClick = { controller.deleteExpense(exp.id) }) {
+                        IconButton(onClick = { viewModel.requestDeleteProjectExpense(exp.id, p.title) }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete expense", tint = CpCoral.copy(alpha = 0.85f), modifier = Modifier.size(16.dp))
                         }
                     }
@@ -713,7 +719,7 @@ private fun ProjectDetailView(
                                 Icon(Icons.Default.Edit, contentDescription = "Edit partner", tint = CpMint, modifier = Modifier.size(16.dp))
                             }
                             if (!line.partner.isSelf || summary.partners.size > 1) {
-                                IconButton(onClick = { controller.deletePartner(line.partner.id) }) {
+                                IconButton(onClick = { viewModel.requestDeleteProjectPartner(line.partner.id, p.title) }) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete partner", tint = CpCoral, modifier = Modifier.size(16.dp))
                                 }
                             }
@@ -764,30 +770,6 @@ private fun ProjectDetailView(
                 controller.savePartner(editingPartner?.id, p.id, name, phone, shareBps, isSelf) {
                     showPartnerModal = false
                     editingPartner = null
-                }
-            }
-        )
-    }
-
-    if (confirmDeleteProject) {
-        AlertDialog(
-            onDismissRequest = { confirmDeleteProject = false },
-            containerColor = CpEmeraldBg,
-            titleContentColor = Color.White,
-            textContentColor = Color.White,
-            title = { Text("Delete Project?", fontFamily = SoraFontFamily, fontWeight = FontWeight.Bold) },
-            text = { Text("Deletes \"${p.title}\" and all its payments, expenses, and partner records.", color = CpAmber) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDeleteProject = false
-                    controller.deleteProject(p.id)
-                }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Delete", color = CpCoral, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteProject = false }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Cancel", color = CpMintSoft)
                 }
             }
         )

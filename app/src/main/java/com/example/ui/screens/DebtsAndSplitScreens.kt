@@ -52,8 +52,14 @@ import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.PocketTheme
 import com.example.ui.theme.SoraFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
+import com.example.viewmodel.requestDeleteDebt
+import com.example.viewmodel.requestDeleteDebtPayment
+import com.example.viewmodel.requestDeleteGroupExpense
+import com.example.viewmodel.requestDeleteSettlement
+import com.example.viewmodel.requestDeleteSplitGroup
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -159,7 +165,7 @@ fun DebtsScreen(
     var smsDraftOverride by remember { mutableStateOf<ReminderDraftContext?>(null) }
     var settledPromptDebt by remember { mutableStateOf<Pair<DebtDetail, ReminderDraftContext>?>(null) }
     var expandedId by remember { mutableStateOf<Int?>(null) }
-    var confirmDeletePayment by remember { mutableStateOf<Pair<Int, DebtPaymentDetail>?>(null) }
+    val searchOpenDebtId by viewModel.searchOpenDebtId.collectAsStateWithLifecycle()
 
     val shown = remember(state.debts, tab) {
         when (tab) {
@@ -220,6 +226,16 @@ fun DebtsScreen(
         borrowerPhone = ""
         createLinkedBorrowerLoan = false
         createOpen = true
+    }
+
+    LaunchedEffect(searchOpenDebtId, state.debts) {
+        val targetId = searchOpenDebtId ?: return@LaunchedEffect
+        val debt = state.debts.find { it.id == targetId }
+        if (debt != null) {
+            expandedId = debt.id
+            openEdit(debt)
+            viewModel.consumeSearchOpenDebtId()
+        }
     }
 
     PocketSpeedDialFab(
@@ -435,7 +451,7 @@ fun DebtsScreen(
                                 IconButton(onClick = { openEdit(d) }, modifier = Modifier.size(30.dp)) {
                                     Icon(Icons.Default.Edit, contentDescription = "Edit", tint = c.ink600, modifier = Modifier.size(16.dp))
                                 }
-                                IconButton(onClick = { viewModel.deleteDebt(d.id) }, modifier = Modifier.size(30.dp)) {
+                                IconButton(onClick = { viewModel.requestDeleteDebt(d.id) }, modifier = Modifier.size(30.dp)) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete", tint = c.coral, modifier = Modifier.size(16.dp))
                                 }
                             }
@@ -566,7 +582,7 @@ fun DebtsScreen(
                                                 color = c.ink900
                                             )
                                             IconButton(
-                                                onClick = { confirmDeletePayment = d.id to p },
+                                                onClick = { viewModel.requestDeleteDebtPayment(paymentId = p.id, debtId = d.id) },
                                                 modifier = Modifier.size(28.dp)
                                             ) {
                                                 Icon(
@@ -1291,33 +1307,6 @@ fun DebtsScreen(
             smsDraftOverride = target.second
         }
     )
-
-    // Confirm Delete Debt Payment Modal
-    PocketModal(
-        open = confirmDeletePayment != null,
-        onClose = { confirmDeletePayment = null },
-        title = "Delete payment?",
-        sub = confirmDeletePayment?.second?.let { "${FormatUtils.money(it.amount)} on ${FormatUtils.formatDate(it.date)}" },
-        footer = {
-            PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { confirmDeletePayment = null })
-            PocketBtn(
-                text = "Delete",
-                variant = BtnVariant.DANGER,
-                onClick = {
-                    val target = confirmDeletePayment ?: return@PocketBtn
-                    viewModel.deleteDebtPayment(paymentId = target.second.id, debtId = target.first)
-                    confirmDeletePayment = null
-                }
-            )
-        }
-    ) {
-        Text(
-            text = "Deleting this payment will restore the remaining debt balance and update the linked account balance.",
-            fontFamily = PlusJakartaFontFamily,
-            fontSize = 12.5.sp,
-            color = c.ink700
-        )
-    }
 }
 
 // ============================================================================
@@ -1479,8 +1468,6 @@ fun SplitScreen(
             newMemName = pickedName
         }
     }
-    var confirmDeleteExpense by remember { mutableStateOf<GroupExpenseDetail?>(null) }
-    var confirmDeleteSettlement by remember { mutableStateOf<SettlementDetail?>(null) }
 
     val totalExpensePaise = state.groups.sumOf { it.totalExpensePaise }
     val totalYouGetBackPaise = state.groups.sumOf { it.youGetBackPaise }
@@ -2191,7 +2178,7 @@ fun SplitScreen(
                                                     Icon(Icons.Default.Edit, contentDescription = "Edit expense", tint = c.ink600, modifier = Modifier.size(15.dp))
                                                 }
                                                 IconButton(
-                                                    onClick = { confirmDeleteExpense = e },
+                                                    onClick = { viewModel.requestDeleteGroupExpense(e.id) },
                                                     modifier = Modifier.size(30.dp)
                                                 ) {
                                                     Icon(Icons.Default.Delete, contentDescription = "Delete expense", tint = c.coral, modifier = Modifier.size(15.dp))
@@ -2355,7 +2342,7 @@ fun SplitScreen(
                                             fontSize = 13.sp,
                                             color = settleColor
                                         )
-                                        IconButton(onClick = { confirmDeleteSettlement = st }, modifier = Modifier.size(28.dp)) {
+                                        IconButton(onClick = { viewModel.requestDeleteSettlement(st.id) }, modifier = Modifier.size(28.dp)) {
                                             Icon(Icons.Default.Delete, contentDescription = "Delete settlement", tint = c.coral, modifier = Modifier.size(15.dp))
                                         }
                                     }
@@ -2395,7 +2382,7 @@ fun SplitScreen(
                                     text = "Delete group",
                                     size = BtnSize.SM,
                                     variant = BtnVariant.GHOST,
-                                    onClick = { viewModel.deleteSplitGroup(g.id) }
+                                    onClick = { viewModel.requestDeleteSplitGroup(g.id) }
                                 )
                             }
                         }
@@ -3271,60 +3258,6 @@ fun SplitScreen(
                 )
             }
         }
-    }
-
-    // Confirm Delete Group Expense Modal
-    PocketModal(
-        open = confirmDeleteExpense != null,
-        onClose = { confirmDeleteExpense = null },
-        title = "Delete group expense?",
-        sub = confirmDeleteExpense?.let { "${it.title} · ${FormatUtils.money(it.amount)}" },
-        footer = {
-            PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { confirmDeleteExpense = null })
-            PocketBtn(
-                text = "Delete",
-                variant = BtnVariant.DANGER,
-                onClick = {
-                    val target = confirmDeleteExpense ?: return@PocketBtn
-                    viewModel.deleteGroupExpense(target.id)
-                    confirmDeleteExpense = null
-                }
-            )
-        }
-    ) {
-        Text(
-            text = "Deleting this expense will recalculate member shares and restore the linked account balance.",
-            fontFamily = PlusJakartaFontFamily,
-            fontSize = 12.5.sp,
-            color = c.ink700
-        )
-    }
-
-    // Confirm Delete Settlement Modal
-    PocketModal(
-        open = confirmDeleteSettlement != null,
-        onClose = { confirmDeleteSettlement = null },
-        title = "Delete settlement?",
-        sub = confirmDeleteSettlement?.let { "${it.participantName} · ${FormatUtils.money(it.amount)}" },
-        footer = {
-            PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { confirmDeleteSettlement = null })
-            PocketBtn(
-                text = "Delete",
-                variant = BtnVariant.DANGER,
-                onClick = {
-                    val target = confirmDeleteSettlement ?: return@PocketBtn
-                    viewModel.deleteSettlement(target.id)
-                    confirmDeleteSettlement = null
-                }
-            )
-        }
-    ) {
-        Text(
-            text = "Deleting this settlement will update group net balances and restore the linked account balance.",
-            fontFamily = PlusJakartaFontFamily,
-            fontSize = 12.5.sp,
-            color = c.ink700
-        )
     }
 
     // Multi-Language Payment Reminder / Thank You Receipt Preview Modal (Split & Share settlements)

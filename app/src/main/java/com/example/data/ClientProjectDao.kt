@@ -16,6 +16,9 @@ interface ClientProjectDao {
     @Query("SELECT * FROM clients ORDER BY name COLLATE NOCASE ASC, id DESC")
     suspend fun getClientsList(): List<ClientEntity>
 
+    @Query("SELECT * FROM clients WHERE id = :id LIMIT 1")
+    suspend fun getClientById(id: Int): ClientEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertClient(client: ClientEntity): Long
 
@@ -34,6 +37,9 @@ interface ClientProjectDao {
 
     @Query("SELECT * FROM client_projects ORDER BY createdAt DESC, id DESC")
     suspend fun getProjectsList(): List<ClientProjectEntity>
+
+    @Query("SELECT * FROM client_projects WHERE id = :id LIMIT 1")
+    suspend fun getProjectById(id: Int): ClientProjectEntity?
 
     @Query("SELECT * FROM client_projects WHERE clientId = :clientId")
     suspend fun getProjectsForClient(clientId: Int): List<ClientProjectEntity>
@@ -63,6 +69,18 @@ interface ClientProjectDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPayments(payments: List<ProjectPaymentEntity>)
 
+    @Query("SELECT * FROM project_payments WHERE id = :id LIMIT 1")
+    suspend fun getPaymentById(id: Int): ProjectPaymentEntity?
+
+    @Query("SELECT * FROM project_payments WHERE projectId = :projectId ORDER BY dateMillis DESC, id DESC")
+    suspend fun getPaymentsForProject(projectId: Int): List<ProjectPaymentEntity>
+
+    @Query("SELECT * FROM project_payments WHERE accountId = :accountId")
+    suspend fun getPaymentsByAccount(accountId: Int): List<ProjectPaymentEntity>
+
+    @Query("UPDATE project_payments SET accountId = :newAccountId WHERE accountId = :oldAccountId")
+    suspend fun repointPaymentsAccount(oldAccountId: Int, newAccountId: Int)
+
     @Query("DELETE FROM project_payments WHERE id = :id")
     suspend fun deletePayment(id: Int)
 
@@ -75,6 +93,21 @@ interface ClientProjectDao {
 
     @Query("SELECT * FROM project_expenses ORDER BY dateMillis DESC, id DESC")
     suspend fun getProjectExpensesList(): List<ProjectExpenseEntity>
+
+    @Query("SELECT * FROM project_expenses WHERE id = :id LIMIT 1")
+    suspend fun getExpenseById(id: Int): ProjectExpenseEntity?
+
+    @Query("SELECT * FROM project_expenses WHERE projectId = :projectId ORDER BY dateMillis DESC, id DESC")
+    suspend fun getExpensesForProject(projectId: Int): List<ProjectExpenseEntity>
+
+    @Query("SELECT * FROM project_expenses WHERE accountId = :accountId")
+    suspend fun getExpensesByAccount(accountId: Int): List<ProjectExpenseEntity>
+
+    @Query("UPDATE project_expenses SET accountId = :newAccountId WHERE accountId = :oldAccountId")
+    suspend fun repointExpensesAccount(oldAccountId: Int, newAccountId: Int)
+
+    @Query("UPDATE project_expenses SET accountId = NULL WHERE accountId = :accountId")
+    suspend fun clearExpensesAccountRefs(accountId: Int)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertExpense(expense: ProjectExpenseEntity): Long
@@ -94,6 +127,12 @@ interface ClientProjectDao {
 
     @Query("SELECT * FROM project_partners ORDER BY isSelf DESC, id ASC")
     suspend fun getProjectPartnersList(): List<ProjectPartnerEntity>
+
+    @Query("SELECT * FROM project_partners WHERE id = :id LIMIT 1")
+    suspend fun getPartnerById(id: Int): ProjectPartnerEntity?
+
+    @Query("SELECT * FROM project_partners WHERE projectId = :projectId ORDER BY isSelf DESC, id ASC")
+    suspend fun getPartnersForProject(projectId: Int): List<ProjectPartnerEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPartner(partner: ProjectPartnerEntity): Long

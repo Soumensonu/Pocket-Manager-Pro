@@ -36,6 +36,8 @@ import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.parseHexColor
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
+import com.example.viewmodel.requestDeleteChecklist
+import com.example.viewmodel.requestDeleteChecklistItem
 
 private val CHECKLIST_CATEGORIES = listOf(
     "Shopping / Bazar" to "Shopping / Bazar",
@@ -220,7 +222,7 @@ fun ChecklistsScreen(
                                 Icon(Icons.Default.Edit, contentDescription = "Edit checklist", tint = c.ink600, modifier = Modifier.size(16.dp))
                             }
                             IconButton(
-                                onClick = { viewModel.deleteChecklist(activeChecklist.id) },
+                                onClick = { viewModel.requestDeleteChecklist(activeChecklist.id) },
                                 modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete checklist", tint = c.coral, modifier = Modifier.size(16.dp))
@@ -379,7 +381,7 @@ fun ChecklistsScreen(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { viewModel.deleteChecklistItem(item.id) },
+                                    onClick = { viewModel.requestDeleteChecklistItem(item.id) },
                                     modifier = Modifier.size(28.dp)
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = "Delete item", tint = c.ink600, modifier = Modifier.size(15.dp))

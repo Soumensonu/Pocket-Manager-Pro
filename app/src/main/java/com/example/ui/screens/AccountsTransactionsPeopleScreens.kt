@@ -43,10 +43,14 @@ import com.example.ui.theme.PocketTheme
 import com.example.ui.theme.SoraFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.parseHexColor
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.viewmodel.AppScreen
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.QuickMode
+import com.example.viewmodel.requestDeleteAccount
+import com.example.viewmodel.requestDeletePerson
+import com.example.viewmodel.requestDeleteTransaction
 import java.util.Date
 import kotlin.math.max
 
@@ -355,6 +359,14 @@ fun AccountsScreen(
     var statementDate by remember { mutableStateOf("") }
     var dueDate by remember { mutableStateOf("") }
     var selectedHistoryAccountId by remember { mutableStateOf<Int?>(null) }
+    val searchOpenAccountId by viewModel.searchOpenAccountId.collectAsStateWithLifecycle()
+    LaunchedEffect(searchOpenAccountId) {
+        val targetId = searchOpenAccountId
+        if (targetId != null) {
+            selectedHistoryAccountId = targetId
+            viewModel.consumeSearchOpenAccountId()
+        }
+    }
 
     // 1-Tap Pay Credit Card Bill modal state
     var payCardFor by remember { mutableStateOf<AccountBalance?>(null) }
@@ -557,7 +569,7 @@ fun AccountsScreen(
                                     if (selectedHistoryAccountId == a.id) {
                                         selectedHistoryAccountId = null
                                     }
-                                    viewModel.deleteAccount(a.id)
+                                    viewModel.requestDeleteAccount(a.id)
                                 },
                                 modifier = Modifier
                                     .size(36.dp)
@@ -1905,7 +1917,7 @@ fun TransactionsScreen(
                                     Icon(Icons.Default.Edit, contentDescription = "Edit transaction", tint = c.brand600.copy(alpha = 0.8f), modifier = Modifier.size(15.dp))
                                 }
                                 IconButton(
-                                    onClick = { viewModel.deleteTransaction(t.id) },
+                                    onClick = { viewModel.requestDeleteTransaction(t.id) },
                                     modifier = Modifier.size(30.dp)
                                 ) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete", tint = c.ink600.copy(alpha = 0.6f), modifier = Modifier.size(16.dp))
@@ -2074,7 +2086,7 @@ fun PeopleScreen(
                                     Icon(Icons.Default.Edit, contentDescription = "Edit", tint = c.ink600, modifier = Modifier.size(16.dp))
                                 }
                                 IconButton(
-                                    onClick = { viewModel.deletePerson(p.id) },
+                                    onClick = { viewModel.requestDeletePerson(p.id) },
                                     modifier = Modifier.size(30.dp)
                                 ) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete", tint = c.coral, modifier = Modifier.size(16.dp))

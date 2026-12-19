@@ -33,6 +33,7 @@ import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.createAndLinkNoteToTransaction
 import com.example.viewmodel.linkNoteToTransaction
+import com.example.viewmodel.requestDeleteTransaction
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -544,7 +545,11 @@ fun TransactionDetailSheet(
                     .clip(RoundedCornerShape(12.dp))
                     .background(SheetCoral.copy(alpha = 0.12f))
                     .border(1.dp, SheetCoral.copy(alpha = 0.38f), RoundedCornerShape(12.dp))
-                    .clickable { showDeleteConfirm = true }
+                    .clickable {
+                        viewModel.requestDeleteTransaction(tx.id)
+                        onDismiss()
+                        onAfterAction()
+                    }
                     .heightIn(min = 48.dp)
                     .padding(horizontal = 14.dp, vertical = 12.dp)
                     .testTag("tx_sheet_delete_btn"),
@@ -709,81 +714,6 @@ fun TransactionDetailSheet(
             dismissButton = {
                 TextButton(
                     onClick = { showConvertDialog = false },
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Text(
-                        text = "Cancel",
-                        fontFamily = PlusJakartaFontFamily,
-                        color = SheetMintSoft
-                    )
-                }
-            }
-        )
-    }
-
-    // Delete Confirmation Dialog (with explicit warning for linked / transfer / fee rows)
-    if (showDeleteConfirm) {
-        val warningText = when {
-            isLinkedDebt -> "Warning: This entry is linked to a Debt / Loan record (${linkedDebtLabel ?: "loan"}). Deleting it changes your bank balance without deleting the debt payment history record—verify your loan ledger afterward."
-            tx.entity.feeKind == "card_bill_payment" -> "Warning: This is a Credit Card Bill Payment transfer. Deleting it will restore the source bank balance and re-increase the card due."
-            hasFeeKind -> "Warning: This is a recorded ${feeKindReadable(tx.entity.feeKind) ?: "fee"} entry. Deleting it removes the charge from your expenses and reports."
-            isTransfer -> "Warning: This is an internal transfer between two accounts. Deleting it will reverse both account balances."
-            tx.entity.recurringPaymentId != null -> "This entry is linked to a recurring schedule. Deleting it will step back the schedule's paid count and due date."
-            else -> "Delete this $amountFormatted ${tx.type} entry from ${tx.accountName ?: "your account"}? Your account balance will update immediately."
-        }
-
-        AlertDialog(
-            onDismissRequest = { showDeleteConfirm = false },
-            containerColor = SheetEmeraldBg,
-            titleContentColor = Color.White,
-            textContentColor = Color.White,
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.WarningAmber,
-                    contentDescription = null,
-                    tint = if (isLinkedDebt || hasFeeKind || isTransfer) SheetAmber else SheetCoral
-                )
-            },
-            title = {
-                Text(
-                    text = "Delete Transaction?",
-                    fontFamily = SoraFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp
-                )
-            },
-            text = {
-                Text(
-                    text = warningText,
-                    fontFamily = PlusJakartaFontFamily,
-                    fontSize = 12.5.sp,
-                    lineHeight = 18.sp,
-                    color = if (isLinkedDebt || hasFeeKind || isTransfer) SheetAmber else SheetMintSoft.copy(alpha = 0.9f)
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showDeleteConfirm = false
-                        viewModel.deleteTransaction(tx.id)
-                        onDismiss()
-                        onAfterAction()
-                    },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("tx_sheet_delete_confirm_btn")
-                ) {
-                    Text(
-                        text = "Delete",
-                        fontFamily = SoraFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        color = SheetCoral
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showDeleteConfirm = false },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text(

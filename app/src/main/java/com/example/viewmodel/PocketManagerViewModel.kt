@@ -287,6 +287,56 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _notificationCenterOpen = MutableStateFlow(false)
     val notificationCenterOpen: StateFlow<Boolean> = _notificationCenterOpen.asStateFlow()
 
+    private val _pendingDeleteTarget = MutableStateFlow<SmartDeleteTarget?>(null)
+    val pendingDeleteTarget: StateFlow<SmartDeleteTarget?> = _pendingDeleteTarget.asStateFlow()
+
+    private val _pendingUndoEvent = MutableStateFlow<PendingUndoEvent?>(null)
+    val pendingUndoEvent: StateFlow<PendingUndoEvent?> = _pendingUndoEvent.asStateFlow()
+
+    private val _searchOpenAccountId = MutableStateFlow<Int?>(null)
+    val searchOpenAccountId: StateFlow<Int?> = _searchOpenAccountId.asStateFlow()
+
+    private val _searchOpenDebtId = MutableStateFlow<Int?>(null)
+    val searchOpenDebtId: StateFlow<Int?> = _searchOpenDebtId.asStateFlow()
+
+    private val _searchOpenNoteId = MutableStateFlow<Int?>(null)
+    val searchOpenNoteId: StateFlow<Int?> = _searchOpenNoteId.asStateFlow()
+
+    private val _searchOpenGoalId = MutableStateFlow<Int?>(null)
+    val searchOpenGoalId: StateFlow<Int?> = _searchOpenGoalId.asStateFlow()
+
+    private val _searchOpenRecurringId = MutableStateFlow<Int?>(null)
+    val searchOpenRecurringId: StateFlow<Int?> = _searchOpenRecurringId.asStateFlow()
+
+    internal fun activeProfileSnapshotInternal(): ProfileMetadata = _activeProfile.value
+
+    internal fun setPendingDeleteTargetInternal(target: SmartDeleteTarget?) {
+        _pendingDeleteTarget.value = target
+    }
+
+    internal fun emitPendingUndoEventInternal(event: PendingUndoEvent?) {
+        _pendingUndoEvent.value = event
+    }
+
+    internal fun clearDetailSelectionAfterDelete(txId: Int? = null, noteId: Int? = null) {
+        val cur = _selectedDetailTx.value ?: return
+        if (txId != null && cur.id == txId) {
+            _selectedDetailTx.value = null
+        } else if (noteId != null && cur.linkedNoteId == noteId) {
+            _selectedDetailTx.value = cur.copy(entity = cur.entity.copy(linkedNoteId = null))
+        }
+    }
+
+    fun dismissPendingDelete() {
+        _pendingDeleteTarget.value = null
+    }
+
+    fun consumeUndoEvent(eventId: Long) {
+        if (_pendingUndoEvent.value?.eventId == eventId) {
+            _pendingUndoEvent.value = null
+        }
+    }
+
     private val _isDriveSyncing = MutableStateFlow(false)
     val isDriveSyncing: StateFlow<Boolean> = _isDriveSyncing.asStateFlow()
 
@@ -1172,6 +1222,73 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     fun closeGlobalSearch() {
         _globalSearchOpen.value = false
+    }
+
+    fun openAccountFromSearch(accountId: Int) {
+        _searchOpenAccountId.value = accountId
+        navigateTo(AppScreen.ACCOUNTS)
+    }
+
+    fun consumeSearchOpenAccountId(): Int? {
+        val id = _searchOpenAccountId.value
+        _searchOpenAccountId.value = null
+        return id
+    }
+
+    fun openDebtFromSearch(debtId: Int) {
+        _searchOpenDebtId.value = debtId
+        navigateTo(AppScreen.DEBTS)
+    }
+
+    fun consumeSearchOpenDebtId(): Int? {
+        val id = _searchOpenDebtId.value
+        _searchOpenDebtId.value = null
+        return id
+    }
+
+    fun openNoteFromSearch(noteId: Int) {
+        _searchOpenNoteId.value = noteId
+        navigateTo(AppScreen.NOTES)
+    }
+
+    fun consumeSearchOpenNoteId(): Int? {
+        val id = _searchOpenNoteId.value
+        _searchOpenNoteId.value = null
+        return id
+    }
+
+    fun openGoalFromSearch(goalId: Int) {
+        _searchOpenGoalId.value = goalId
+        navigateTo(AppScreen.GOALS)
+    }
+
+    fun consumeSearchOpenGoalId(): Int? {
+        val id = _searchOpenGoalId.value
+        _searchOpenGoalId.value = null
+        return id
+    }
+
+    fun openRecurringFromSearch(recurringId: Int) {
+        _searchOpenRecurringId.value = recurringId
+        navigateTo(AppScreen.RECURRING)
+    }
+
+    fun consumeSearchOpenRecurringId(): Int? {
+        val id = _searchOpenRecurringId.value
+        _searchOpenRecurringId.value = null
+        return id
+    }
+
+    fun openClientFromSearch(clientId: Int) {
+        clientProjectController.selectedProjectId.value = null
+        clientProjectController.selectedClientId.value = clientId
+        navigateTo(AppScreen.CLIENT_PROJECTS)
+    }
+
+    fun openProjectFromSearch(clientId: Int, projectId: Int) {
+        clientProjectController.selectedClientId.value = clientId
+        clientProjectController.selectedProjectId.value = projectId
+        navigateTo(AppScreen.CLIENT_PROJECTS)
     }
 
     fun openNotificationCenter() {

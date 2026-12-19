@@ -56,6 +56,7 @@ import com.example.viewmodel.AppScreen
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.SettingsSection
+import com.example.viewmodel.requestDeleteCategory
 
 private val CAT_COLORS = listOf(
     "#0b6b54", "#12866a", "#2f9e7d", "#37d0a0", "#e8a33d", "#b45309",
@@ -208,7 +209,7 @@ fun CategoriesScreen(
                                     Icon(Icons.Default.Edit, contentDescription = "Edit category", tint = c.ink600, modifier = Modifier.size(16.dp))
                                 }
                                 IconButton(
-                                    onClick = { viewModel.deleteCategory(main.id) },
+                                    onClick = { viewModel.requestDeleteCategory(main.id) },
                                     modifier = Modifier.size(30.dp)
                                 ) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete category", tint = c.coral, modifier = Modifier.size(16.dp))
@@ -253,7 +254,7 @@ fun CategoriesScreen(
                                             tint = c.ink600,
                                             modifier = Modifier
                                                 .size(12.dp)
-                                                .clickable { viewModel.deleteCategory(sub.id) }
+                                                .clickable { viewModel.requestDeleteCategory(sub.id) }
                                         )
                                     }
                                 }

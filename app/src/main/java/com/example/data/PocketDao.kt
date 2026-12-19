@@ -28,8 +28,44 @@ interface PocketDao {
     @Query("DELETE FROM accounts WHERE id = :id")
     suspend fun deleteAccount(id: Int)
 
+    @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
+    suspend fun getAccountById(id: Int): AccountEntity?
+
+    @Query("SELECT * FROM transactions WHERE accountId = :accountId OR toAccountId = :accountId")
+    suspend fun getTransactionsByAccount(accountId: Int): List<TransactionEntity>
+
     @Query("DELETE FROM transactions WHERE accountId = :accountId OR toAccountId = :accountId")
     suspend fun deleteTransactionsByAccount(accountId: Int)
+
+    @Query("UPDATE transactions SET accountId = :newAccountId WHERE accountId = :oldAccountId")
+    suspend fun repointTransactionFromAccount(oldAccountId: Int, newAccountId: Int)
+
+    @Query("UPDATE transactions SET toAccountId = :newAccountId WHERE toAccountId = :oldAccountId")
+    suspend fun repointTransactionToAccount(oldAccountId: Int, newAccountId: Int)
+
+    @Query("UPDATE debts SET accountId = :newAccountId WHERE accountId = :oldAccountId")
+    suspend fun repointDebtAccount(oldAccountId: Int, newAccountId: Int)
+
+    @Query("UPDATE debt_payments SET accountId = :newAccountId WHERE accountId = :oldAccountId")
+    suspend fun repointDebtPaymentAccount(oldAccountId: Int, newAccountId: Int)
+
+    @Query("UPDATE goal_transactions SET fromAccountId = :newAccountId WHERE fromAccountId = :oldAccountId")
+    suspend fun repointGoalFromAccount(oldAccountId: Int, newAccountId: Int)
+
+    @Query("UPDATE goal_transactions SET toAccountId = :newAccountId WHERE toAccountId = :oldAccountId")
+    suspend fun repointGoalToAccount(oldAccountId: Int, newAccountId: Int)
+
+    @Query("UPDATE goals SET accountId = :newAccountId WHERE accountId = :oldAccountId")
+    suspend fun repointGoalAccount(oldAccountId: Int, newAccountId: Int)
+
+    @Query("UPDATE settlements SET accountId = :newAccountId WHERE accountId = :oldAccountId")
+    suspend fun repointSettlementAccount(oldAccountId: Int, newAccountId: Int)
+
+    @Query("UPDATE group_expenses SET accountId = :newAccountId WHERE accountId = :oldAccountId")
+    suspend fun repointGroupExpenseAccount(oldAccountId: Int, newAccountId: Int)
+
+    @Query("UPDATE recurring_payments SET accountId = :newAccountId WHERE accountId = :oldAccountId")
+    suspend fun repointRecurringAccount(oldAccountId: Int, newAccountId: Int)
 
     @Query("UPDATE debts SET accountId = NULL WHERE accountId = :id")
     suspend fun clearDebtAccountRefs(id: Int)
@@ -153,6 +189,9 @@ interface PocketDao {
     @Update
     suspend fun updatePerson(person: PersonEntity)
 
+    @Query("SELECT * FROM people WHERE id = :id LIMIT 1")
+    suspend fun getPersonById(id: Int): PersonEntity?
+
     @Query("DELETE FROM people WHERE id = :id")
     suspend fun deletePerson(id: Int)
 
@@ -240,11 +279,29 @@ interface PocketDao {
     @Query("DELETE FROM transactions WHERE id = :id")
     suspend fun deleteTransaction(id: Int)
 
+    @Query("SELECT * FROM transactions WHERE recurringPaymentId = :recurringId")
+    suspend fun getTransactionsByRecurringId(recurringId: Int): List<TransactionEntity>
+
+    @Query("UPDATE transactions SET recurringPaymentId = :recurringId WHERE id IN (:txIds)")
+    suspend fun restoreTransactionRecurringIds(txIds: List<Int>, recurringId: Int)
+
     @Query("UPDATE transactions SET linkedNoteId = :noteId WHERE id = :txId")
     suspend fun updateTransactionLinkedNoteId(txId: Int, noteId: Int?)
 
+    @Query("SELECT * FROM transactions WHERE linkedNoteId = :noteId")
+    suspend fun getTransactionsByLinkedNoteId(noteId: Int): List<TransactionEntity>
+
+    @Query("UPDATE transactions SET linkedNoteId = :noteId WHERE id IN (:txIds)")
+    suspend fun restoreTransactionLinkedNoteIds(txIds: List<Int>, noteId: Int)
+
     @Query("UPDATE transactions SET linkedNoteId = NULL WHERE linkedNoteId = :noteId")
     suspend fun clearTransactionLinkedNoteId(noteId: Int)
+
+    @Query("SELECT * FROM budgets WHERE id = :id LIMIT 1")
+    suspend fun getBudgetById(id: Int): BudgetEntity?
+
+    @Query("SELECT * FROM budget_items WHERE budgetId = :budgetId ORDER BY id ASC")
+    suspend fun getBudgetItemsByBudget(budgetId: Int): List<BudgetItemEntity>
 
     // Budgets & Budget Items
     @Query("SELECT * FROM budgets ORDER BY id DESC")
@@ -347,6 +404,18 @@ interface PocketDao {
     @Query("DELETE FROM group_expenses WHERE id = :id")
     suspend fun deleteGroupExpense(id: Int)
 
+    @Query("SELECT * FROM split_groups WHERE id = :id LIMIT 1")
+    suspend fun getSplitGroupById(id: Int): SplitGroupEntity?
+
+    @Query("SELECT * FROM group_expenses WHERE groupId = :groupId ORDER BY id DESC")
+    suspend fun getGroupExpensesByGroup(groupId: Int): List<GroupExpenseEntity>
+
+    @Query("SELECT * FROM settlements WHERE groupId = :groupId ORDER BY id DESC")
+    suspend fun getSettlementsByGroup(groupId: Int): List<SettlementEntity>
+
+    @Query("SELECT * FROM settlements WHERE id = :id LIMIT 1")
+    suspend fun getSettlementById(id: Int): SettlementEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSettlement(settlement: SettlementEntity): Long
 
@@ -417,6 +486,12 @@ interface PocketDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDebtPayments(payments: List<DebtPaymentEntity>)
 
+    @Query("SELECT * FROM debt_payments WHERE id = :id LIMIT 1")
+    suspend fun getDebtPaymentById(id: Int): DebtPaymentEntity?
+
+    @Query("SELECT * FROM sms_logs WHERE debtId = :debtId ORDER BY id ASC")
+    suspend fun getSmsLogsByDebt(debtId: Int): List<SmsLogEntity>
+
     @Query("DELETE FROM debt_payments WHERE id = :id")
     suspend fun deleteDebtPayment(id: Int)
 
@@ -466,6 +541,9 @@ interface PocketDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertGoalTransactions(txns: List<GoalTransactionEntity>)
 
+    @Query("SELECT * FROM goal_transactions WHERE id = :id LIMIT 1")
+    suspend fun getGoalTransactionById(id: Int): GoalTransactionEntity?
+
     @Query("DELETE FROM goal_transactions WHERE id = :id")
     suspend fun deleteGoalTransaction(id: Int)
 
@@ -497,6 +575,9 @@ interface PocketDao {
 
     @Query("SELECT * FROM todos ORDER BY sortOrder ASC, id DESC")
     suspend fun getTodosList(): List<TodoEntity>
+
+    @Query("SELECT * FROM todos WHERE id = :id LIMIT 1")
+    suspend fun getTodoById(id: Int): TodoEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTodo(todo: TodoEntity): Long
@@ -539,11 +620,20 @@ interface PocketDao {
     @Query("SELECT * FROM checklists ORDER BY updatedAt DESC, id DESC")
     suspend fun getChecklistsList(): List<ChecklistEntity>
 
+    @Query("SELECT * FROM checklists WHERE id = :id LIMIT 1")
+    suspend fun getChecklistById(id: Int): ChecklistEntity?
+
     @Query("SELECT * FROM checklist_items ORDER BY isChecked ASC, sortOrder ASC, id ASC")
     fun observeChecklistItems(): Flow<List<ChecklistItemEntity>>
 
     @Query("SELECT * FROM checklist_items ORDER BY isChecked ASC, sortOrder ASC, id ASC")
     suspend fun getChecklistItemsList(): List<ChecklistItemEntity>
+
+    @Query("SELECT * FROM checklist_items WHERE checklistId = :checklistId ORDER BY sortOrder ASC, id ASC")
+    suspend fun getItemsByChecklist(checklistId: Int): List<ChecklistItemEntity>
+
+    @Query("SELECT * FROM checklist_items WHERE id = :id LIMIT 1")
+    suspend fun getChecklistItemById(id: Int): ChecklistItemEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertChecklist(checklist: ChecklistEntity): Long

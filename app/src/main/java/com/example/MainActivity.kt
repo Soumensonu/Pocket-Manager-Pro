@@ -179,9 +179,19 @@ fun PocketManagerShell(
     val smsWizardContext by viewModel.smsWizardContext.collectAsStateWithLifecycle()
     val searchOpen by viewModel.globalSearchOpen.collectAsStateWithLifecycle()
     val notifOpen by viewModel.notificationCenterOpen.collectAsStateWithLifecycle()
+    val pendingDeleteTarget by viewModel.pendingDeleteTarget.collectAsStateWithLifecycle()
+    val pendingUndoEvent by viewModel.pendingUndoEvent.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
     val otaState by GitHubUpdateManager.state.collectAsStateWithLifecycle()
     val newerCloudBackupAlert by viewModel.newerCloudBackupAlert.collectAsStateWithLifecycle()
     val isRestoringCloudAlert by viewModel.isRestoringCloudAlert.collectAsStateWithLifecycle()
+
+    UndoSnackbarEffect(
+        pendingUndoEvent = pendingUndoEvent,
+        snackbarHostState = snackbarHostState,
+        onUndo = { viewModel.undoLastDelete(it) },
+        onConsumed = { viewModel.consumeUndoEvent(it) }
+    )
 
     val cloudAlertDriveAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -289,6 +299,7 @@ fun PocketManagerShell(
                     modifier = Modifier.weight(1f),
                     containerColor = c.paper100,
                     contentWindowInsets = WindowInsets.safeDrawing,
+                    snackbarHost = { UndoSnackbarHost(hostState = snackbarHostState) },
                     topBar = {
                         val subPage = activeSettingsSection
                         if (currentScreen == AppScreen.SETTINGS && subPage != null) {
@@ -419,11 +430,32 @@ fun PocketManagerShell(
                 onClose = { viewModel.closeSmsReviewWizard() }
             )
 
-            GlobalSearchModal(
+            GlobalSearchScreen(
                 open = searchOpen,
                 state = state,
                 viewModel = viewModel,
                 onClose = { viewModel.closeGlobalSearch() }
+            )
+
+            SmartDeleteAlertDialog(
+                target = pendingDeleteTarget,
+                accounts = state.accounts,
+                onDismiss = { viewModel.dismissPendingDelete() },
+                onConfirmAccountPermanent = { accountId ->
+                    viewModel.confirmAccountPermanentDelete(accountId)
+                },
+                onConfirmAccountTransfer = { accountId, targetAccountId ->
+                    viewModel.confirmAccountTransferAndReassign(accountId, targetAccountId)
+                },
+                onConfirmGoalReturnToAccount = { goalId, targetAccountId ->
+                    viewModel.confirmGoalReturnToAccount(goalId, targetAccountId)
+                },
+                onConfirmGoalDeleteWithoutTransfer = { goalId ->
+                    viewModel.confirmGoalDeleteWithoutTransfer(goalId)
+                },
+                onConfirmStandardDelete = { target ->
+                    viewModel.confirmStandardDelete(target)
+                }
             )
 
             UnifiedNotificationCenterModal(

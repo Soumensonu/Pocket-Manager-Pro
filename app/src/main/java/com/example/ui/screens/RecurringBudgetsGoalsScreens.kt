@@ -38,10 +38,15 @@ import com.example.ui.theme.PocketTheme
 import com.example.ui.theme.SoraFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.parseHexColor
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.QuickMode
 import com.example.viewmodel.postRecurringIncomeOrInterest
+import com.example.viewmodel.requestDeleteBudget
+import com.example.viewmodel.requestDeleteGoal
+import com.example.viewmodel.requestDeleteGoalTransaction
+import com.example.viewmodel.requestDeleteRecurringPayment
 import com.example.viewmodel.toggleRecurringAutoPost
 import kotlin.math.abs
 import kotlin.math.floor
@@ -72,6 +77,23 @@ fun RecurringScreen(
     var payAmount by remember { mutableStateOf("") }
     var payAccountId by remember { mutableStateOf<Int?>(null) }
     var payNote by remember { mutableStateOf("") }
+
+    val searchOpenRecurringId by viewModel.searchOpenRecurringId.collectAsStateWithLifecycle()
+    LaunchedEffect(searchOpenRecurringId, state.recurringPayments) {
+        val targetId = searchOpenRecurringId ?: return@LaunchedEffect
+        val plan = state.recurringPayments.find { it.id == targetId }
+        if (plan != null) {
+            activeTab = when {
+                !plan.isActive -> "paused"
+                plan.isIncome -> "income"
+                else -> "active"
+            }
+            editingSchedule = plan
+            initialSheetDirection = plan.direction
+            sheetOpen = true
+            viewModel.consumeSearchOpenRecurringId()
+        }
+    }
 
     val todayStr = FormatUtils.todayStr()
     val activePayments = state.recurringPayments.filter { it.isActive && !it.isIncome }
@@ -255,7 +277,7 @@ fun RecurringScreen(
                             ) {
                                 Icon(Icons.Default.Edit, contentDescription = "Edit schedule", tint = c.brand600, modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { viewModel.deleteRecurringPayment(p.id) }) {
+                            IconButton(onClick = { viewModel.requestDeleteRecurringPayment(p.id) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete", tint = c.coral, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -571,7 +593,7 @@ fun BudgetsScreen(
                                     color = c.ink600
                                 )
                             }
-                            IconButton(onClick = { viewModel.deleteBudget(b.id) }, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = { viewModel.requestDeleteBudget(b.id) }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete budget", tint = c.coral, modifier = Modifier.size(16.dp))
                             }
                         }
@@ -834,7 +856,20 @@ fun GoalsScreen(
     var txAmount by remember { mutableStateOf("") }
     var txAccountId by remember { mutableStateOf<Int?>(null) }
     var txNote by remember { mutableStateOf("") }
-    var confirmDeleteGoalTxn by remember { mutableStateOf<Pair<Int, GoalTxnDetail>?>(null) }
+
+    val searchOpenGoalId by viewModel.searchOpenGoalId.collectAsStateWithLifecycle()
+    LaunchedEffect(searchOpenGoalId, state.goals) {
+        val targetId = searchOpenGoalId ?: return@LaunchedEffect
+        val goal = state.goals.find { it.id == targetId }
+        if (goal != null) {
+            txGoal = goal
+            txMode = "deposit"
+            txAmount = ""
+            txNote = ""
+            txAccountId = state.accounts.firstOrNull()?.id
+            viewModel.consumeSearchOpenGoalId()
+        }
+    }
 
     val targetTotal = state.goals.sumOf { it.targetAmount }
     val savedTotal = state.goals.sumOf { it.saved }
@@ -994,7 +1029,7 @@ fun GoalsScreen(
                             }
                         }
 
-                        IconButton(onClick = { viewModel.deleteGoal(g.id) }, modifier = Modifier.size(30.dp)) {
+                        IconButton(onClick = { viewModel.requestDeleteGoal(g.id) }, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete goal", tint = c.coral, modifier = Modifier.size(16.dp))
                         }
                     }
@@ -1092,7 +1127,7 @@ fun GoalsScreen(
                                                 color = if (t.type == "deposit") c.brand600 else c.coral
                                             )
                                             IconButton(
-                                                onClick = { confirmDeleteGoalTxn = g.id to t },
+                                                onClick = { viewModel.requestDeleteGoalTransaction(txnId = t.id, goalId = g.id) },
                                                 modifier = Modifier.size(28.dp)
                                             ) {
                                                 Icon(
@@ -1341,32 +1376,5 @@ fun GoalsScreen(
                 }
             }
         }
-    }
-
-    // Confirm Delete Goal Transaction Modal
-    PocketModal(
-        open = confirmDeleteGoalTxn != null,
-        onClose = { confirmDeleteGoalTxn = null },
-        title = "Delete goal transaction?",
-        sub = confirmDeleteGoalTxn?.second?.let { "${FormatUtils.money(it.amount)} on ${FormatUtils.formatDate(it.date)}" },
-        footer = {
-            PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { confirmDeleteGoalTxn = null })
-            PocketBtn(
-                text = "Delete",
-                variant = BtnVariant.DANGER,
-                onClick = {
-                    val target = confirmDeleteGoalTxn ?: return@PocketBtn
-                    viewModel.deleteGoalTransaction(txId = target.second.id, goalId = target.first)
-                    confirmDeleteGoalTxn = null
-                }
-            )
-        }
-    ) {
-        Text(
-            text = "Deleting this transaction will recalculate the goal's saved progress and restore the linked account balance.",
-            fontFamily = PlusJakartaFontFamily,
-            fontSize = 12.5.sp,
-            color = c.ink700
-        )
     }
 }

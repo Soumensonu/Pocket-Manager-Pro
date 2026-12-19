@@ -42,6 +42,9 @@ import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.parseHexColor
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
+import com.example.viewmodel.requestDeleteNote
+import com.example.viewmodel.requestDeleteReminder
+import com.example.viewmodel.requestDeleteTodo
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -355,7 +358,7 @@ fun RemindersScreen(
                                         Icon(Icons.Default.Check, contentDescription = "Complete", tint = c.brand600, modifier = Modifier.size(18.dp))
                                     }
                                 }
-                                IconButton(onClick = { viewModel.deleteReminder(r.id) }, modifier = Modifier.size(30.dp)) {
+                                IconButton(onClick = { viewModel.requestDeleteReminder(r.id) }, modifier = Modifier.size(30.dp)) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete", tint = c.coral, modifier = Modifier.size(16.dp))
                                 }
                             }
@@ -615,7 +618,7 @@ fun TasksScreen(
                                         )
                                     }
                                 }
-                                IconButton(onClick = { viewModel.deleteTodo(t.id) }, modifier = Modifier.size(30.dp)) {
+                                IconButton(onClick = { viewModel.requestDeleteTodo(t.id) }, modifier = Modifier.size(30.dp)) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete", tint = c.coral, modifier = Modifier.size(16.dp))
                                 }
                             }
@@ -707,6 +710,23 @@ fun NotesScreen(
             isPinned = false
             modalOpen = true
             viewModel.consumePendingOpenAddNoteModal()
+        }
+    }
+
+    val searchOpenNoteId by viewModel.searchOpenNoteId.collectAsStateWithLifecycle()
+    LaunchedEffect(searchOpenNoteId, state.notes) {
+        val targetId = searchOpenNoteId ?: return@LaunchedEffect
+        val note = state.notes.find { it.id == targetId }
+        if (note != null) {
+            viewMode = if (note.isArchived) "archived" else "active"
+            editId = note.id
+            title = note.title
+            content = note.content
+            tagsInput = note.tags.joinToString(", ")
+            color = note.color
+            isPinned = note.isPinned
+            modalOpen = true
+            viewModel.consumeSearchOpenNoteId()
         }
     }
 
@@ -861,7 +881,7 @@ fun NotesScreen(
                             IconButton(onClick = { viewModel.toggleNoteArchive(n) }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Default.Archive, contentDescription = "Archive", tint = c.ink600, modifier = Modifier.size(16.dp))
                             }
-                            IconButton(onClick = { viewModel.deleteNote(n.id) }, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = { viewModel.requestDeleteNote(n.id) }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Default.Delete, contentDescription = "Delete", tint = c.coral, modifier = Modifier.size(16.dp))
                             }
                         }
