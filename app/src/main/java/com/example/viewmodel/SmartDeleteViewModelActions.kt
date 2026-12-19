@@ -344,3 +344,43 @@ fun PocketManagerViewModel.undoLastDelete(snapshot: UndoableDeleteSnapshot) {
         showToast("${snapshot.label} restored", ToastKind.SUCCESS)
     }
 }
+
+/**
+ * Single-tap category reassignment from [CategoryTransactionsSheet].
+ * Preserves every other transaction field (amount, account, party, note, linkedNoteId,
+ * fee, beneficiary, recurring link, timestamps) and emits a global [PendingUndoEvent].
+ */
+fun PocketManagerViewModel.moveTransactionCategory(txId: Int, newCategoryId: Int?) {
+    val profile = activeProfileSnapshotInternal()
+    viewModelScope.launch {
+        val db = activeDatabaseInternal()
+        val dao = db.pocketDao()
+        val existing = dao.getTransactionById(txId) ?: return@launch
+        if (existing.categoryId == newCategoryId) {
+            showToast("Transaction is already in this category", ToastKind.INFO)
+            return@launch
+        }
+
+        val allCats = uiState.value.allCategoriesFlat
+        val oldCatName = existing.categoryId?.let { oldId ->
+            allCats.find { it.id == oldId }?.name
+        } ?: "Uncategorized"
+        val newCatName = newCategoryId?.let { targetId ->
+            allCats.find { it.id == targetId }?.name
+        } ?: "Uncategorized"
+
+        dao.updateTransaction(existing.copy(categoryId = newCategoryId))
+        PocketWidgetUpdater.refreshAllWidgets(appContextInternal())
+        emitPendingUndoEventInternal(
+            PendingUndoEvent(
+                message = "Moved to \"$newCatName\"",
+                snapshot = UndoableDeleteSnapshot.TransactionCategoryMove(
+                    dbName = profile.dbName,
+                    label = "Category ($oldCatName)",
+                    txId = existing.id,
+                    previousCategoryId = existing.categoryId
+                )
+            )
+        )
+    }
+}

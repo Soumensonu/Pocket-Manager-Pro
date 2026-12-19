@@ -159,6 +159,13 @@ sealed class UndoableDeleteSnapshot {
         val previousRecurringPlan: RecurringPaymentEntity?
     ) : UndoableDeleteSnapshot()
 
+    data class TransactionCategoryMove(
+        override val dbName: String,
+        override val label: String,
+        val txId: Int,
+        val previousCategoryId: Int?
+    ) : UndoableDeleteSnapshot()
+
     data class AccountPermanent(
         override val dbName: String,
         override val label: String,
@@ -362,6 +369,12 @@ object UndoRestoreExecutor {
                 is UndoableDeleteSnapshot.Transaction -> {
                     dao.insertTransaction(snapshot.entity)
                     snapshot.previousRecurringPlan?.let { dao.updateRecurringPayment(it) }
+                }
+
+                is UndoableDeleteSnapshot.TransactionCategoryMove -> {
+                    dao.getTransactionById(snapshot.txId)?.let { current ->
+                        dao.updateTransaction(current.copy(categoryId = snapshot.previousCategoryId))
+                    }
                 }
 
                 is UndoableDeleteSnapshot.AccountPermanent -> {

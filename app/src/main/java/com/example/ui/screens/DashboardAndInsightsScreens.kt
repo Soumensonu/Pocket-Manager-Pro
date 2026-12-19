@@ -35,6 +35,7 @@ import com.example.data.ProfileMetadata
 import com.example.domain.CategorySlice
 import com.example.domain.DashboardData
 import com.example.domain.FormatUtils
+import com.example.domain.MemberExpenseReportEngine
 import com.example.ui.components.*
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.PocketTheme
@@ -83,6 +84,7 @@ fun DashboardScreen(
     var qrDate by remember { mutableStateOf(FormatUtils.todayStr()) }
     var qrTime by remember { mutableStateOf("09:00") }
     var qrNotes by remember { mutableStateOf("") }
+    var categorySheetSelection by remember { mutableStateOf<Int?>(null) }
 
     PocketSpeedDialFab(
         fabTestTag = "dashboard_speed_dial_fab",
@@ -748,39 +750,85 @@ fun DashboardScreen(
             TrendChart(data = dash.trend)
         }
 
-        // Where it went (Category Donut)
+        // Where it went (Interactive Category Donut)
         Panel {
-            PanelHead(
-                title = "Where it went",
-                sub = "This month by category",
-                icon = { PocketIco(name = "folder", tint = c.brand600, size = 18.dp) }
-            )
-            if (dash.categorySplit.isNotEmpty()) {
-                DonutChart(
-                    data = dash.categorySplit,
-                    centerContent = {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val monthTotalPaise = remember(dash.monthExpense) {
+                MemberExpenseReportEngine.toMinorUnits(dash.monthExpense)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = monthTotalPaise > 0L || dash.categorySplit.isNotEmpty()) {
+                        categorySheetSelection = CATEGORY_SHEET_ALL_ID
+                    }
+                    .testTag("where_it_went_header_btn")
+            ) {
+                PanelHead(
+                    title = "Where it went",
+                    sub = "This month by category · Tap to inspect",
+                    icon = { PocketIco(name = "folder", tint = c.brand600, size = 18.dp) },
+                    right = if (monthTotalPaise > 0L || dash.categorySplit.isNotEmpty()) {
+                        {
                             Text(
-                                text = "SPENT",
+                                text = "All →",
                                 fontFamily = PlusJakartaFontFamily,
-                                fontSize = 9.5.sp,
-                                color = c.ink600
-                            )
-                            Text(
-                                text = FormatUtils.money(dash.monthExpense, compact = true),
-                                fontFamily = SpaceGroteskFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                                color = c.ink900
+                                fontSize = 11.5.sp,
+                                color = c.brand600,
+                                modifier = Modifier.padding(top = 2.dp)
                             )
                         }
-                    }
+                    } else null
                 )
-                Spacer(modifier = Modifier.height(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            }
+            if (dash.categorySplit.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { categorySheetSelection = CATEGORY_SHEET_ALL_ID }
+                        .padding(vertical = 4.dp)
+                        .testTag("where_it_went_donut_btn")
+                ) {
+                    DonutChart(
+                        data = dash.categorySplit,
+                        centerContent = {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "SPENT",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 9.5.sp,
+                                    color = c.ink600
+                                )
+                                Text(
+                                    text = MemberExpenseReportEngine.formatMinorUnits(monthTotalPaise, compact = true),
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    color = c.ink900
+                                )
+                            }
+                        }
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     dash.categorySplit.take(5).forEach { slice ->
+                        val slicePaise = remember(slice.value) {
+                            MemberExpenseReportEngine.toMinorUnits(slice.value)
+                        }
+                        val sliceBp = remember(slicePaise, monthTotalPaise) {
+                            MemberExpenseReportEngine.shareBasisPoints(slicePaise, monthTotalPaise)
+                        }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { categorySheetSelection = slice.id }
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 6.dp, vertical = 6.dp)
+                                .testTag("where_it_went_cat_row_${slice.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -800,22 +848,89 @@ fun DashboardScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = FormatUtils.money(slice.value, compact = true),
+                                text = MemberExpenseReportEngine.formatMinorUnits(slicePaise, compact = true),
                                 fontFamily = SpaceGroteskFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp,
                                 color = c.ink900
                             )
                             Text(
-                                text = FormatUtils.pct(if (dash.monthExpense > 0) (slice.value / dash.monthExpense) * 100.0 else 0.0),
+                                text = MemberExpenseReportEngine.formatBasisPointsPct(sliceBp),
                                 fontFamily = SpaceGroteskFontFamily,
                                 fontSize = 10.5.sp,
                                 color = c.ink600,
-                                modifier = Modifier.width(38.dp),
+                                modifier = Modifier.width(42.dp),
                                 textAlign = TextAlign.End
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = "Open ${slice.name} transactions",
+                                tint = c.ink600.copy(alpha = 0.6f),
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
+                    if (dash.categorySplit.size > 5) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { categorySheetSelection = CATEGORY_SHEET_ALL_ID }
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 6.dp, vertical = 6.dp)
+                                .testTag("where_it_went_all_cats_btn"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "View all ${FormatUtils.bn(dash.categorySplit.size)} categories",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                                color = c.brand600
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = "View all categories",
+                                tint = c.brand600,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            } else if (monthTotalPaise > 0L) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { categorySheetSelection = CATEGORY_SHEET_ALL_ID }
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 8.dp, vertical = 10.dp)
+                        .testTag("where_it_went_uncategorized_btn"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Uncategorized spending this month",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.5.sp,
+                            color = c.ink900
+                        )
+                        Text(
+                            text = "${MemberExpenseReportEngine.formatMinorUnits(monthTotalPaise)} · Tap to assign categories",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.5.sp,
+                            color = c.ink600
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = "Inspect uncategorized expenses",
+                        tint = c.brand600,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             } else {
                 EmptyStateBox(
@@ -938,6 +1053,14 @@ fun DashboardScreen(
             }
         }
     }
+
+    CategoryTransactionsSheet(
+        selectedCategoryId = categorySheetSelection,
+        state = state,
+        viewModel = viewModel,
+        onSelectCategoryId = { categorySheetSelection = it },
+        onDismiss = { categorySheetSelection = null }
+    )
 }
 
 @Composable
