@@ -30,6 +30,7 @@ import com.example.domain.FinanceEngine
 import com.example.domain.FormatUtils
 import com.example.domain.GoalDetail
 import com.example.domain.GoalTxnDetail
+import com.example.domain.InterestDepositEngine
 import com.example.domain.RecurringPaymentDetail
 import com.example.ui.components.*
 import com.example.ui.theme.PlusJakartaFontFamily
@@ -40,6 +41,8 @@ import com.example.ui.theme.parseHexColor
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.QuickMode
+import com.example.viewmodel.postRecurringIncomeOrInterest
+import com.example.viewmodel.toggleRecurringAutoPost
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -58,30 +61,24 @@ fun RecurringScreen(
     val c = PocketTheme.colors
     val context = LocalContext.current
 
-    var activeTab by remember { mutableStateOf("active") } // active, paused
+    var activeTab by remember { mutableStateOf("active") } // active, income, paused
     var kindFilter by remember { mutableStateOf("all") }
 
-    var modalOpen by remember { mutableStateOf(false) }
-    var editId by remember { mutableStateOf<Int?>(null) }
-    var name by remember { mutableStateOf("") }
-    var kind by remember { mutableStateOf("subscription") }
-    var amount by remember { mutableStateOf("") }
-    var frequency by remember { mutableStateOf("monthly") }
-    var intervalCount by remember { mutableStateOf("1") }
-    var nextDueDate by remember { mutableStateOf(FormatUtils.todayStr()) }
-    var dueTime by remember { mutableStateOf("09:00") }
-    var alertDaysBefore by remember { mutableStateOf(3) }
-    var accountId by remember { mutableStateOf<Int?>(null) }
-    var categoryId by remember { mutableStateOf<Int?>(null) }
-    var totalInstallments by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
+    var sheetOpen by remember { mutableStateOf(false) }
+    var editingSchedule by remember { mutableStateOf<RecurringPaymentDetail?>(null) }
+    var initialSheetDirection by remember { mutableStateOf("expense") }
 
     var paying by remember { mutableStateOf<RecurringPaymentDetail?>(null) }
     var payAmount by remember { mutableStateOf("") }
     var payAccountId by remember { mutableStateOf<Int?>(null) }
     var payNote by remember { mutableStateOf("") }
 
-    val activePayments = state.recurringPayments.filter { it.isActive }
+    val todayStr = FormatUtils.todayStr()
+    val activePayments = state.recurringPayments.filter { it.isActive && !it.isIncome }
+    val activeIncomePlans = state.recurringPayments.filter { it.isActive && it.isIncome }
+    val dueManualIncome = remember(state.recurringPayments, todayStr) {
+        state.recurringPayments.filter { InterestDepositEngine.isDueForManualReview(it.entity, todayStr) }
+    }
     val monthlyRunRate = activePayments.sumOf { p ->
         val mult = when (p.frequency) {
             "weekly" -> 52.0 / 12.0
@@ -92,23 +89,28 @@ fun RecurringScreen(
         }
         p.amount * mult
     }
-    val dueSoon = activePayments.filter { it.daysUntil in 0..it.alertDaysBefore }
-    val overdue = activePayments.filter { it.overdue }
+    val monthlyIncomePaise = activeIncomePlans.sumOf { p ->
+        InterestDepositEngine.previewPosting(p.entity, todayStr).postingAmountPaise
+    }
+    val dueSoon = state.recurringPayments.filter { it.isActive && it.daysUntil in 0..it.alertDaysBefore }
+    val overdue = state.recurringPayments.filter { it.isActive && it.overdue }
 
     val visible = state.recurringPayments.filter { p ->
-        (if (activeTab == "active") p.isActive else !p.isActive) &&
-            (kindFilter == "all" || p.kind == kindFilter)
+        val tabMatch = when (activeTab) {
+            "active" -> p.isActive && !p.isIncome
+            "income" -> p.isActive && p.isIncome
+            else -> !p.isActive
+        }
+        tabMatch && (kindFilter == "all" || p.kind == kindFilter)
     }
 
     PocketSpeedDialFab(
         fabTestTag = "add_recurring_button",
-        contentDescription = "Add recurring payment",
+        contentDescription = "Add recurring schedule",
         onDirectClick = {
-            editId = null
-            name = ""; kind = "subscription"; amount = ""; frequency = "monthly"; intervalCount = "1"
-            nextDueDate = FormatUtils.todayStr(); dueTime = "09:00"; alertDaysBefore = 3
-            accountId = state.accounts.firstOrNull()?.id; categoryId = null; totalInstallments = ""; note = ""
-            modalOpen = true
+            editingSchedule = null
+            initialSheetDirection = if (activeTab == "income") "income" else "expense"
+            sheetOpen = true
         }
     )
 
@@ -118,25 +120,36 @@ fun RecurringScreen(
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard(
-                label = "Active schedules",
-                value = FormatUtils.bn(activePayments.size),
-                sub = "Subscriptions, EMIs & bills",
+                label = "Monthly bills",
+                value = FormatUtils.money(monthlyRunRate, compact = true),
+                sub = "${FormatUtils.bn(activePayments.size)} active bills",
+                tone = BadgeTone.WARN,
                 modifier = Modifier.weight(1f)
             )
             StatCard(
-                label = "Monthly run rate",
-                value = FormatUtils.money(monthlyRunRate, compact = true),
-                sub = "Normalised monthly",
-                tone = BadgeTone.WARN,
+                label = "Monthly income",
+                value = InterestDepositEngine.formatPaise(monthlyIncomePaise),
+                sub = "${FormatUtils.bn(activeIncomePlans.size)} deposits / income",
+                tone = BadgeTone.GOOD,
                 modifier = Modifier.weight(1f)
             )
         }
         StatCard(
             label = "Due soon",
             value = FormatUtils.bn(dueSoon.size),
-            sub = "${FormatUtils.bn(overdue.size)} overdue",
+            sub = "${FormatUtils.bn(overdue.size)} overdue · ${FormatUtils.bn(dueManualIncome.size)} awaiting review",
             tone = if (dueSoon.isNotEmpty() || overdue.isNotEmpty()) BadgeTone.WARN else BadgeTone.GOOD,
             modifier = Modifier.fillMaxWidth()
+        )
+
+        InterestDepositDueReviewCard(
+            duePlans = dueManualIncome,
+            viewModel = viewModel,
+            onEdit = { plan ->
+                editingSchedule = plan
+                initialSheetDirection = plan.direction
+                sheetOpen = true
+            }
         )
 
         Row(
@@ -148,8 +161,9 @@ fun RecurringScreen(
                 value = activeTab,
                 onChange = { activeTab = it },
                 options = listOf(
-                    SegmentOption("active", "Active"),
-                    SegmentOption("paused", "Paused / Done")
+                    SegmentOption("active", "Bills"),
+                    SegmentOption("income", "Income (${activeIncomePlans.size})"),
+                    SegmentOption("paused", "Paused")
                 )
             )
             PocketBtn(
@@ -163,9 +177,17 @@ fun RecurringScreen(
         if (visible.isEmpty()) {
             Panel {
                 EmptyStateBox(
-                    title = if (activeTab == "active") "No recurring payments yet" else "No paused schedules",
-                    sub = "Add subscriptions, EMIs, insurance premiums or regular bills. Nothing is auto-charged; you confirm every payment.",
-                    iconName = "repeat"
+                    title = when (activeTab) {
+                        "active" -> "No recurring bills yet"
+                        "income" -> "No income or deposits yet"
+                        else -> "No paused schedules"
+                    },
+                    sub = if (activeTab == "income") {
+                        "Add recurring salary or interest-bearing deposits with Simple or Compound math and Auto-Post control."
+                    } else {
+                        "Add subscriptions, EMIs, insurance premiums or regular bills. Nothing is auto-charged; you confirm every payment."
+                    },
+                    iconName = if (activeTab == "income") "coins" else "repeat"
                 )
             }
         } else {
@@ -185,20 +207,34 @@ fun RecurringScreen(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(c.brand50),
+                                    .background(if (p.isIncome) Color(0xFF102620) else c.brand50),
                                 contentAlignment = Alignment.Center
                             ) {
                                 PocketIco(
-                                    name = if (p.kind == "emi") "credit-card" else if (p.kind == "premium") "shield-check" else "repeat",
-                                    tint = c.brand600
+                                    name = when {
+                                        p.isIncome && p.hasInterest -> "coins"
+                                        p.isIncome -> "wallet"
+                                        p.kind == "emi" -> "credit-card"
+                                        p.kind == "premium" -> "shield-check"
+                                        else -> "repeat"
+                                    },
+                                    tint = if (p.isIncome) Color(0xFF52E0A1) else c.brand600
                                 )
                             }
                             Column {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(p.name, fontFamily = SoraFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = c.ink900)
                                     PocketBadge(
-                                        text = FormatUtils.RECURRING_KIND_LABEL[p.kind] ?: p.kind,
-                                        tone = if (p.kind == "emi") BadgeTone.WARN else BadgeTone.NEUTRAL
+                                        text = when {
+                                            p.isIncome && p.hasInterest -> "Deposit"
+                                            p.isIncome -> "Income"
+                                            else -> FormatUtils.RECURRING_KIND_LABEL[p.kind] ?: p.kind
+                                        },
+                                        tone = when {
+                                            p.isIncome -> BadgeTone.GOOD
+                                            p.kind == "emi" -> BadgeTone.WARN
+                                            else -> BadgeTone.NEUTRAL
+                                        }
                                     )
                                 }
                                 Text(
@@ -209,8 +245,19 @@ fun RecurringScreen(
                                 )
                             }
                         }
-                        IconButton(onClick = { viewModel.deleteRecurringPayment(p.id) }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = c.coral, modifier = Modifier.size(16.dp))
+                        Row {
+                            IconButton(
+                                onClick = {
+                                    editingSchedule = p
+                                    initialSheetDirection = p.direction
+                                    sheetOpen = true
+                                }
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = "Edit schedule", tint = c.brand600, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { viewModel.deleteRecurringPayment(p.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = c.coral, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
 
@@ -221,7 +268,12 @@ fun RecurringScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column {
-                                Text("SCHEDULED AMOUNT", fontSize = 9.sp, color = c.ink600, fontFamily = PlusJakartaFontFamily)
+                                Text(
+                                    text = if (p.isIncome && p.hasInterest) "PRINCIPAL BALANCE" else "SCHEDULED AMOUNT",
+                                    fontSize = 9.sp,
+                                    color = c.ink600,
+                                    fontFamily = PlusJakartaFontFamily
+                                )
                                 Text(FormatUtils.money(p.amount), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = c.ink900, fontFamily = SpaceGroteskFontFamily)
                             }
                             Column(horizontalAlignment = Alignment.End) {
@@ -229,6 +281,16 @@ fun RecurringScreen(
                                 Text("${FormatUtils.formatDate(p.nextDueDate)} · ${p.dueTime}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.ink900, fontFamily = PlusJakartaFontFamily)
                             }
                         }
+                    }
+
+                    if (p.isIncome) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        RecurringIncomeCardStrip(
+                            plan = p,
+                            onToggleAutoPost = { enabled ->
+                                viewModel.toggleRecurringAutoPost(p.id, enabled)
+                            }
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -247,16 +309,24 @@ fun RecurringScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PocketBtn(
-                            text = "Record payment",
-                            size = BtnSize.SM,
-                            onClick = {
-                                paying = p
-                                payAmount = p.amount.toString()
-                                payAccountId = p.accountId ?: state.accounts.firstOrNull()?.id
-                                payNote = ""
-                            }
-                        )
+                        if (p.isIncome) {
+                            PocketBtn(
+                                text = if (p.hasInterest) "Post interest" else "Post income",
+                                size = BtnSize.SM,
+                                onClick = { viewModel.postRecurringIncomeOrInterest(p.id) }
+                            )
+                        } else {
+                            PocketBtn(
+                                text = "Record payment",
+                                size = BtnSize.SM,
+                                onClick = {
+                                    paying = p
+                                    payAmount = p.amount.toString()
+                                    payAccountId = p.accountId ?: state.accounts.firstOrNull()?.id
+                                    payNote = ""
+                                }
+                            )
+                        }
                         PocketBtn(
                             text = if (p.isActive) "Pause" else "Resume",
                             size = BtnSize.SM,
@@ -277,134 +347,18 @@ fun RecurringScreen(
         }
     }
 
-    // Add / Edit Recurring Modal
-    PocketModal(
-        open = modalOpen,
-        onClose = { modalOpen = false },
-        title = if (editId != null) "Edit recurring schedule" else "Add recurring payment",
-        sub = "Payments are recorded only when you confirm them",
-        footer = {
-            PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { modalOpen = false })
-            PocketBtn(
-                text = "Save schedule",
-                onClick = {
-                    if (!isValidYmdDate(nextDueDate)) {
-                        viewModel.showToast("Please enter a valid next due date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
-                        return@PocketBtn
-                    }
-                    viewModel.saveRecurringPayment(
-                        editId = editId,
-                        name = name,
-                        kind = kind,
-                        amount = amount.toDoubleOrNull() ?: 0.0,
-                        frequency = frequency,
-                        intervalCount = intervalCount.toIntOrNull() ?: 1,
-                        nextDueDate = nextDueDate,
-                        dueTime = dueTime,
-                        alertDaysBefore = alertDaysBefore,
-                        accountId = accountId,
-                        categoryId = categoryId,
-                        personId = null,
-                        totalInstallments = totalInstallments.toIntOrNull(),
-                        note = note
-                    )
-                    modalOpen = false
-                }
-            )
+    // Dark-Emerald Add / Edit Recurring Bill & Income / Interest Deposit Sheet
+    RecurringIncomeFormSheet(
+        open = sheetOpen,
+        editing = editingSchedule,
+        initialDirection = initialSheetDirection,
+        state = state,
+        viewModel = viewModel,
+        onDismiss = {
+            sheetOpen = false
+            editingSchedule = null
         }
-    ) {
-        PocketField(label = "Payment name") {
-            PocketInput(
-                value = name,
-                onValueChange = { name = it },
-                placeholder = "e.g. Netflix, Car Loan, Insurance",
-                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words,
-                imeAction = ImeAction.Next
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PocketField(label = "Type", modifier = Modifier.weight(1f)) {
-                val (recurringOptions, customRecurring) = buildStringDropdownOptions(
-                    standard = FormatUtils.RECURRING_KIND_LABEL.toList(),
-                    customValues = state.settings.customDropdownOptions[CustomDropdownKeys.RECURRING_TYPE].orEmpty(),
-                    currentValue = kind,
-                    labelResolver = FormatUtils::recurringKindLabel
-                )
-                CustomizableDropdownField(
-                    value = kind,
-                    onValueChange = { kind = it },
-                    options = recurringOptions,
-                    customValues = customRecurring,
-                    onDeleteCustomOption = { removed ->
-                        viewModel.removeCustomDropdownOption(CustomDropdownKeys.RECURRING_TYPE, removed)
-                        if (kind.equals(removed, ignoreCase = true)) {
-                            kind = "subscription"
-                        }
-                    },
-                    addActionLabel = "+ Add Custom",
-                    addDialogTitle = "Add Recurring Payment Type",
-                    addDialogSubtitle = "Saved for all future recurring bills & subscriptions",
-                    addInputLabel = "Payment Type Name",
-                    addInputPlaceholder = "e.g. Gym Membership, Society Dues",
-                    onAddCustom = { label, _ ->
-                        viewModel.addCustomDropdownOption(CustomDropdownKeys.RECURRING_TYPE, label)?.let { created ->
-                            kind = created
-                        }
-                    },
-                    testTag = "recurring_type_dropdown"
-                )
-            }
-            PocketField(label = "Amount", modifier = Modifier.weight(1f)) {
-                PocketMoneyInput(
-                    value = amount,
-                    onValueChange = { amount = it },
-                    imeAction = ImeAction.Next
-                )
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PocketField(label = "Frequency", modifier = Modifier.weight(1f)) {
-                PocketSelect(
-                    value = frequency,
-                    onValueChange = { frequency = it },
-                    options = FormatUtils.RECURRING_FREQ_LABEL.map { (k, v) -> SelectOption(k, v) }
-                )
-            }
-            PocketField(label = "Next due date", modifier = Modifier.weight(1f)) {
-                PocketDateInput(
-                    value = nextDueDate,
-                    onValueChange = { nextDueDate = it }
-                )
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PocketField(label = "Reminder time", modifier = Modifier.weight(1f)) {
-                PocketTimePickerInput(
-                    value = dueTime,
-                    onValueChange = { dueTime = it },
-                    testTag = "recurring_due_time_picker"
-                )
-            }
-            PocketField(label = "Pay from account", modifier = Modifier.weight(1f)) {
-                PocketSelect(
-                    value = accountId,
-                    onValueChange = { accountId = it },
-                    options = state.accounts.map { SelectOption<Int?>(it.id, it.name) }
-                )
-            }
-        }
-        PocketField(label = "EMI installments (optional)") {
-            PocketInput(
-                value = totalInstallments,
-                onValueChange = { totalInstallments = it },
-                placeholder = "e.g. 24",
-                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
-                keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
-                autoCapitalize = false,
-                imeAction = ImeAction.Done
-            )
-        }
-    }
+    )
 
     // Confirm Payment Modal
     PocketModal(

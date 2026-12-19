@@ -36,6 +36,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.domain.AccountBalance
 import com.example.domain.CustomDropdownKeys
 import com.example.domain.FormatUtils
+import com.example.domain.TxRow
 import com.example.ui.components.*
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.PocketTheme
@@ -73,7 +74,8 @@ private data class AccountLedgerItem(
     val isCredit: Boolean,
     val isTransfer: Boolean,
     val iconName: String,
-    val accentHex: String
+    val accentHex: String,
+    val sourceTx: TxRow? = null
 )
 
 private fun buildAccountLedgerItems(
@@ -104,7 +106,8 @@ private fun buildAccountLedgerItems(
                         isCredit = true,
                         isTransfer = false,
                         iconName = t.categoryIcon.ifBlank { "arrow-down-left" },
-                        accentHex = t.categoryColor.ifBlank { "#0b6b54" }
+                        accentHex = t.categoryColor.ifBlank { "#0b6b54" },
+                        sourceTx = t
                     )
                 )
             }
@@ -128,7 +131,8 @@ private fun buildAccountLedgerItems(
                         isCredit = false,
                         isTransfer = false,
                         iconName = t.categoryIcon.ifBlank { "arrow-up-right" },
-                        accentHex = t.categoryColor.ifBlank { "#e2574c" }
+                        accentHex = t.categoryColor.ifBlank { "#e2574c" },
+                        sourceTx = t
                     )
                 )
             }
@@ -151,7 +155,8 @@ private fun buildAccountLedgerItems(
                             isCredit = false,
                             isTransfer = true,
                             iconName = "arrow-left-right",
-                            accentHex = "#0e7490"
+                            accentHex = "#0e7490",
+                            sourceTx = t
                         )
                     )
                 }
@@ -172,7 +177,8 @@ private fun buildAccountLedgerItems(
                             isCredit = true,
                             isTransfer = true,
                             iconName = "arrow-left-right",
-                            accentHex = "#0b6b54"
+                            accentHex = "#0b6b54",
+                            sourceTx = t
                         )
                     )
                 }
@@ -342,6 +348,7 @@ fun AccountsScreen(
     var type by remember { mutableStateOf("mobile") }
     var institution by remember { mutableStateOf("") }
     var openingBalance by remember { mutableStateOf("") }
+    var openingBalanceSign by remember { mutableStateOf("due") } // "due" (-), "credit" (+) for Credit Cards
     var color by remember { mutableStateOf("#0b6b54") }
     var icon by remember { mutableStateOf("smartphone") }
     var creditLimit by remember { mutableStateOf("") }
@@ -374,6 +381,7 @@ fun AccountsScreen(
         type = "mobile"
         institution = ""
         openingBalance = ""
+        openingBalanceSign = "due"
         color = "#0b6b54"
         icon = "smartphone"
         creditLimit = ""
@@ -388,10 +396,12 @@ fun AccountsScreen(
         type = a.type
         institution = a.institution ?: ""
         val obPaise = com.example.domain.MemberExpenseReportEngine.toMinorUnits(a.openingBalance)
+        openingBalanceSign = if (a.isCreditCard && obPaise > 0L) "credit" else "due"
+        val absObPaise = if (a.isCreditCard) kotlin.math.abs(obPaise) else obPaise
         openingBalance = when {
-            obPaise == 0L -> ""
-            obPaise % 100L == 0L -> (obPaise / 100L).toString()
-            else -> String.format(java.util.Locale.US, "%.2f", obPaise / 100.0)
+            absObPaise == 0L -> ""
+            absObPaise % 100L == 0L -> (absObPaise / 100L).toString()
+            else -> String.format(java.util.Locale.US, "%.2f", absObPaise / 100.0)
         }
         val limPaise = a.creditLimitPaise
         creditLimit = when {
@@ -559,7 +569,7 @@ fun AccountsScreen(
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
-                    if (a.isCreditCard) {
+                    if (a.isCreditCard && state.featureFlags.creditCards) {
                         val dueFormatted = com.example.domain.MemberExpenseReportEngine.formatMinorUnits(a.currentDuePaise)
                         val availFormatted = com.example.domain.MemberExpenseReportEngine.formatMinorUnits(a.availableLimitPaise)
                         val limitFormatted = com.example.domain.MemberExpenseReportEngine.formatMinorUnits(a.creditLimitPaise)
@@ -721,6 +731,7 @@ fun AccountsScreen(
         AccountTransactionHistoryDialog(
             account = selectedHistoryAccount,
             state = state,
+            viewModel = viewModel,
             onDismiss = { selectedHistoryAccountId = null }
         )
     }
@@ -734,13 +745,22 @@ fun AccountsScreen(
             PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { modalOpen = false })
             PocketBtn(
                 text = "Save",
+                testTag = "account_save_button",
                 onClick = {
+                    val rawObPaise = kotlin.math.abs(
+                        com.example.domain.MemberExpenseReportEngine.toMinorUnits(openingBalance.toDoubleOrNull() ?: 0.0)
+                    )
+                    val signedObPaise = if (type.equals("card", true) && openingBalanceSign == "due") {
+                        -rawObPaise
+                    } else {
+                        rawObPaise
+                    }
                     viewModel.saveAccount(
                         editId = editId,
                         name = name,
                         type = type,
                         institution = institution,
-                        openingBalance = openingBalance.toDoubleOrNull() ?: 0.0,
+                        openingBalance = signedObPaise / 100.0,
                         color = color,
                         icon = icon,
                         creditLimit = creditLimit.toDoubleOrNull() ?: 0.0,
@@ -801,11 +821,42 @@ fun AccountsScreen(
                 )
             }
         }
-        PocketField(
-            label = if (type.equals("card", true)) "Opening balance (negative for current due)" else "Opening balance",
-            hint = if (type.equals("card", true)) "Enter e.g. -5000 if ₹5,000 is already due on this card" else "Enter any amount already held"
-        ) {
-            PocketMoneyInput(value = openingBalance, onValueChange = { openingBalance = it })
+        if (type.equals("card", true)) {
+            val absObPaisePreview = kotlin.math.abs(
+                com.example.domain.MemberExpenseReportEngine.toMinorUnits(openingBalance.toDoubleOrNull() ?: 0.0)
+            )
+            val signedObPaisePreview = if (openingBalanceSign == "due") -absObPaisePreview else absObPaisePreview
+            val limPaisePreview = com.example.domain.MemberExpenseReportEngine.toMinorUnits(creditLimit.toDoubleOrNull() ?: 0.0)
+            val availPreviewText = if (limPaisePreview > 0L) {
+                " · Avail Limit: ${com.example.domain.MemberExpenseReportEngine.formatMinorUnits(limPaisePreview + signedObPaisePreview)}"
+            } else ""
+            PocketField(
+                label = "Opening balance type",
+                hint = if (openingBalanceSign == "due") "Amount you currently owe on this card (saved as negative)" else "Extra credit / overpayment held on this card (saved as positive)"
+            ) {
+                SegmentedControl(
+                    value = openingBalanceSign,
+                    onChange = { openingBalanceSign = it },
+                    options = listOf(
+                        SegmentOption("due", "Due (−)"),
+                        SegmentOption("credit", "Credit (+)")
+                    ),
+                    modifier = Modifier.testTag("card_opening_balance_sign_toggle")
+                )
+            }
+            PocketField(
+                label = if (openingBalanceSign == "due") "Opening due amount (−)" else "Opening credit balance (+)",
+                hint = "Saved as ${com.example.domain.MemberExpenseReportEngine.formatMinorUnits(signedObPaisePreview)}$availPreviewText"
+            ) {
+                PocketMoneyInput(value = openingBalance, onValueChange = { openingBalance = it })
+            }
+        } else {
+            PocketField(
+                label = "Opening balance",
+                hint = "Enter any amount already held"
+            ) {
+                PocketMoneyInput(value = openingBalance, onValueChange = { openingBalance = it })
+            }
         }
         if (type.equals("card", true)) {
             WellBox(padding = 12.dp) {
@@ -985,6 +1036,7 @@ fun AccountsScreen(
 private fun AccountTransactionHistoryDialog(
     account: AccountBalance,
     state: AppUiState,
+    viewModel: PocketManagerViewModel,
     onDismiss: () -> Unit
 ) {
     val c = PocketTheme.colors
@@ -992,6 +1044,7 @@ private fun AccountTransactionHistoryDialog(
     val typeLabel = FormatUtils.ACCOUNT_TYPE_LABEL[account.type] ?: account.type
 
     var activeFilter by remember(account.id) { mutableStateOf(AccountHistoryFilter.ALL) }
+    var detailTx by remember(account.id) { mutableStateOf<TxRow?>(null) }
 
     val allItems = remember(account.id, state.txs, state.goals, state.debts, state.groups) {
         buildAccountLedgerItems(account.id, state)
@@ -1347,12 +1400,22 @@ private fun AccountTransactionHistoryDialog(
 
                             items(items = dayEntries, key = { it.key }) { item ->
                                 val itemColor = parseHexColor(item.accentHex)
+                                val linkedSourceTx = item.sourceTx
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(c.paper50)
                                         .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                                        .then(
+                                            if (linkedSourceTx != null) {
+                                                Modifier
+                                                    .clickable { detailTx = linkedSourceTx }
+                                                    .testTag("account_history_tx_${linkedSourceTx.id}")
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1376,15 +1439,24 @@ private fun AccountTransactionHistoryDialog(
                                         modifier = Modifier.weight(1f),
                                         verticalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
-                                        Text(
-                                            text = item.title,
-                                            fontFamily = SoraFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.5.sp,
-                                            color = c.ink900,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = item.title,
+                                                fontFamily = SoraFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.5.sp,
+                                                color = c.ink900,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (state.featureFlags.notesAndChecklists && linkedSourceTx?.linkedNoteId != null) {
+                                                LinkedNoteCardChip()
+                                            }
+                                        }
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1442,6 +1514,13 @@ private fun AccountTransactionHistoryDialog(
                 }
             }
         }
+        TransactionDetailSheet(
+            tx = detailTx,
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { detailTx = null },
+            onBeforeModify = { onDismiss() }
+        )
     }
 }
 
@@ -1566,7 +1645,7 @@ fun TransactionsScreen(
         )
 
         // Pending SMS Review Queue Banner
-        if (state.detectedPayments.isNotEmpty()) {
+        if (state.featureFlags.smartSmsGmailReader && state.detectedPayments.isNotEmpty()) {
             Panel {
                 PanelHead(
                     title = "Pending SMS Review (${FormatUtils.bn(state.detectedPayments.size)} New)",
@@ -1740,7 +1819,9 @@ fun TransactionsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    .clickable { viewModel.openTransactionDetail(t) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("transaction_row_${t.id}"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
@@ -1787,6 +1868,9 @@ fun TransactionsScreen(
                                                 text = "For: ${t.beneficiaryMemberName}",
                                                 tone = BadgeTone.BRAND
                                             )
+                                        }
+                                        if (state.featureFlags.notesAndChecklists && t.linkedNoteId != null) {
+                                            LinkedNoteCardChip()
                                         }
                                     }
                                     val sub = buildString {

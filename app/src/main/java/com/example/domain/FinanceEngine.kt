@@ -68,6 +68,7 @@ data class TxRow(
     val categoryId: Int? get() = entity.categoryId
     val personId: Int? get() = entity.personId
     val beneficiaryMemberId: Int? get() = entity.beneficiaryMemberId
+    val linkedNoteId: Int? get() = entity.linkedNoteId
     val party: String? get() = entity.party
     val note: String? get() = entity.note
     val date: String get() = entity.date
@@ -373,6 +374,14 @@ data class RecurringPaymentDetail(
     val paidInstallments: Int get() = entity.paidInstallments
     val isActive: Boolean get() = entity.isActive
     val note: String? get() = entity.note
+    val direction: String get() = entity.direction
+    val hasInterest: Boolean get() = entity.hasInterest
+    val interestMethod: String get() = entity.interestMethod
+    val interestRateBps: Int get() = entity.interestRateBps
+    val ratePeriod: String get() = entity.ratePeriod
+    val autoPost: Boolean get() = entity.autoPost
+    val lastPostedPeriodKey: String? get() = entity.lastPostedPeriodKey
+    val isIncome: Boolean get() = entity.direction == "income"
 }
 
 data class ChecklistDetail(

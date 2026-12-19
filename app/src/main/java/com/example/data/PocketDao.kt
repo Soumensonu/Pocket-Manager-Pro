@@ -240,6 +240,12 @@ interface PocketDao {
     @Query("DELETE FROM transactions WHERE id = :id")
     suspend fun deleteTransaction(id: Int)
 
+    @Query("UPDATE transactions SET linkedNoteId = :noteId WHERE id = :txId")
+    suspend fun updateTransactionLinkedNoteId(txId: Int, noteId: Int?)
+
+    @Query("UPDATE transactions SET linkedNoteId = NULL WHERE linkedNoteId = :noteId")
+    suspend fun clearTransactionLinkedNoteId(noteId: Int)
+
     // Budgets & Budget Items
     @Query("SELECT * FROM budgets ORDER BY id DESC")
     fun observeBudgets(): Flow<List<BudgetEntity>>
@@ -519,6 +525,9 @@ interface PocketDao {
 
     @Update
     suspend fun updateNote(note: NoteEntity)
+
+    @Query("SELECT * FROM notes WHERE id = :id LIMIT 1")
+    suspend fun getNoteById(id: Int): NoteEntity?
 
     @Query("DELETE FROM notes WHERE id = :id")
     suspend fun deleteNote(id: Int)

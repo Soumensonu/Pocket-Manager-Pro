@@ -31,6 +31,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.ClientProjectReportBuilder
 import com.example.domain.FormatUtils
 import com.example.domain.ReportFilterState
 import com.example.domain.ReportKpiCard
@@ -68,6 +70,7 @@ private fun iconForReportModule(module: ReportModule, isBusiness: Boolean): Imag
     ReportModule.CREDIT_CARD_FEES -> Icons.Default.CreditCard
     ReportModule.LOAN_INTEREST_LEDGER -> Icons.Default.Percent
     ReportModule.MEDIATOR_LOANS -> Icons.Default.SwapHoriz
+    ReportModule.CLIENT_PROJECTS -> Icons.Default.BusinessCenter
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -80,7 +83,15 @@ fun ReportsScreen(
     val context = LocalContext.current
     val isBusiness = state.activeProfile.isBusinessOrWorkWorkspace()
 
+    val availableModules = remember(state.featureFlags) {
+        ReportModule.entries.filter { state.featureFlags.isReportEnabled(it) }
+    }
     var selectedModule by remember { mutableStateOf(ReportModule.EXECUTIVE) }
+    LaunchedEffect(availableModules) {
+        if (selectedModule !in availableModules) {
+            selectedModule = availableModules.firstOrNull() ?: ReportModule.EXECUTIVE
+        }
+    }
     var periodPreset by remember { mutableStateOf("all") } // all, month, 30d, 90d
     var moduleMenuExpanded by remember { mutableStateOf(false) }
 
@@ -89,6 +100,8 @@ fun ReportsScreen(
     var filterCategoryId by remember(state.activeProfile.id) { mutableStateOf<Int?>(null) }
     var filterMemberId by remember(state.activeProfile.id) { mutableStateOf<Int?>(null) }
     var filterGoalId by remember(state.activeProfile.id) { mutableStateOf<Int?>(null) }
+    var filterClientId by remember(state.activeProfile.id) { mutableStateOf<Int?>(null) }
+    val clientProjectsSnap by viewModel.clientProjectController.snapshot.collectAsStateWithLifecycle()
 
     val today = FormatUtils.todayStr()
     val (dateFrom, dateTo) = remember(periodPreset, today) {
@@ -109,14 +122,29 @@ fun ReportsScreen(
         )
     }
 
-    val reportData = remember(state, selectedModule, dateFrom, dateTo, activeFilter) {
-        ReportPdfGenerator.buildReportData(
-            module = selectedModule,
-            state = state,
-            fromDate = dateFrom,
-            toDate = dateTo,
-            filter = activeFilter
-        )
+    val reportData = remember(state, selectedModule, dateFrom, dateTo, activeFilter, clientProjectsSnap, filterClientId) {
+        if (selectedModule == ReportModule.CLIENT_PROJECTS) {
+            val periodLabel = if (dateFrom.isBlank() && dateTo.isBlank()) "All time"
+            else "${FormatUtils.formatDate(dateFrom)} – ${FormatUtils.formatDate(dateTo)}"
+            ClientProjectReportBuilder.buildReport(
+                module = selectedModule,
+                displayTitle = selectedModule.displayTitle(isBusiness),
+                displaySubtitle = selectedModule.displaySubtitle(isBusiness),
+                workspaceLabel = "${state.activeProfile.name} Workspace",
+                periodLabel = periodLabel,
+                generatedDate = FormatUtils.formatDate(today),
+                snapshot = clientProjectsSnap,
+                filterClientId = filterClientId
+            )
+        } else {
+            ReportPdfGenerator.buildReportData(
+                module = selectedModule,
+                state = state,
+                fromDate = dateFrom,
+                toDate = dateTo,
+                filter = activeFilter
+            )
+        }
     }
 
     Column(
@@ -127,7 +155,7 @@ fun ReportsScreen(
         Panel {
             PanelHead(
                 title = "Reports & PDF Studio",
-                sub = "All 14 individual module reports with on-screen tables, Print PDF & CSV export",
+                sub = "All ${availableModules.size} active module reports with on-screen tables, Print PDF & CSV export",
                 icon = {
                     Icon(
                         imageVector = Icons.Default.PictureAsPdf,
@@ -189,8 +217,9 @@ fun ReportsScreen(
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
+                        val selectedDisplayNum = (availableModules.indexOf(selectedModule).takeIf { it >= 0 } ?: 0) + 1
                         Text(
-                            text = "${selectedModule.ordinal + 1}. ${selectedModule.displayTitle(isBusiness)}",
+                            text = "$selectedDisplayNum. ${selectedModule.displayTitle(isBusiness)}",
                             fontFamily = SoraFontFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.5.sp,
@@ -224,7 +253,7 @@ fun ReportsScreen(
                         .border(1.dp, ReportMintAccent.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
                         .heightIn(max = 420.dp)
                 ) {
-                    ReportModule.entries.forEachIndexed { idx, mod ->
+                    availableModules.forEachIndexed { idx, mod ->
                         val isSelected = mod == selectedModule
                         DropdownMenuItem(
                             modifier = Modifier
@@ -368,6 +397,20 @@ fun ReportsScreen(
                         icon = Icons.Default.Flag,
                         onSelect = { filterGoalId = it },
                         testTag = "report_goal_filter_dropdown"
+                    )
+                }
+
+                ReportModule.CLIENT_PROJECTS -> {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val clientOpts = listOf<Pair<Int?, String>>(null to "All Clients (${FormatUtils.bn(clientProjectsSnap.clients.size)})") +
+                        clientProjectsSnap.clients.map { cl -> cl.id to cl.name }
+                    ReportSecondaryFilterDropdown(
+                        label = "Filter by Client",
+                        selectedValue = filterClientId,
+                        options = clientOpts,
+                        icon = Icons.Default.BusinessCenter,
+                        onSelect = { filterClientId = it },
+                        testTag = "report_client_filter_dropdown"
                     )
                 }
 

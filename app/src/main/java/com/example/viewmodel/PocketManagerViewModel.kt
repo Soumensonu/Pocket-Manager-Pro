@@ -13,6 +13,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.InvalidationTracker
+import androidx.room.withTransaction
 import com.example.data.*
 import com.example.domain.*
 import com.example.widget.PocketWidgetUpdater
@@ -50,6 +51,7 @@ enum class AppScreen(
     ACCOUNTS("accounts", "Accounts", "Balances", "Money", "Accounts"),
     TRANSACTIONS("transactions", "Transactions", "Income, expense, transfer", "Money", "Transactions"),
     PEOPLE("people", "People", "Contact profiles & history", "Money", "People"),
+    CLIENT_PROJECTS("client_projects", "Client Projects", "Contracts, milestones & partner splits", "Money", "Projects"),
     DEBTS("debts", "Debts & Dues", "Lending, borrowing, alerts", "Money", "Debts"),
     SPLIT("split", "Split & Shares", "Group settlements", "Money", "Splits"),
     RECURRING("recurring", "Recurring Payments", "Subscriptions, EMIs, premiums", "Plan & Save", "Recurring"),
@@ -131,6 +133,10 @@ enum class SettingsSection(
         title = "Preferences & Alerts",
         subtitle = "Appearance, bottom menu shortcuts, currency, regional digits & payment alerts"
     ),
+    CUSTOMIZE_FEATURES(
+        title = "Customize Features",
+        subtitle = "Turn optional modules ON or OFF to keep menus & dashboards uncluttered"
+    ),
     DATA_MANAGEMENT(
         title = "Data Management & Reset",
         subtitle = "Selectively clear individual modules or run a full factory reset"
@@ -165,6 +171,7 @@ data class AppUiState(
     val detectedPayments: List<DetectedPaymentEntity> = emptyList(),
     val unifiedAlerts: List<UnifiedAlertItem> = emptyList(),
     val settings: AppSettingsModel = AppSettingsModel(),
+    val featureFlags: FeatureFlags = FeatureFlags.ALL_ON,
     val toasts: List<ToastMessage> = emptyList()
 )
 
@@ -188,6 +195,10 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _userAuth = MutableStateFlow(userAuthManager.getAuthState())
     val userAuth: StateFlow<UserAuthState> = _userAuth.asStateFlow()
 
+    private val featureFlagsStore = FeatureFlagsStore(application.applicationContext)
+    private val _featureFlags = MutableStateFlow(featureFlagsStore.loadFlags(_activeProfile.value.id))
+    val featureFlags: StateFlow<FeatureFlags> = _featureFlags.asStateFlow()
+
     private val _isAppUnlocked = MutableStateFlow(!_userAuth.value.appLockEnabled)
     val isAppUnlocked: StateFlow<Boolean> = _isAppUnlocked.asStateFlow()
 
@@ -196,6 +207,30 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     private val dao: PocketDao
         get() = PocketDatabase.getDatabase(getApplication(), _activeProfile.value.dbName).pocketDao()
+
+    internal fun appContextInternal(): Application = getApplication()
+
+    internal fun activeDatabaseInternal(): PocketDatabase =
+        PocketDatabase.getDatabase(getApplication(), _activeProfile.value.dbName)
+
+    internal fun activeDaoInternal(): PocketDao = dao
+
+    val clientProjectController: ClientProjectController = ClientProjectController(
+        appContext = application.applicationContext,
+        scope = viewModelScope,
+        activeDbNameFlow = _activeProfile.map { it.dbName }.distinctUntilChanged(),
+        currentDbNameProvider = { _activeProfile.value.dbName },
+        onToast = { text, kind -> showToast(text, kind) }
+    )
+
+    internal fun refreshSelectedDetailTxNoteLink(txId: Int, noteId: Int?) {
+        val current = _selectedDetailTx.value
+        if (current != null && current.id == txId) {
+            _selectedDetailTx.value = current.copy(
+                entity = current.entity.copy(linkedNoteId = noteId)
+            )
+        }
+    }
 
     private val _toasts = MutableStateFlow<List<ToastMessage>>(emptyList())
     private val _currentScreen = MutableStateFlow(AppScreen.DASHBOARD)
@@ -216,6 +251,9 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     private val _quickAddOpen = MutableStateFlow(false)
     val quickAddOpen: StateFlow<Boolean> = _quickAddOpen.asStateFlow()
+
+    private val _selectedDetailTx = MutableStateFlow<TxRow?>(null)
+    val selectedDetailTx: StateFlow<TxRow?> = _selectedDetailTx.asStateFlow()
 
     private val _processingSmsPayment = MutableStateFlow<DetectedPaymentEntity?>(null)
     val processingSmsPayment: StateFlow<DetectedPaymentEntity?> = _processingSmsPayment.asStateFlow()
@@ -292,6 +330,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 PocketDatabase.cleanupUntouchedFamilySeedsForBusiness(getApplication(), _activeProfile.value)
             }
         }
+        processDueAutoPostDeposits()
         viewModelScope.launch {
             _activeProfile.drop(1).collect { profile ->
                 attachRoomChangeObserver(profile)
@@ -300,6 +339,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         PocketDatabase.cleanupUntouchedFamilySeedsForBusiness(getApplication(), profile)
                     }
                 }
+                processDueAutoPostDeposits()
+                _featureFlags.value = featureFlagsStore.loadFlags(profile.id)
                 refreshDriveSyncStatus()
                 // Check if the newly switched workspace has a newer cloud backup
                 checkForNewerCloudBackupOnForeground(getApplication(), forceCheck = true)
@@ -326,7 +367,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             "group_participants", "group_expenses", "settlements",
             "debts", "debt_payments", "sms_logs", "goals",
             "goal_transactions", "reminders", "todos", "notes",
-            "checklists", "checklist_items", "detected_payments", "app_settings"
+            "checklists", "checklist_items", "detected_payments", "app_settings",
+            "clients", "client_projects", "project_payments", "project_expenses", "project_partners"
         )
         val observer = object : InvalidationTracker.Observer(watchedTables) {
             override fun onInvalidated(tables: Set<String>) {
@@ -426,14 +468,15 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
 
         val targetProfile = _profiles.value.find { it.id == profileId } ?: _activeProfile.value
-        val targetDao = PocketDatabase.getDatabase(context, targetProfile.dbName).pocketDao()
+        val targetDb = PocketDatabase.getDatabase(context, targetProfile.dbName)
+        val targetDao = targetDb.pocketDao()
 
         refreshDriveSyncStatus(isBgSyncing = true)
         try {
             val nowMs = System.currentTimeMillis()
             val deviceId = DriveSyncPrefs.getOrCreateDeviceId(context)
             val deviceModel = DriveSyncPrefs.getDeviceModel()
-            val jsonContent = ExportBackupManager.exportBackupJson(targetDao)
+            val jsonContent = ExportBackupManager.exportBackupJson(targetDao, targetDb.clientProjectDao())
 
             val uploaded = GoogleDriveBackupManager.uploadProfileBackup(
                 context = context,
@@ -604,7 +647,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     ExportBackupManager.restoreBackupJson(
                         dao = dao,
                         jsonContent = jsonContent,
-                        isBusinessWorkspace = activeProf.isBusinessOrWorkWorkspace()
+                        isBusinessWorkspace = activeProf.isBusinessOrWorkWorkspace(),
+                        clientProjectDao = activeDatabaseInternal().clientProjectDao()
                     )
                 }
 
@@ -946,7 +990,43 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         _activeSettingsSection.value = null
     }
 
+    fun setFeatureFlag(key: FeatureFlagKey, enabled: Boolean) {
+        val profileId = _activeProfile.value.id
+        val updated = featureFlagsStore.setFlag(profileId, key, enabled)
+        _featureFlags.value = updated
+        // If current screen was just turned OFF, return safely to Dashboard
+        if (!updated.isScreenEnabled(_currentScreen.value)) {
+            _currentScreen.value = AppScreen.DASHBOARD
+            _screenBackstack.value = _screenBackstack.value.filter { updated.isScreenEnabled(it) }
+        } else {
+            _screenBackstack.value = _screenBackstack.value.filter { updated.isScreenEnabled(it) }
+        }
+        showToast(
+            if (enabled) "${key.title} turned ON" else "${key.title} hidden — saved data kept safely",
+            ToastKind.INFO
+        )
+    }
+
+    fun resetFeatureFlagsToDefault() {
+        val profileId = _activeProfile.value.id
+        _featureFlags.value = featureFlagsStore.resetAll(profileId)
+        showToast("All features reset to Default (All ON)", ToastKind.SUCCESS)
+    }
+
+    fun openCustomizeFeatures() {
+        _activeSettingsSection.value = SettingsSection.CUSTOMIZE_FEATURES
+        if (_currentScreen.value != AppScreen.SETTINGS) {
+            _screenBackstack.value = (_screenBackstack.value + _currentScreen.value).takeLast(14)
+            _currentScreen.value = AppScreen.SETTINGS
+        }
+    }
+
     fun navigateTo(screen: AppScreen) {
+        if (!_featureFlags.value.isScreenEnabled(screen)) {
+            _currentScreen.value = AppScreen.DASHBOARD
+            showToast("${screen.label} is hidden in Customize Features", ToastKind.INFO)
+            return
+        }
         val current = _currentScreen.value
         if (screen == AppScreen.SETTINGS && current == AppScreen.SETTINGS) {
             _activeSettingsSection.value = null
@@ -1009,6 +1089,14 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         _quickAddInitialScope.value = "individual"
         _quickAddPrefillPersonId.value = null
         _quickAddEditTx.value = null
+    }
+
+    fun openTransactionDetail(tx: TxRow) {
+        _selectedDetailTx.value = tx
+    }
+
+    fun closeTransactionDetail() {
+        _selectedDetailTx.value = null
     }
 
     fun handleWidgetAction(action: String?, detectedSmsId: Int? = null) {
@@ -1212,8 +1300,14 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private val uiMetaFlow = combine(_toasts, _profiles, _activeProfile, _userAuth) { toasts, profiles, active, auth ->
-        Quadruple(toasts, profiles, active, auth)
+    private val uiMetaFlow = combine(
+        _toasts,
+        _profiles,
+        _activeProfile,
+        _userAuth,
+        _featureFlags
+    ) { toasts, profiles, active, auth, flags ->
+        UiMeta(toasts, profiles, active, auth, flags)
     }
 
     val uiState: StateFlow<AppUiState> = combine(
@@ -1223,7 +1317,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         personalFlow,
         uiMetaFlow
     ) { ledger, plans, social, personal, meta ->
-        val (toasts, profilesList, activeProf, authState) = meta
+        val (toasts, profilesList, activeProf, authState, activeFlags) = meta
         val settingsModel = ExportBackupManager.parseSettingsJson(personal.settingEntity?.value)
         FormatUtils.setConfig(settingsModel.currency, settingsModel.digits)
 
@@ -1333,6 +1427,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             detectedPayments = personal.detectedPayments,
             unifiedAlerts = unifiedAlerts,
             settings = settingsModel,
+            featureFlags = activeFlags,
             toasts = toasts
         )
     }.flowOn(Dispatchers.Default).stateIn(
@@ -1342,7 +1437,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             loading = true,
             profiles = _profiles.value,
             activeProfile = _activeProfile.value,
-            userAuth = _userAuth.value
+            userAuth = _userAuth.value,
+            featureFlags = _featureFlags.value
         )
     )
 
@@ -1659,6 +1755,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         feeAmount: Double = 0.0,
         feeBearer: String = "self",
         feePartyName: String = "",
+        linkedNoteId: Int? = null,
         onSuccess: () -> Unit = {}
     ) {
         if (amount <= 0) {
@@ -1732,7 +1829,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         date = cleanDate,
                         beneficiaryMemberId = if (type == "expense") beneficiaryMemberId else null,
                         feeAmount = if (feePaise > 0L) feePaise / 100.0 else 0.0,
-                        feeBearer = if (feePaise > 0L) feeBearer else null
+                        feeBearer = if (feePaise > 0L) feeBearer else null,
+                        linkedNoteId = linkedNoteId
                     )
                 )
 
@@ -1782,6 +1880,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         note: String = "",
         date: String = FormatUtils.todayStr(),
         beneficiaryMemberId: Int? = null,
+        updateLinkedNote: Boolean = false,
+        linkedNoteId: Int? = null,
         onSuccess: () -> Unit = {}
     ) {
         if (amount <= 0) {
@@ -1801,6 +1901,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             val cleanDate = date.ifBlank { existing.date }
             val cleanParty = party.trim().ifBlank { null }?.let { capFirst(it) }
             val cleanNote = note.trim().ifBlank { null }?.let { capFirst(it) }
+            val effectiveNoteId = if (updateLinkedNote) linkedNoteId else existing.linkedNoteId
 
             dao.updateTransaction(
                 existing.copy(
@@ -1813,9 +1914,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     party = cleanParty,
                     note = cleanNote,
                     date = cleanDate,
-                    beneficiaryMemberId = if (type == "expense") beneficiaryMemberId else null
+                    beneficiaryMemberId = if (type == "expense") beneficiaryMemberId else null,
+                    linkedNoteId = effectiveNoteId
                 )
             )
+            refreshSelectedDetailTxNoteLink(txId, effectiveNoteId)
             showToast("Transaction updated")
             onSuccess()
         }
@@ -1878,7 +1981,81 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 }
             }
             dao.deleteTransaction(id)
+            if (_selectedDetailTx.value?.id == id) {
+                _selectedDetailTx.value = null
+            }
+            PocketWidgetUpdater.refreshAllWidgets(getApplication())
             showToast("Transaction deleted")
+        }
+    }
+
+    fun convertTransactionToSplitExpense(
+        txId: Int,
+        groupId: Int,
+        paidByParticipantId: Int?,
+        affectAccountBalance: Boolean = true,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val db = PocketDatabase.getDatabase(getApplication(), _activeProfile.value.dbName)
+            val activeDao = db.pocketDao()
+            val errorMsg: String? = db.withTransaction {
+                val tx = activeDao.getTransactionById(txId)
+                    ?: return@withTransaction "Transaction no longer exists"
+                if (tx.type != "expense") {
+                    return@withTransaction "Only standalone Expense transactions can be converted to Split"
+                }
+                if (tx.linkedDebtId != null) {
+                    return@withTransaction "Linked loan/debt transactions cannot be converted to Split"
+                }
+                val participants = activeDao.getGroupParticipantsList().filter { it.groupId == groupId }
+                if (participants.isEmpty()) {
+                    return@withTransaction "Selected split group has no members"
+                }
+                val selfPart = participants.find { it.isSelf }
+                val chosenPayer = participants.find { it.id == paidByParticipantId }
+                    ?: selfPart
+                    ?: participants.first()
+                val isPaidBySelf = chosenPayer.isSelf
+                val exactPaise = MemberExpenseReportEngine.toMinorUnits(tx.amount)
+                if (exactPaise <= 0L) {
+                    return@withTransaction "Transaction amount must be positive"
+                }
+                val exactAmount = exactPaise / 100.0
+                val effectiveAffectAccount = isPaidBySelf && affectAccountBalance
+                val resolvedTitle = listOfNotNull(
+                    tx.party?.takeIf { it.isNotBlank() },
+                    tx.note?.takeIf { it.isNotBlank() }?.take(48)
+                ).firstOrNull() ?: "Converted Expense"
+
+                activeDao.insertGroupExpense(
+                    GroupExpenseEntity(
+                        groupId = groupId,
+                        title = capFirst(resolvedTitle),
+                        amount = exactAmount,
+                        paidByParticipantId = chosenPayer.id,
+                        accountId = if (effectiveAffectAccount) tx.accountId else null,
+                        categoryId = tx.categoryId,
+                        date = tx.date,
+                        note = tx.note?.takeIf { it.isNotBlank() },
+                        splitMode = "equal",
+                        splitSharesJson = null,
+                        affectAccountBalance = effectiveAffectAccount
+                    )
+                )
+                activeDao.deleteTransaction(tx.id)
+                null
+            }
+            if (errorMsg != null) {
+                showToast(errorMsg, ToastKind.ERROR)
+                return@launch
+            }
+            if (_selectedDetailTx.value?.id == txId) {
+                _selectedDetailTx.value = null
+            }
+            PocketWidgetUpdater.refreshAllWidgets(getApplication())
+            showToast("Converted to Split Expense")
+            onSuccess()
         }
     }
 
@@ -4079,7 +4256,12 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     fun deleteNote(id: Int) {
         viewModelScope.launch {
+            dao.clearTransactionLinkedNoteId(id)
             dao.deleteNote(id)
+            val current = _selectedDetailTx.value
+            if (current != null && current.linkedNoteId == id) {
+                _selectedDetailTx.value = current.copy(entity = current.entity.copy(linkedNoteId = null))
+            }
             showToast("Note deleted")
         }
     }
@@ -4464,7 +4646,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     fun writeBackupToUri(context: Context, uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val json = ExportBackupManager.exportBackupJson(dao)
+                val json = ExportBackupManager.exportBackupJson(dao, activeDatabaseInternal().clientProjectDao())
                 context.contentResolver.openOutputStream(uri)?.use { out ->
                     out.write(json.toByteArray(Charsets.UTF_8))
                 }
@@ -4489,7 +4671,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     ExportBackupManager.restoreBackupJson(
                         dao = dao,
                         jsonContent = json,
-                        isBusinessWorkspace = _activeProfile.value.isBusinessOrWorkWorkspace()
+                        isBusinessWorkspace = _activeProfile.value.isBusinessOrWorkWorkspace(),
+                        clientProjectDao = activeDatabaseInternal().clientProjectDao()
                     )
                 }
                 syncRestoredReminderSettingsFromDao(dao)
@@ -4526,7 +4709,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 val nowMs = System.currentTimeMillis()
                 val deviceId = DriveSyncPrefs.getOrCreateDeviceId(context)
                 val deviceModel = DriveSyncPrefs.getDeviceModel()
-                val jsonContent = ExportBackupManager.exportBackupJson(dao)
+                val jsonContent = ExportBackupManager.exportBackupJson(dao, activeDatabaseInternal().clientProjectDao())
                 val uploadedFile = GoogleDriveBackupManager.uploadProfileBackup(
                     context = context,
                     profileId = activeProf.id,
@@ -4643,7 +4826,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     ExportBackupManager.restoreBackupJson(
                         dao = dao,
                         jsonContent = jsonContent,
-                        isBusinessWorkspace = activeProf.isBusinessOrWorkWorkspace()
+                        isBusinessWorkspace = activeProf.isBusinessOrWorkWorkspace(),
+                        clientProjectDao = activeDatabaseInternal().clientProjectDao()
                     )
                 }
                 val syncedTs = maxOf(
@@ -4795,3 +4979,10 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 }
 
 private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+private data class UiMeta(
+    val toasts: List<ToastMessage>,
+    val profiles: List<ProfileMetadata>,
+    val activeProfile: ProfileMetadata,
+    val userAuth: UserAuthState,
+    val featureFlags: FeatureFlags
+)

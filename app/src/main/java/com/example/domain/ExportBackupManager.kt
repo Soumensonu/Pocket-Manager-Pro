@@ -264,7 +264,10 @@ object ExportBackupManager {
         return lines.joinToString("\r\n")
     }
 
-    suspend fun exportBackupJson(dao: PocketDao): String {
+    suspend fun exportBackupJson(
+        dao: PocketDao,
+        clientProjectDao: ClientProjectDao? = null
+    ): String {
         val data = JSONObject()
 
         data.put("accounts", JSONArray().apply {
@@ -279,6 +282,9 @@ object ExportBackupManager {
                     put("icon", a.icon)
                     put("isArchived", a.isArchived)
                     put("createdAt", a.createdAt)
+                    put("creditLimit", a.creditLimit)
+                    put("statementDate", a.statementDate ?: JSONObject.NULL)
+                    put("dueDate", a.dueDate ?: JSONObject.NULL)
                 })
             }
         })
@@ -344,6 +350,13 @@ object ExportBackupManager {
                     put("paidInstallments", r.paidInstallments)
                     put("isActive", r.isActive)
                     put("note", r.note ?: JSONObject.NULL)
+                    put("direction", r.direction)
+                    put("hasInterest", r.hasInterest)
+                    put("interestMethod", r.interestMethod)
+                    put("interestRateBps", r.interestRateBps)
+                    put("ratePeriod", r.ratePeriod)
+                    put("autoPost", r.autoPost)
+                    put("lastPostedPeriodKey", r.lastPostedPeriodKey ?: JSONObject.NULL)
                 })
             }
         })
@@ -363,6 +376,11 @@ object ExportBackupManager {
                     put("note", t.note ?: JSONObject.NULL)
                     put("date", t.date)
                     put("beneficiaryMemberId", t.beneficiaryMemberId ?: JSONObject.NULL)
+                    put("feeAmount", t.feeAmount)
+                    put("feeBearer", t.feeBearer ?: JSONObject.NULL)
+                    put("feeKind", t.feeKind ?: JSONObject.NULL)
+                    put("linkedDebtId", t.linkedDebtId ?: JSONObject.NULL)
+                    put("linkedNoteId", t.linkedNoteId ?: JSONObject.NULL)
                 })
             }
         })
@@ -474,6 +492,15 @@ object ExportBackupManager {
                     put("alertEnabled", d.alertEnabled)
                     put("alertDaysBefore", d.alertDaysBefore)
                     put("affectAccountBalance", d.affectAccountBalance)
+                    put("hasInterest", d.hasInterest)
+                    put("lenderType", d.lenderType ?: JSONObject.NULL)
+                    put("interestRate", d.interestRate)
+                    put("ratePeriod", d.ratePeriod)
+                    put("interestMethod", d.interestMethod)
+                    put("durationMonths", d.durationMonths ?: JSONObject.NULL)
+                    put("isMediatorLoan", d.isMediatorLoan)
+                    put("linkedDebtId", d.linkedDebtId ?: JSONObject.NULL)
+                    put("borrowerName", d.borrowerName ?: JSONObject.NULL)
                 })
             }
         })
@@ -488,6 +515,10 @@ object ExportBackupManager {
                     put("accountId", dp.accountId ?: JSONObject.NULL)
                     put("date", dp.date)
                     put("note", dp.note ?: JSONObject.NULL)
+                    put("principalPaid", dp.principalPaid ?: JSONObject.NULL)
+                    put("interestPaid", dp.interestPaid)
+                    put("lateFeePaid", dp.lateFeePaid)
+                    put("paidOnBehalfOfBorrower", dp.paidOnBehalfOfBorrower)
                 })
             }
         })
@@ -620,6 +651,73 @@ object ExportBackupManager {
             }
         })
 
+        clientProjectDao?.let { cpDao ->
+            data.put("clients", JSONArray().apply {
+                cpDao.getClientsList().forEach { cl ->
+                    put(JSONObject().apply {
+                        put("id", cl.id)
+                        put("name", cl.name)
+                        put("phone", cl.phone ?: JSONObject.NULL)
+                        put("notes", cl.notes ?: JSONObject.NULL)
+                        put("createdAt", cl.createdAt)
+                    })
+                }
+            })
+            data.put("clientProjects", JSONArray().apply {
+                cpDao.getProjectsList().forEach { pr ->
+                    put(JSONObject().apply {
+                        put("id", pr.id)
+                        put("clientId", pr.clientId)
+                        put("title", pr.title)
+                        put("contractValuePaise", pr.contractValuePaise)
+                        put("status", pr.status)
+                        put("hasPartners", pr.hasPartners)
+                        put("notes", pr.notes ?: JSONObject.NULL)
+                        put("createdAt", pr.createdAt)
+                    })
+                }
+            })
+            data.put("projectPayments", JSONArray().apply {
+                cpDao.getProjectPaymentsList().forEach { pp ->
+                    put(JSONObject().apply {
+                        put("id", pp.id)
+                        put("projectId", pp.projectId)
+                        put("accountId", pp.accountId)
+                        put("amountPaise", pp.amountPaise)
+                        put("paymentType", pp.paymentType)
+                        put("dateMillis", pp.dateMillis)
+                        put("note", pp.note ?: JSONObject.NULL)
+                    })
+                }
+            })
+            data.put("projectExpenses", JSONArray().apply {
+                cpDao.getProjectExpensesList().forEach { pe ->
+                    put(JSONObject().apply {
+                        put("id", pe.id)
+                        put("projectId", pe.projectId)
+                        put("accountId", pe.accountId ?: JSONObject.NULL)
+                        put("paidByPartnerId", pe.paidByPartnerId ?: JSONObject.NULL)
+                        put("amountPaise", pe.amountPaise)
+                        put("expenseKind", pe.expenseKind)
+                        put("dateMillis", pe.dateMillis)
+                        put("note", pe.note ?: JSONObject.NULL)
+                    })
+                }
+            })
+            data.put("projectPartners", JSONArray().apply {
+                cpDao.getProjectPartnersList().forEach { pt ->
+                    put(JSONObject().apply {
+                        put("id", pt.id)
+                        put("projectId", pt.projectId)
+                        put("name", pt.name)
+                        put("phone", pt.phone ?: JSONObject.NULL)
+                        put("shareBps", pt.shareBps)
+                        put("isSelf", pt.isSelf)
+                    })
+                }
+            })
+        }
+
         val root = JSONObject().apply {
             put("app", "Pocket Manager")
             put("version", 5)
@@ -641,16 +739,30 @@ object ExportBackupManager {
         return if (v > 0) v else null
     }
 
+    private fun JSONObject.optNullableDouble(key: String): Double? {
+        if (!has(key) || isNull(key)) return null
+        val v = optDouble(key, Double.NaN)
+        return if (v.isNaN() || v.isInfinite()) null else v
+    }
+
     suspend fun restoreBackupJson(
         dao: PocketDao,
         jsonContent: String,
-        isBusinessWorkspace: Boolean = false
+        isBusinessWorkspace: Boolean = false,
+        clientProjectDao: ClientProjectDao? = null
     ): Int {
         val parsed = JSONObject(jsonContent)
         val data = parsed.optJSONObject("data") ?: parsed
         val accountsArr = data.optJSONArray("accounts")
             ?: throw IllegalArgumentException("This file is not a valid Pocket Manager backup")
 
+        clientProjectDao?.let { cpDao ->
+            cpDao.clearAllPayments()
+            cpDao.clearAllExpenses()
+            cpDao.clearAllPartners()
+            cpDao.clearAllProjects()
+            cpDao.clearAllClients()
+        }
         dao.clearDetectedPayments()
         dao.clearChecklistItems()
         dao.clearChecklists()
@@ -688,7 +800,10 @@ object ExportBackupManager {
                 openingBalance = o.optDouble("openingBalance", 0.0),
                 color = o.optString("color", "#0b6b54"),
                 icon = o.optString("icon", "wallet"),
-                isArchived = o.optBoolean("isArchived", false)
+                isArchived = o.optBoolean("isArchived", false),
+                creditLimit = o.optDouble("creditLimit", 0.0).let { if (it.isNaN() || it.isInfinite()) 0.0 else it },
+                statementDate = o.optNullableInt("statementDate")?.takeIf { it in 1..31 },
+                dueDate = o.optNullableInt("dueDate")?.takeIf { it in 1..31 }
             )
         }
         dao.insertAccounts(accounts)
@@ -766,7 +881,14 @@ object ExportBackupManager {
                     totalInstallments = o.optNullableInt("totalInstallments"),
                     paidInstallments = o.optInt("paidInstallments", 0),
                     isActive = o.optBoolean("isActive", true),
-                    note = o.optNullableString("note")
+                    note = o.optNullableString("note"),
+                    direction = o.optString("direction", "expense").ifBlank { "expense" },
+                    hasInterest = o.optBoolean("hasInterest", false),
+                    interestMethod = o.optString("interestMethod", "simple").ifBlank { "simple" },
+                    interestRateBps = o.optInt("interestRateBps", 0).coerceAtLeast(0),
+                    ratePeriod = o.optString("ratePeriod", "yearly").ifBlank { "yearly" },
+                    autoPost = o.optBoolean("autoPost", false),
+                    lastPostedPeriodKey = o.optNullableString("lastPostedPeriodKey")
                 )
             }
             dao.insertRecurringPayments(list)
@@ -788,7 +910,12 @@ object ExportBackupManager {
                     party = o.optNullableString("party"),
                     note = o.optNullableString("note"),
                     date = o.optString("date", FormatUtils.todayStr()).take(10),
-                    beneficiaryMemberId = o.optNullableInt("beneficiaryMemberId")
+                    beneficiaryMemberId = o.optNullableInt("beneficiaryMemberId"),
+                    feeAmount = o.optDouble("feeAmount", 0.0).let { if (it.isNaN() || it.isInfinite()) 0.0 else it },
+                    feeBearer = o.optNullableString("feeBearer"),
+                    feeKind = o.optNullableString("feeKind"),
+                    linkedDebtId = o.optNullableInt("linkedDebtId"),
+                    linkedNoteId = o.optNullableInt("linkedNoteId")
                 )
             }
             dao.insertTransactions(list)
@@ -941,7 +1068,16 @@ object ExportBackupManager {
                     status = o.optString("status", "open"),
                     alertEnabled = o.optBoolean("alertEnabled", true),
                     alertDaysBefore = o.optInt("alertDaysBefore", 3),
-                    affectAccountBalance = safeAffectBalance
+                    affectAccountBalance = safeAffectBalance,
+                    hasInterest = o.optBoolean("hasInterest", false),
+                    lenderType = o.optNullableString("lenderType"),
+                    interestRate = o.optDouble("interestRate", 0.0).let { if (it.isNaN() || it.isInfinite()) 0.0 else it },
+                    ratePeriod = o.optString("ratePeriod", "yearly").ifBlank { "yearly" },
+                    interestMethod = o.optString("interestMethod", "reducing").ifBlank { "reducing" },
+                    durationMonths = o.optNullableInt("durationMonths"),
+                    isMediatorLoan = o.optBoolean("isMediatorLoan", false),
+                    linkedDebtId = o.optNullableInt("linkedDebtId"),
+                    borrowerName = o.optNullableString("borrowerName")
                 )
             }
             dao.insertDebts(list)
@@ -958,7 +1094,11 @@ object ExportBackupManager {
                     method = o.optString("method", "cash"),
                     accountId = o.optNullableInt("accountId"),
                     date = o.optString("date", FormatUtils.todayStr()).take(10),
-                    note = o.optNullableString("note")
+                    note = o.optNullableString("note"),
+                    principalPaid = o.optNullableDouble("principalPaid"),
+                    interestPaid = o.optDouble("interestPaid", 0.0).let { if (it.isNaN() || it.isInfinite()) 0.0 else it },
+                    lateFeePaid = o.optDouble("lateFeePaid", 0.0).let { if (it.isNaN() || it.isInfinite()) 0.0 else it },
+                    paidOnBehalfOfBorrower = o.optBoolean("paidOnBehalfOfBorrower", false)
                 )
             }
             dao.insertDebtPayments(list)
@@ -1124,6 +1264,88 @@ object ExportBackupManager {
             }
             dao.insertSettings(list)
             totalImported += list.size
+        }
+
+        clientProjectDao?.let { cpDao ->
+            data.optJSONArray("clients")?.let { arr ->
+                val list = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    ClientEntity(
+                        id = o.optInt("id", 0),
+                        name = o.optString("name", "Client"),
+                        phone = o.optNullableString("phone"),
+                        notes = o.optNullableString("notes"),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                    )
+                }
+                cpDao.insertClients(list)
+                totalImported += list.size
+            }
+            data.optJSONArray("clientProjects")?.let { arr ->
+                val list = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    ClientProjectEntity(
+                        id = o.optInt("id", 0),
+                        clientId = o.optInt("clientId", 0),
+                        title = o.optString("title", "Project"),
+                        contractValuePaise = o.optLong("contractValuePaise", 0L).coerceAtLeast(0L),
+                        status = o.optString("status", "active").ifBlank { "active" },
+                        hasPartners = o.optBoolean("hasPartners", false),
+                        notes = o.optNullableString("notes"),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                    )
+                }
+                cpDao.insertProjects(list)
+                totalImported += list.size
+            }
+            data.optJSONArray("projectPartners")?.let { arr ->
+                val list = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    ProjectPartnerEntity(
+                        id = o.optInt("id", 0),
+                        projectId = o.optInt("projectId", 0),
+                        name = o.optString("name", "Partner"),
+                        phone = o.optNullableString("phone"),
+                        shareBps = o.optInt("shareBps", 0).coerceIn(0, 10_000),
+                        isSelf = o.optBoolean("isSelf", false)
+                    )
+                }
+                cpDao.insertPartners(list)
+                totalImported += list.size
+            }
+            data.optJSONArray("projectPayments")?.let { arr ->
+                val list = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    ProjectPaymentEntity(
+                        id = o.optInt("id", 0),
+                        projectId = o.optInt("projectId", 0),
+                        accountId = o.optInt("accountId", 1),
+                        amountPaise = o.optLong("amountPaise", 0L).coerceAtLeast(0L),
+                        paymentType = o.optString("paymentType", "milestone").ifBlank { "milestone" },
+                        dateMillis = o.optLong("dateMillis", System.currentTimeMillis()),
+                        note = o.optNullableString("note")
+                    )
+                }
+                cpDao.insertPayments(list)
+                totalImported += list.size
+            }
+            data.optJSONArray("projectExpenses")?.let { arr ->
+                val list = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    ProjectExpenseEntity(
+                        id = o.optInt("id", 0),
+                        projectId = o.optInt("projectId", 0),
+                        accountId = o.optNullableInt("accountId"),
+                        paidByPartnerId = o.optNullableInt("paidByPartnerId"),
+                        amountPaise = o.optLong("amountPaise", 0L).coerceAtLeast(0L),
+                        expenseKind = o.optString("expenseKind", "overhead").ifBlank { "overhead" },
+                        dateMillis = o.optLong("dateMillis", System.currentTimeMillis()),
+                        note = o.optNullableString("note")
+                    )
+                }
+                cpDao.insertExpenses(list)
+                totalImported += list.size
+            }
         }
 
         return totalImported

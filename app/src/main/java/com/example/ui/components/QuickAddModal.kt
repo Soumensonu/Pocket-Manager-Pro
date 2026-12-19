@@ -9,11 +9,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,6 +28,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,6 +43,7 @@ import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.QuickMode
 import com.example.viewmodel.ToastKind
+import com.example.viewmodel.createNoteAndReturnId
 import kotlin.math.max
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -90,6 +95,9 @@ fun QuickAddModal(
         )
     }
     var note by remember(formKey) { mutableStateOf(editingTx?.note ?: "") }
+    var linkedNoteId by remember(formKey) { mutableStateOf(editingTx?.linkedNoteId) }
+    var showLinkNotePicker by remember(formKey) { mutableStateOf(false) }
+    var showNoteCreator by remember(formKey) { mutableStateOf(false) }
     var date by remember(formKey) { mutableStateOf(editingTx?.date ?: FormatUtils.todayStr()) }
     var addCategoryDialogOpen by remember(formKey) { mutableStateOf(false) }
     var newCategoryName by remember(formKey) { mutableStateOf("") }
@@ -287,6 +295,8 @@ fun QuickAddModal(
                                 note = note,
                                 date = date,
                                 beneficiaryMemberId = resolvedBeneficiaryId,
+                                updateLinkedNote = true,
+                                linkedNoteId = linkedNoteId,
                                 onSuccess = onClose
                             )
                         } else {
@@ -312,6 +322,7 @@ fun QuickAddModal(
                                 feeAmount = parsedFee,
                                 feeBearer = feeBearer,
                                 feePartyName = feePartyName.trim(),
+                                linkedNoteId = linkedNoteId,
                                 onSuccess = onClose
                             )
                         }
@@ -411,25 +422,19 @@ fun QuickAddModal(
                     beneficiaryMemberId = null
                 }
             },
-            options = if (isEditing) {
-                listOf(
-                    SegmentOption(QuickMode.EXPENSE, "Expense"),
-                    SegmentOption(QuickMode.INCOME, "Income"),
-                    SegmentOption(QuickMode.TRANSFER, "Transfer")
-                )
-            } else {
-                listOf(
-                    SegmentOption(QuickMode.EXPENSE, "Expense"),
-                    SegmentOption(QuickMode.INCOME, "Income"),
-                    SegmentOption(QuickMode.TRANSFER, "Transfer"),
-                    SegmentOption(QuickMode.GOAL, "Goal deposit")
-                )
+            options = buildList {
+                add(SegmentOption(QuickMode.EXPENSE, "Expense"))
+                add(SegmentOption(QuickMode.INCOME, "Income"))
+                add(SegmentOption(QuickMode.TRANSFER, "Transfer"))
+                if (!isEditing && state.featureFlags.goalsAndBudgets) {
+                    add(SegmentOption(QuickMode.GOAL, "Goal deposit"))
+                }
             },
             modifier = Modifier.fillMaxWidth()
         )
 
         // Individual vs Split with Group toggle when mode == EXPENSE (new entries)
-        if (!isEditing && mode == QuickMode.EXPENSE) {
+        if (!isEditing && mode == QuickMode.EXPENSE && state.featureFlags.splitAndShare) {
             PocketField(
                 label = "Expense type",
                 hint = if (expenseScope == "split") "Shares equally across group members" else "Personal ledger expense"
@@ -1038,6 +1043,67 @@ fun QuickAddModal(
             )
         }
 
+        if (mode != QuickMode.GOAL && state.featureFlags.notesAndChecklists) {
+            val selectedLinkedNote = remember(linkedNoteId, state.notes) {
+                linkedNoteId?.let { id -> state.notes.find { it.id == id } }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.paper200.copy(alpha = 0.55f))
+                    .border(
+                        width = 1.dp,
+                        color = if (selectedLinkedNote != null) c.brand400 else c.ink900.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .clickable { showLinkNotePicker = true }
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("quick_add_link_note_btn"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Description,
+                    contentDescription = "Link note",
+                    tint = if (selectedLinkedNote != null) c.brand600 else c.ink600,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = selectedLinkedNote?.title ?: "Link Note (Optional)",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.5.sp,
+                        color = c.ink900,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (selectedLinkedNote != null) {
+                            "${noteWordCount(selectedLinkedNote.content)} words attached · Tap to change"
+                        } else {
+                            "Attach an existing or new long Note"
+                        },
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 10.5.sp,
+                        color = c.ink600
+                    )
+                }
+                if (selectedLinkedNote != null) {
+                    IconButton(onClick = { linkedNoteId = null }) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Remove linked note",
+                            tint = c.coral,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         if (mode != QuickMode.TRANSFER && mode != QuickMode.GOAL) {
             Text(
                 text = "Quick category chips",
@@ -1150,4 +1216,25 @@ fun QuickAddModal(
             )
         }
     }
+
+    LinkNotePickerDialog(
+        open = showLinkNotePicker,
+        notes = state.notes,
+        currentLinkedNoteId = linkedNoteId,
+        onDismiss = { showLinkNotePicker = false },
+        onSelectNote = { id -> linkedNoteId = id },
+        onCreateNew = { showNoteCreator = true }
+    )
+
+    NoteReaderEditorDialog(
+        open = showNoteCreator,
+        existingNote = null,
+        initialTitleSuggestion = party.trim().ifBlank { "Transaction note" },
+        onDismiss = { showNoteCreator = false },
+        onSave = { title, content, tagsCsv ->
+            viewModel.createNoteAndReturnId(title, content, tagsCsv) { newId ->
+                linkedNoteId = newId
+            }
+        }
+    )
 }

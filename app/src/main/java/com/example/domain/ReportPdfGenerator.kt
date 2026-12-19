@@ -135,6 +135,12 @@ enum class ReportModule(
         title = "Mediator / Back-to-Back Loan Report",
         subtitle = "Side-by-side lender payable vs. borrower receivable & on-behalf payouts",
         iconKey = "mediator_loans"
+    ),
+    CLIENT_PROJECTS(
+        id = "client_projects",
+        title = "Client & Project Ledger",
+        subtitle = "Contract value, milestones, overhead vs. recoverable & partner settlements",
+        iconKey = "client_projects"
     );
 
     fun displayTitle(isBusinessWorkspace: Boolean): String = when (this) {
@@ -349,6 +355,15 @@ object ReportPdfGenerator {
             )
             ReportModule.MEDIATOR_LOANS -> buildMediatorLoansReport(
                 module, displayTitle, displaySubtitle, workspaceLabel, periodLabel, generatedDate, state, fromDate, toDate
+            )
+            ReportModule.CLIENT_PROJECTS -> ClientProjectReportBuilder.buildReport(
+                module = module,
+                displayTitle = displayTitle,
+                displaySubtitle = displaySubtitle,
+                workspaceLabel = workspaceLabel,
+                periodLabel = periodLabel,
+                generatedDate = generatedDate,
+                snapshot = com.example.viewmodel.ClientProjectsSnapshot()
             )
         }
     }

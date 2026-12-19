@@ -809,6 +809,16 @@ fun SettingsScreen(
             )
 
             SettingsHubNavCard(
+                title = SettingsSection.CUSTOMIZE_FEATURES.title,
+                sub = SettingsSection.CUSTOMIZE_FEATURES.subtitle,
+                iconVector = Icons.Default.DashboardCustomize,
+                badgeText = "${FormatUtils.bn(state.featureFlags.enabledCount)}/${FormatUtils.bn(state.featureFlags.totalCount)} ON",
+                badgeTone = if (state.featureFlags.allEnabled) BadgeTone.GOOD else BadgeTone.BRAND,
+                testTag = "settings_hub_customize_features",
+                onClick = { viewModel.openSettingsSection(SettingsSection.CUSTOMIZE_FEATURES) }
+            )
+
+            SettingsHubNavCard(
                 title = SettingsSection.DATA_MANAGEMENT.title,
                 sub = SettingsSection.DATA_MANAGEMENT.subtitle,
                 iconVector = Icons.Default.DeleteSweep,
@@ -2136,6 +2146,7 @@ fun SettingsScreen(
                 else -> BadgeTone.WARN
             }
 
+            if (state.featureFlags.smartSmsGmailReader) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2260,6 +2271,7 @@ fun SettingsScreen(
                     }
                 )
             }
+            } // end smartSmsGmailReader guard
 
             HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
 
@@ -2289,6 +2301,15 @@ fun SettingsScreen(
             )
                         }
                     }
+                }
+
+                SettingsSection.CUSTOMIZE_FEATURES -> {
+                    CustomizeFeaturesScreen(
+                        workspaceName = state.activeProfile.name,
+                        flags = state.featureFlags,
+                        onToggleFlag = { key, enabled -> viewModel.setFeatureFlag(key, enabled) },
+                        onResetAll = { viewModel.resetFeatureFlagsToDefault() }
+                    )
                 }
 
                 SettingsSection.DATA_MANAGEMENT -> {

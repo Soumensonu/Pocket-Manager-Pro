@@ -75,7 +75,14 @@ data class RecurringPaymentEntity(
     val isActive: Boolean = true,
     val note: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val direction: String = "expense", // expense, income
+    val hasInterest: Boolean = false,
+    val interestMethod: String = "simple", // simple, compound
+    val interestRateBps: Int = 0, // basis points (e.g. 7.5% = 750)
+    val ratePeriod: String = "yearly", // monthly, yearly
+    val autoPost: Boolean = false,
+    val lastPostedPeriodKey: String? = null // e.g. "2026-12"
 )
 
 @Entity(tableName = "transactions")
@@ -96,7 +103,8 @@ data class TransactionEntity(
     val feeAmount: Double = 0.0,
     val feeBearer: String? = null, // "self" or "recoverable"
     val feeKind: String? = null, // "card_fee", "loan_interest", "late_fee", "card_bill_payment"
-    val linkedDebtId: Int? = null
+    val linkedDebtId: Int? = null,
+    val linkedNoteId: Int? = null
 )
 
 @Entity(tableName = "budgets")

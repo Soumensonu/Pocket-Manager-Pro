@@ -318,7 +318,7 @@ fun DashboardScreen(
         }
 
         // Prominent Pending SMS Review Queue Card at top of Dashboard (Zero Silent Auto-Entry)
-        if (state.detectedPayments.isNotEmpty()) {
+        if (state.featureFlags.smartSmsGmailReader && state.detectedPayments.isNotEmpty()) {
             val pendingCount = state.detectedPayments.size
             Column(
                 modifier = Modifier
@@ -579,7 +579,7 @@ fun DashboardScreen(
         }
 
         // Alert banners
-        if (s.overBudgetCount > 0 || s.budgetProgress > 90.0) {
+        if (state.featureFlags.goalsAndBudgets && (s.overBudgetCount > 0 || s.budgetProgress > 90.0)) {
             val overNames = dash.budgets.filter { it.progress > 100.0 || it.items.any { item -> item.progress > 100.0 } }
                 .joinToString(", ") { it.name }
             AlertBanner(
@@ -590,7 +590,7 @@ fun DashboardScreen(
                 onClick = { viewModel.navigateTo(AppScreen.BUDGETS) }
             )
         }
-        if (s.overdueCount > 0) {
+        if (state.featureFlags.debtsAndLoans && s.overdueCount > 0) {
             AlertBanner(
                 text = "${FormatUtils.bn(s.overdueCount)} debt(s) past due — ${FormatUtils.money(s.overdueAmount)} outstanding. Send an SMS/WhatsApp reminder.",
                 cta = "Review dues",
@@ -598,7 +598,7 @@ fun DashboardScreen(
                 onClick = { viewModel.navigateTo(AppScreen.DEBTS) }
             )
         }
-        if (s.splitUnsettled > 1.0) {
+        if (state.featureFlags.splitAndShare && s.splitUnsettled > 1.0) {
             AlertBanner(
                 text = "${FormatUtils.money(s.splitUnsettled)} is still unsettled across your split groups.",
                 cta = "Settle up",
@@ -652,72 +652,80 @@ fun DashboardScreen(
                 onClick = { viewModel.navigateTo(AppScreen.TRANSACTIONS) }
             )
 
-            ModuleFeatureCard(
-                title = "Budgets",
-                caption = "${FormatUtils.bn(dash.budgets.size)} active plans",
-                iconName = "folder",
-                accentHex = "#7c3aed",
-                metrics = listOf(
-                    Triple("Planned", FormatUtils.money(s.budgetTotal, compact = true), BadgeTone.NEUTRAL),
-                    Triple("Spent", FormatUtils.money(s.budgetSpent, compact = true), if (s.budgetProgress > 90) BadgeTone.BAD else BadgeTone.WARN),
-                    Triple("Left", FormatUtils.money(max(0.0, s.budgetTotal - s.budgetSpent), compact = true), BadgeTone.GOOD)
-                ),
-                statusText = if (s.budgetProgress > 100) "Over budget — review your plans" else "${FormatUtils.pct(s.budgetProgress)} of the plan used",
-                statusTone = if (s.budgetProgress > 100) BadgeTone.BAD else if (s.budgetProgress > 80) BadgeTone.WARN else BadgeTone.GOOD,
-                progress = s.budgetProgress,
-                ctaLabel = "Open planner",
-                onClick = { viewModel.navigateTo(AppScreen.BUDGETS) }
-            )
+            if (state.featureFlags.goalsAndBudgets) {
+                ModuleFeatureCard(
+                    title = "Budgets",
+                    caption = "${FormatUtils.bn(dash.budgets.size)} active plans",
+                    iconName = "folder",
+                    accentHex = "#7c3aed",
+                    metrics = listOf(
+                        Triple("Planned", FormatUtils.money(s.budgetTotal, compact = true), BadgeTone.NEUTRAL),
+                        Triple("Spent", FormatUtils.money(s.budgetSpent, compact = true), if (s.budgetProgress > 90) BadgeTone.BAD else BadgeTone.WARN),
+                        Triple("Left", FormatUtils.money(max(0.0, s.budgetTotal - s.budgetSpent), compact = true), BadgeTone.GOOD)
+                    ),
+                    statusText = if (s.budgetProgress > 100) "Over budget — review your plans" else "${FormatUtils.pct(s.budgetProgress)} of the plan used",
+                    statusTone = if (s.budgetProgress > 100) BadgeTone.BAD else if (s.budgetProgress > 80) BadgeTone.WARN else BadgeTone.GOOD,
+                    progress = s.budgetProgress,
+                    ctaLabel = "Open planner",
+                    onClick = { viewModel.navigateTo(AppScreen.BUDGETS) }
+                )
+            }
 
-            ModuleFeatureCard(
-                title = "Split & Shares",
-                caption = "${FormatUtils.bn(dash.groups.size)} group expenses",
-                iconName = "users",
-                accentHex = "#2f9e7d",
-                metrics = listOf(
-                    Triple("Group spend", FormatUtils.money(dash.groups.sumOf { it.totalExpense }, compact = true), BadgeTone.NEUTRAL),
-                    Triple("You get back", FormatUtils.money(max(0.0, dash.groups.sumOf { it.myNet }), compact = true), BadgeTone.GOOD),
-                    Triple("Unsettled", FormatUtils.money(s.splitUnsettled, compact = true), if (s.splitUnsettled > 0) BadgeTone.WARN else BadgeTone.GOOD)
-                ),
-                statusText = if (s.splitUnsettled > 0.5) "Some members still owe their share" else "Everything settled up",
-                statusTone = if (s.splitUnsettled > 0.5) BadgeTone.WARN else BadgeTone.GOOD,
-                ctaLabel = "Open groups",
-                onClick = { viewModel.navigateTo(AppScreen.SPLIT) }
-            )
+            if (state.featureFlags.splitAndShare) {
+                ModuleFeatureCard(
+                    title = "Split & Shares",
+                    caption = "${FormatUtils.bn(dash.groups.size)} group expenses",
+                    iconName = "users",
+                    accentHex = "#2f9e7d",
+                    metrics = listOf(
+                        Triple("Group spend", FormatUtils.money(dash.groups.sumOf { it.totalExpense }, compact = true), BadgeTone.NEUTRAL),
+                        Triple("You get back", FormatUtils.money(max(0.0, dash.groups.sumOf { it.myNet }), compact = true), BadgeTone.GOOD),
+                        Triple("Unsettled", FormatUtils.money(s.splitUnsettled, compact = true), if (s.splitUnsettled > 0) BadgeTone.WARN else BadgeTone.GOOD)
+                    ),
+                    statusText = if (s.splitUnsettled > 0.5) "Some members still owe their share" else "Everything settled up",
+                    statusTone = if (s.splitUnsettled > 0.5) BadgeTone.WARN else BadgeTone.GOOD,
+                    ctaLabel = "Open groups",
+                    onClick = { viewModel.navigateTo(AppScreen.SPLIT) }
+                )
+            }
 
-            ModuleFeatureCard(
-                title = "Debts & Dues",
-                caption = "Lending, borrowing & SMS alerts",
-                iconName = "banknote",
-                accentHex = "#b83a55",
-                metrics = listOf(
-                    Triple("You receive", FormatUtils.money(s.receivable, compact = true), BadgeTone.GOOD),
-                    Triple("You owe", FormatUtils.money(s.payable, compact = true), BadgeTone.BAD),
-                    Triple("Overdue", FormatUtils.bn(s.overdueCount), if (s.overdueCount > 0) BadgeTone.BAD else BadgeTone.NEUTRAL)
-                ),
-                statusText = if (s.netDebt >= 0) "Net position: you are owed ${FormatUtils.money(s.netDebt, compact = true)}"
-                else "Net position: you owe ${FormatUtils.money(abs(s.netDebt), compact = true)}",
-                statusTone = if (s.netDebt >= 0) BadgeTone.GOOD else BadgeTone.BAD,
-                ctaLabel = "Manage dues",
-                onClick = { viewModel.navigateTo(AppScreen.DEBTS) }
-            )
+            if (state.featureFlags.debtsAndLoans) {
+                ModuleFeatureCard(
+                    title = "Debts & Dues",
+                    caption = "Lending, borrowing & SMS alerts",
+                    iconName = "banknote",
+                    accentHex = "#b83a55",
+                    metrics = listOf(
+                        Triple("You receive", FormatUtils.money(s.receivable, compact = true), BadgeTone.GOOD),
+                        Triple("You owe", FormatUtils.money(s.payable, compact = true), BadgeTone.BAD),
+                        Triple("Overdue", FormatUtils.bn(s.overdueCount), if (s.overdueCount > 0) BadgeTone.BAD else BadgeTone.NEUTRAL)
+                    ),
+                    statusText = if (s.netDebt >= 0) "Net position: you are owed ${FormatUtils.money(s.netDebt, compact = true)}"
+                    else "Net position: you owe ${FormatUtils.money(abs(s.netDebt), compact = true)}",
+                    statusTone = if (s.netDebt >= 0) BadgeTone.GOOD else BadgeTone.BAD,
+                    ctaLabel = "Manage dues",
+                    onClick = { viewModel.navigateTo(AppScreen.DEBTS) }
+                )
+            }
 
-            ModuleFeatureCard(
-                title = "Savings Goals",
-                caption = "${FormatUtils.bn(dash.goals.size)} goals in progress",
-                iconName = "target",
-                accentHex = "#e39a2c",
-                metrics = listOf(
-                    Triple("Saved", FormatUtils.money(s.goalSaved, compact = true), BadgeTone.GOOD),
-                    Triple("Target", FormatUtils.money(s.goalTarget, compact = true), BadgeTone.NEUTRAL),
-                    Triple("To go", FormatUtils.money(max(0.0, s.goalTarget - s.goalSaved), compact = true), BadgeTone.WARN)
-                ),
-                statusText = "${FormatUtils.pct(s.goalProgress)} of all targets reached",
-                statusTone = BadgeTone.GOOD,
-                progress = s.goalProgress,
-                ctaLabel = "Open goals",
-                onClick = { viewModel.navigateTo(AppScreen.GOALS) }
-            )
+            if (state.featureFlags.goalsAndBudgets) {
+                ModuleFeatureCard(
+                    title = "Savings Goals",
+                    caption = "${FormatUtils.bn(dash.goals.size)} goals in progress",
+                    iconName = "target",
+                    accentHex = "#e39a2c",
+                    metrics = listOf(
+                        Triple("Saved", FormatUtils.money(s.goalSaved, compact = true), BadgeTone.GOOD),
+                        Triple("Target", FormatUtils.money(s.goalTarget, compact = true), BadgeTone.NEUTRAL),
+                        Triple("To go", FormatUtils.money(max(0.0, s.goalTarget - s.goalSaved), compact = true), BadgeTone.WARN)
+                    ),
+                    statusText = "${FormatUtils.pct(s.goalProgress)} of all targets reached",
+                    statusTone = BadgeTone.GOOD,
+                    progress = s.goalProgress,
+                    ctaLabel = "Open goals",
+                    onClick = { viewModel.navigateTo(AppScreen.GOALS) }
+                )
+            }
         }
 
         // Last 14 Days Trend Chart
@@ -844,7 +852,9 @@ fun DashboardScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 10.dp),
+                                .clickable { viewModel.openTransactionDetail(t) }
+                                .padding(vertical = 10.dp)
+                                .testTag("dashboard_recent_tx_${t.id}"),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -872,15 +882,24 @@ fun DashboardScreen(
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = t.categoryName ?: if (t.type == "transfer") "Account transfer" else (t.party ?: "Entry"),
-                                    fontFamily = PlusJakartaFontFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp,
-                                    color = c.ink900,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = t.categoryName ?: if (t.type == "transfer") "Account transfer" else (t.party ?: "Entry"),
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        color = c.ink900,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (state.featureFlags.notesAndChecklists && t.linkedNoteId != null) {
+                                        LinkedNoteCardChip()
+                                    }
+                                }
                                 val subtitle = buildString {
                                     append(FormatUtils.shortDate(t.date))
                                     t.accountName?.let { append(" · $it") }

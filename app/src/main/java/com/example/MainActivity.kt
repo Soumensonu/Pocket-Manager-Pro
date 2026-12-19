@@ -144,6 +144,7 @@ fun screenIcon(screen: AppScreen): ImageVector {
         AppScreen.ACCOUNTS -> Icons.Default.AccountBalanceWallet
         AppScreen.TRANSACTIONS -> Icons.Default.SwapHoriz
         AppScreen.PEOPLE -> Icons.Default.Contacts
+        AppScreen.CLIENT_PROJECTS -> Icons.Default.BusinessCenter
         AppScreen.DEBTS -> Icons.Default.Payments
         AppScreen.SPLIT -> Icons.Default.Groups
         AppScreen.RECURRING -> Icons.Default.Repeat
@@ -172,6 +173,7 @@ fun PocketManagerShell(
     val customizeDockOpen by viewModel.customizeDockModalOpen.collectAsStateWithLifecycle()
     val canGoBack by viewModel.canNavigateBack.collectAsStateWithLifecycle()
     val quickOpen by viewModel.quickAddOpen.collectAsStateWithLifecycle()
+    val selectedDetailTx by viewModel.selectedDetailTx.collectAsStateWithLifecycle()
     val quickMode by viewModel.quickAddMode.collectAsStateWithLifecycle()
     val processingSmsPayment by viewModel.processingSmsPayment.collectAsStateWithLifecycle()
     val smsWizardContext by viewModel.smsWizardContext.collectAsStateWithLifecycle()
@@ -309,8 +311,13 @@ fun PocketManagerShell(
                     },
                     bottomBar = {
                         if (!isExpandedScreen && !isInSettingsSubPage) {
+                            val visibleDockScreens = remember(dockScreens, state.featureFlags) {
+                                val enabled = dockScreens.filter { state.featureFlags.isScreenEnabled(it) }
+                                if (enabled.isNotEmpty()) enabled
+                                else listOf(AppScreen.DASHBOARD, AppScreen.TRANSACTIONS, AppScreen.SETTINGS)
+                            }
                             BottomNavigationDock(
-                                dockScreens = dockScreens,
+                                dockScreens = visibleDockScreens,
                                 currentScreen = currentScreen,
                                 onSelectScreen = { viewModel.navigateTo(it) },
                                 onLongPressCustomize = { viewModel.openCustomizeDockModal() }
@@ -353,6 +360,7 @@ fun PocketManagerShell(
                                         AppScreen.ACCOUNTS -> AccountsScreen(state, viewModel)
                                         AppScreen.TRANSACTIONS -> TransactionsScreen(state, viewModel)
                                         AppScreen.PEOPLE -> PeopleScreen(state, viewModel)
+                                        AppScreen.CLIENT_PROJECTS -> ClientProjectsScreen(state, viewModel)
                                         AppScreen.DEBTS -> DebtsScreen(state, viewModel)
                                         AppScreen.SPLIT -> SplitScreen(state, viewModel)
                                         AppScreen.RECURRING -> RecurringScreen(state, viewModel)
@@ -396,6 +404,13 @@ fun PocketManagerShell(
                 onClose = { viewModel.closeQuickAdd() }
             )
 
+            TransactionDetailSheet(
+                tx = selectedDetailTx,
+                state = state,
+                viewModel = viewModel,
+                onDismiss = { viewModel.closeTransactionDetail() }
+            )
+
             SmsReviewWizardModal(
                 detected = processingSmsPayment,
                 state = state,
@@ -421,6 +436,7 @@ fun PocketManagerShell(
             BottomDockCustomizeModal(
                 open = customizeDockOpen,
                 dockScreens = dockScreens,
+                featureFlags = state.featureFlags,
                 onUpdateSlot = { slotIdx, screen -> viewModel.updateBottomDockSlot(slotIdx, screen) },
                 onMoveSlot = { fromIdx, toIdx -> viewModel.moveBottomDockSlot(fromIdx, toIdx) },
                 onResetDefault = { viewModel.resetBottomDockToDefault() },
@@ -878,6 +894,7 @@ private fun BottomNavigationDock(
 fun BottomDockCustomizeModal(
     open: Boolean,
     dockScreens: List<AppScreen>,
+    featureFlags: com.example.data.FeatureFlags = com.example.data.FeatureFlags.ALL_ON,
     onUpdateSlot: (Int, AppScreen) -> Unit,
     onMoveSlot: (Int, Int) -> Unit,
     onResetDefault: () -> Unit,
@@ -1065,7 +1082,9 @@ fun BottomDockCustomizeModal(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            AppScreen.CUSTOMIZABLE_DOCK_POOL.forEach { candidate ->
+                            AppScreen.CUSTOMIZABLE_DOCK_POOL
+                                .filter { featureFlags.isScreenEnabled(it) }
+                                .forEach { candidate ->
                                 val isCurrentInThisSlot = candidate == screen
                                 val existingSlotIdx = dockScreens.indexOf(candidate)
                                 val isUsedInOtherSlot = existingSlotIdx >= 0 && existingSlotIdx != index
@@ -1136,8 +1155,10 @@ private fun DrawerSidebarContent(
     onOpenQuickAdd: () -> Unit,
     onToggleTheme: () -> Unit
 ) {
-    val groups = remember {
-        AppScreen.entries.groupBy { it.group }
+    val groups = remember(state.featureFlags) {
+        AppScreen.entries
+            .filter { state.featureFlags.isScreenEnabled(it) }
+            .groupBy { it.group }
     }
     val dash = state.dash
     val isDark = state.settings.theme == "dark"
@@ -1209,7 +1230,11 @@ private fun DrawerSidebarContent(
                     color = Color(0xFF231401)
                 )
                 Text(
-                    text = "Income · Expense · Transfer · Goal",
+                    text = if (state.featureFlags.goalsAndBudgets) {
+                        "Income · Expense · Transfer · Goal"
+                    } else {
+                        "Income · Expense · Transfer"
+                    },
                     fontFamily = PlusJakartaFontFamily,
                     fontSize = 10.sp,
                     color = Color(0xFF231401).copy(alpha = 0.75f)

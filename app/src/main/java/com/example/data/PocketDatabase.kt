@@ -38,13 +38,19 @@ import kotlinx.coroutines.sync.withLock
         ChecklistEntity::class,
         ChecklistItemEntity::class,
         DetectedPaymentEntity::class,
-        AppSettingEntity::class
+        AppSettingEntity::class,
+        ClientEntity::class,
+        ClientProjectEntity::class,
+        ProjectPaymentEntity::class,
+        ProjectExpenseEntity::class,
+        ProjectPartnerEntity::class
     ],
-    version = 11,
+    version = 13,
     exportSchema = false
 )
 abstract class PocketDatabase : RoomDatabase() {
     abstract fun pocketDao(): PocketDao
+    abstract fun clientProjectDao(): ClientProjectDao
 
     companion object {
         private const val SEED_PREFS_NAME = "pocket_db_seed_prefs"
@@ -291,6 +297,88 @@ abstract class PocketDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `recurring_payments` ADD COLUMN `direction` TEXT NOT NULL DEFAULT 'expense'")
+                db.execSQL("ALTER TABLE `recurring_payments` ADD COLUMN `hasInterest` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `recurring_payments` ADD COLUMN `interestMethod` TEXT NOT NULL DEFAULT 'simple'")
+                db.execSQL("ALTER TABLE `recurring_payments` ADD COLUMN `interestRateBps` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `recurring_payments` ADD COLUMN `ratePeriod` TEXT NOT NULL DEFAULT 'yearly'")
+                db.execSQL("ALTER TABLE `recurring_payments` ADD COLUMN `autoPost` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `recurring_payments` ADD COLUMN `lastPostedPeriodKey` TEXT")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `linkedNoteId` INTEGER")
+            }
+        }
+
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `clients` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `phone` TEXT,
+                        `notes` TEXT,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `client_projects` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `clientId` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `contractValuePaise` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `hasPartners` INTEGER NOT NULL,
+                        `notes` TEXT,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `project_payments` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `projectId` INTEGER NOT NULL,
+                        `accountId` INTEGER NOT NULL,
+                        `amountPaise` INTEGER NOT NULL,
+                        `paymentType` TEXT NOT NULL,
+                        `dateMillis` INTEGER NOT NULL,
+                        `note` TEXT
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `project_expenses` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `projectId` INTEGER NOT NULL,
+                        `accountId` INTEGER,
+                        `paidByPartnerId` INTEGER,
+                        `amountPaise` INTEGER NOT NULL,
+                        `expenseKind` TEXT NOT NULL,
+                        `dateMillis` INTEGER NOT NULL,
+                        `note` TEXT
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `project_partners` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `projectId` INTEGER NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `phone` TEXT,
+                        `shareBps` INTEGER NOT NULL,
+                        `isSelf` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         val DEFAULT_FAMILY_MEMBER_SEEDS: List<Pair<String, String>> = listOf(
             "Myself" to "Myself",
             "Father" to "Father",
@@ -334,7 +422,9 @@ abstract class PocketDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
-                        MIGRATION_10_11
+                        MIGRATION_10_11,
+                        MIGRATION_11_12,
+                        MIGRATION_12_13
                     )
                     .fallbackToDestructiveMigration()
                     .build()
