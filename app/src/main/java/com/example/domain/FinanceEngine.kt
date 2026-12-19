@@ -25,6 +25,16 @@ data class AccountBalance(
     val openingBalance: Double get() = entity.openingBalance
     val color: String get() = entity.color
     val icon: String get() = entity.icon
+    val isCreditCard: Boolean get() = entity.type.equals("card", ignoreCase = true)
+    val creditLimit: Double get() = entity.creditLimit
+    val statementDate: Int? get() = entity.statementDate
+    val dueDate: Int? get() = entity.dueDate
+    val balancePaise: Long get() = MemberExpenseReportEngine.toMinorUnits(balance)
+    val creditLimitPaise: Long get() = MemberExpenseReportEngine.toMinorUnits(entity.creditLimit)
+    val currentDuePaise: Long get() = if (isCreditCard && balancePaise < 0L) -balancePaise else 0L
+    val currentDue: Double get() = currentDuePaise / 100.0
+    val availableLimitPaise: Long get() = if (isCreditCard) creditLimitPaise + balancePaise else 0L
+    val availableLimit: Double get() = availableLimitPaise / 100.0
 }
 
 data class CategoryNode(
@@ -128,6 +138,19 @@ data class DebtPaymentDetail(
     val method: String get() = entity.method
     val date: String get() = entity.date
     val note: String? get() = entity.note
+    val principalPaidPaise: Long
+        get() = if (entity.principalPaid != null) {
+            MemberExpenseReportEngine.toMinorUnits(entity.principalPaid)
+        } else {
+            MemberExpenseReportEngine.toMinorUnits(entity.amount)
+        }
+    val interestPaidPaise: Long get() = MemberExpenseReportEngine.toMinorUnits(entity.interestPaid)
+    val lateFeePaidPaise: Long get() = MemberExpenseReportEngine.toMinorUnits(entity.lateFeePaid)
+    val totalCashOutPaise: Long get() = principalPaidPaise + interestPaidPaise + lateFeePaidPaise
+    val principalPaid: Double get() = principalPaidPaise / 100.0
+    val interestPaid: Double get() = interestPaidPaise / 100.0
+    val lateFeePaid: Double get() = lateFeePaidPaise / 100.0
+    val paidOnBehalfOfBorrower: Boolean get() = entity.paidOnBehalfOfBorrower
 }
 
 data class DebtDetail(
@@ -139,7 +162,13 @@ data class DebtDetail(
     val isOverdue: Boolean,
     val payments: List<DebtPaymentDetail>,
     val messages: List<SmsLogEntity>,
-    val accountName: String? = null
+    val accountName: String? = null,
+    val principalPaidPaise: Long = 0L,
+    val interestPaidPaise: Long = 0L,
+    val lateFeePaidPaise: Long = 0L,
+    val outOfPocketOnBehalfPaise: Long = 0L,
+    val extraRecoverableChargesPaise: Long = 0L,
+    val linkedDebtPartyName: String? = null
 ) {
     val id: Int get() = entity.id
     val partyName: String get() = entity.partyName
@@ -154,6 +183,18 @@ data class DebtDetail(
     val alertEnabled: Boolean get() = entity.alertEnabled
     val alertDaysBefore: Int get() = entity.alertDaysBefore
     val affectAccountBalance: Boolean get() = entity.affectAccountBalance
+    val hasInterest: Boolean get() = entity.hasInterest
+    val lenderType: String? get() = entity.lenderType
+    val interestRate: Double get() = entity.interestRate
+    val ratePeriod: String get() = entity.ratePeriod
+    val interestMethod: String get() = entity.interestMethod
+    val durationMonths: Int? get() = entity.durationMonths
+    val isMediatorLoan: Boolean get() = entity.isMediatorLoan
+    val linkedDebtId: Int? get() = entity.linkedDebtId
+    val borrowerName: String? get() = entity.borrowerName
+    val principalPaid: Double get() = principalPaidPaise / 100.0
+    val interestPaid: Double get() = interestPaidPaise / 100.0
+    val lateFeePaid: Double get() = lateFeePaidPaise / 100.0
 }
 
 data class BudgetItemDetail(
@@ -793,20 +834,63 @@ object FinanceEngine {
         accts: List<AccountEntity>
     ): List<DebtDetail> {
         val acctName = accts.associate { it.id to it.name }
+        val debtById = debts.associateBy { it.id }
+        val paysByDebt = pays.groupBy { it.debtId }
         val today = FormatUtils.todayStr()
 
         return debts.map { d ->
-            val mine = pays.filter { it.debtId == d.id }
+            val mine = paysByDebt[d.id].orEmpty()
             val amountPaise = toPaise(d.amount)
-            val paidPaise = mine.sumOf { toPaise(it.amount) }
-            val remainingPaise = maxOf(0L, amountPaise - paidPaise)
+
+            var principalPaidPaise = 0L
+            var interestPaidPaise = 0L
+            var lateFeePaidPaise = 0L
+            var outOfPocketPaise = 0L
+
+            for (p in mine) {
+                val pPrin = if (p.principalPaid != null) toPaise(p.principalPaid) else toPaise(p.amount)
+                val pInt = toPaise(p.interestPaid)
+                val pLate = toPaise(p.lateFeePaid)
+                principalPaidPaise += pPrin
+                interestPaidPaise += pInt
+                lateFeePaidPaise += pLate
+                if (p.paidOnBehalfOfBorrower) {
+                    outOfPocketPaise += pPrin + pInt + pLate
+                }
+            }
+
+            // If this is a Mediator Borrower Receivable linked to a Lender Payable loan,
+            // any interest + late fee paid out-of-pocket by the user on the lender loan
+            // increases the borrower's recoverable balance (without duplicating principal).
+            var extraRecoverablePaise = 0L
+            var linkedOutOfPocketPaise = 0L
+            val linked = d.linkedDebtId?.let { debtById[it] }
+            if (d.kind == "receivable" && linked != null && linked.kind == "payable") {
+                val linkedPays = paysByDebt[linked.id].orEmpty()
+                for (lp in linkedPays) {
+                    if (lp.paidOnBehalfOfBorrower) {
+                        val lpPrin = if (lp.principalPaid != null) toPaise(lp.principalPaid) else toPaise(lp.amount)
+                        val lpInt = toPaise(lp.interestPaid)
+                        val lpLate = toPaise(lp.lateFeePaid)
+                        linkedOutOfPocketPaise += lpPrin + lpInt + lpLate
+                        extraRecoverablePaise += lpInt + lpLate
+                    }
+                }
+            }
+
+            val effectiveTotalDuePaise = amountPaise + extraRecoverablePaise
+            val remainingPaise = maxOf(0L, effectiveTotalDuePaise - principalPaidPaise)
             val daysLeft = d.dueDate?.takeIf { it.isNotBlank() }?.let { FormatUtils.daysBetween(today, it) }
 
             DebtDetail(
                 entity = d,
-                paid = fromPaise(paidPaise),
+                paid = fromPaise(principalPaidPaise),
                 remaining = fromPaise(remainingPaise),
-                progress = if (amountPaise > 0L) round2(min(100.0, (paidPaise.toDouble() / amountPaise.toDouble()) * 100.0)) else 0.0,
+                progress = if (effectiveTotalDuePaise > 0L) {
+                    round2(min(100.0, (principalPaidPaise.toDouble() / effectiveTotalDuePaise.toDouble()) * 100.0))
+                } else {
+                    0.0
+                },
                 daysLeft = daysLeft,
                 isOverdue = daysLeft != null && daysLeft < 0 && remainingPaise > 0L,
                 payments = mine.map { p ->
@@ -816,7 +900,13 @@ object FinanceEngine {
                     )
                 },
                 messages = logs.filter { it.debtId == d.id }.reversed(),
-                accountName = d.accountId?.let { acctName[it] }
+                accountName = d.accountId?.let { acctName[it] },
+                principalPaidPaise = principalPaidPaise,
+                interestPaidPaise = interestPaidPaise,
+                lateFeePaidPaise = lateFeePaidPaise,
+                outOfPocketOnBehalfPaise = if (d.kind == "receivable") linkedOutOfPocketPaise else outOfPocketPaise,
+                extraRecoverableChargesPaise = extraRecoverablePaise,
+                linkedDebtPartyName = linked?.partyName ?: d.borrowerName
             )
         }
     }

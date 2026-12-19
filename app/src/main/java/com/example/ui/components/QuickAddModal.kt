@@ -128,6 +128,15 @@ fun QuickAddModal(
         )
     }
 
+    // Processing / Convenience Fee state (auto-shown for Credit Cards, toggleable for any transaction)
+    var showOptionalFee by remember(formKey) { mutableStateOf(false) }
+    var feeAmount by remember(formKey) { mutableStateOf("") }
+    var feeBearer by remember(formKey) { mutableStateOf("self") } // "self" or "recoverable"
+    var feePartyName by remember(formKey) { mutableStateOf("") }
+    val launchFeeContactPicker = rememberContactPickerLauncher { pickedName, _ ->
+        if (pickedName.isNotBlank()) feePartyName = pickedName
+    }
+
     // Bank SMS Paste Box
     var showSmsPasteBox by remember { mutableStateOf(false) }
     var smsRawText by remember { mutableStateOf("") }
@@ -136,7 +145,9 @@ fun QuickAddModal(
     val tree = remember(state.categories, kindFilter) {
         state.categories.filter { it.kind == kindFilter }
     }
-    val selectedAccountBalance = state.accounts.find { it.id == accountId }?.balance
+    val selectedAccountObj = state.accounts.find { it.id == accountId }
+    val selectedAccountBalance = selectedAccountObj?.balance
+    val isSelectedCard = selectedAccountObj?.isCreditCard == true
 
     // Live Budget Impact Preview when entering an Expense
     val matchingBudgetInfo: Triple<String, Double, Double>? = remember(mode, categoryId, amount, state.budgets, state.categories) {
@@ -279,6 +290,11 @@ fun QuickAddModal(
                                 onSuccess = onClose
                             )
                         } else {
+                            val parsedFee = if (isSelectedCard || showOptionalFee) (feeAmount.toDoubleOrNull() ?: 0.0) else 0.0
+                            if (parsedFee > 0.0 && feeBearer == "recoverable" && feePartyName.isBlank()) {
+                                viewModel.showToast("Enter who should reimburse this processing fee", ToastKind.ERROR)
+                                return@PocketBtn
+                            }
                             viewModel.addTransaction(
                                 type = txType,
                                 amount = amt,
@@ -293,6 +309,9 @@ fun QuickAddModal(
                                 splitPaidByParticipantId = paidByParticipantId,
                                 splitAffectAccountBalance = isSplitPayerSelf && splitAffectAccountBalance,
                                 beneficiaryMemberId = resolvedBeneficiaryId,
+                                feeAmount = parsedFee,
+                                feeBearer = feeBearer,
+                                feePartyName = feePartyName.trim(),
                                 onSuccess = onClose
                             )
                         }
@@ -762,8 +781,107 @@ fun QuickAddModal(
                     PocketSelect(
                         value = accountId,
                         onValueChange = { accountId = it },
-                        options = state.accounts.map { SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") },
+                        options = state.accounts.map {
+                            val label = if (it.isCreditCard) {
+                                "${it.name} (Card) — Due ${com.example.domain.MemberExpenseReportEngine.formatMinorUnits(it.currentDuePaise)}"
+                            } else {
+                                "${it.name} — ${FormatUtils.money(it.balance)}"
+                            }
+                            SelectOption(it.id, label)
+                        },
                         placeholder = "Choose an account"
+                    )
+                }
+                if (selectedAccountObj != null && selectedAccountObj.isCreditCard) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(c.brand50)
+                            .border(1.dp, c.brand600.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Card Due: ${com.example.domain.MemberExpenseReportEngine.formatMinorUnits(selectedAccountObj.currentDuePaise)}",
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            color = c.coral
+                        )
+                        Text(
+                            text = "Avail Limit: ${com.example.domain.MemberExpenseReportEngine.formatMinorUnits(selectedAccountObj.availableLimitPaise)}",
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            color = c.brand700
+                        )
+                    }
+                }
+                if (!isEditing && (isSelectedCard || showOptionalFee)) {
+                    WellBox(padding = 10.dp) {
+                        PocketField(
+                            label = "Processing / Convenience Fee (optional)",
+                            hint = if (isSelectedCard) "Auto-shown for credit cards" else "Optional bank or platform charge"
+                        ) {
+                            PocketMoneyInput(
+                                value = feeAmount,
+                                onValueChange = { feeAmount = it },
+                                placeholder = "0",
+                                imeAction = ImeAction.Next
+                            )
+                        }
+                        if ((feeAmount.toDoubleOrNull() ?: 0.0) > 0.0) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            PocketField(label = "Who bears this fee?") {
+                                SegmentedControl(
+                                    value = feeBearer,
+                                    onChange = { feeBearer = it },
+                                    options = listOf(
+                                        SegmentOption("self", "I bear it (Expense)"),
+                                        SegmentOption("recoverable", "Recoverable")
+                                    )
+                                )
+                            }
+                            if (feeBearer == "recoverable") {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                PocketField(label = "Recover from (Person)") {
+                                    PocketInput(
+                                        value = feePartyName,
+                                        onValueChange = { feePartyName = it },
+                                        placeholder = "Person name",
+                                        capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words,
+                                        trailingIcon = {
+                                            ContactPickerIconButton(
+                                                onClick = launchFeeContactPicker,
+                                                testTag = "quick_add_fee_pick_contact_btn"
+                                            )
+                                        }
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Logged as a separate Bank Charges & Fees expense.",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 10.5.sp,
+                                    color = c.brand700
+                                )
+                            }
+                        }
+                    }
+                } else if (!isEditing && mode != QuickMode.GOAL) {
+                    Text(
+                        text = "+ Add Processing / Convenience Fee",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp,
+                        color = c.brand700,
+                        modifier = Modifier
+                            .clickable { showOptionalFee = true }
+                            .padding(vertical = 4.dp)
+                            .testTag("quick_add_toggle_fee_btn")
                     )
                 }
             }

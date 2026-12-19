@@ -344,7 +344,20 @@ fun AccountsScreen(
     var openingBalance by remember { mutableStateOf("") }
     var color by remember { mutableStateOf("#0b6b54") }
     var icon by remember { mutableStateOf("smartphone") }
+    var creditLimit by remember { mutableStateOf("") }
+    var statementDate by remember { mutableStateOf("") }
+    var dueDate by remember { mutableStateOf("") }
     var selectedHistoryAccountId by remember { mutableStateOf<Int?>(null) }
+
+    // 1-Tap Pay Credit Card Bill modal state
+    var payCardFor by remember { mutableStateOf<AccountBalance?>(null) }
+    var payCardFromAccountId by remember { mutableStateOf<Int?>(null) }
+    var payCardAmount by remember { mutableStateOf("") }
+    var payCardDate by remember { mutableStateOf(FormatUtils.todayStr()) }
+    var payCardFee by remember { mutableStateOf("") }
+    var payCardFeeBearer by remember { mutableStateOf("self") }
+    var payCardFeeParty by remember { mutableStateOf("") }
+    var payCardNote by remember { mutableStateOf("") }
 
     val selectedHistoryAccount = remember(state.accounts, selectedHistoryAccountId) {
         selectedHistoryAccountId?.let { id -> state.accounts.find { it.id == id } }
@@ -363,6 +376,9 @@ fun AccountsScreen(
         openingBalance = ""
         color = "#0b6b54"
         icon = "smartphone"
+        creditLimit = ""
+        statementDate = ""
+        dueDate = ""
         modalOpen = true
     }
 
@@ -377,9 +393,34 @@ fun AccountsScreen(
             obPaise % 100L == 0L -> (obPaise / 100L).toString()
             else -> String.format(java.util.Locale.US, "%.2f", obPaise / 100.0)
         }
+        val limPaise = a.creditLimitPaise
+        creditLimit = when {
+            limPaise <= 0L -> ""
+            limPaise % 100L == 0L -> (limPaise / 100L).toString()
+            else -> String.format(java.util.Locale.US, "%.2f", limPaise / 100.0)
+        }
+        statementDate = a.statementDate?.toString() ?: ""
+        dueDate = a.dueDate?.toString() ?: ""
         color = a.color
         icon = a.icon
         modalOpen = true
+    }
+
+    fun openPayCardBill(card: AccountBalance) {
+        payCardFor = card
+        payCardFromAccountId = state.accounts.firstOrNull { it.id != card.id && !it.isCreditCard }?.id
+            ?: state.accounts.firstOrNull { it.id != card.id }?.id
+        val dueP = card.currentDuePaise
+        payCardAmount = when {
+            dueP <= 0L -> ""
+            dueP % 100L == 0L -> (dueP / 100L).toString()
+            else -> String.format(java.util.Locale.US, "%.2f", dueP / 100.0)
+        }
+        payCardDate = FormatUtils.todayStr()
+        payCardFee = ""
+        payCardFeeBearer = "self"
+        payCardFeeParty = ""
+        payCardNote = ""
     }
 
     PocketSpeedDialFab(
@@ -518,22 +559,122 @@ fun AccountsScreen(
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = FormatUtils.money(a.balance),
-                        fontFamily = SpaceGroteskFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 26.sp,
-                        color = c.ink900
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    PocketBar(value = share, color = accColor, height = 6.dp)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Of total savings ${FormatUtils.pct(if (total > 0) (max(0.0, a.balance) / total) * 100.0 else 0.0)} share",
-                        fontFamily = PlusJakartaFontFamily,
-                        fontSize = 10.5.sp,
-                        color = c.ink600
-                    )
+                    if (a.isCreditCard) {
+                        val dueFormatted = com.example.domain.MemberExpenseReportEngine.formatMinorUnits(a.currentDuePaise)
+                        val availFormatted = com.example.domain.MemberExpenseReportEngine.formatMinorUnits(a.availableLimitPaise)
+                        val limitFormatted = com.example.domain.MemberExpenseReportEngine.formatMinorUnits(a.creditLimitPaise)
+                        val utilPct = if (a.creditLimitPaise > 0L) {
+                            ((a.currentDuePaise.toDouble() / a.creditLimitPaise.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+                        } else 0.0
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            Column {
+                                Text(
+                                    text = "CURRENT DUE",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 9.5.sp,
+                                    letterSpacing = 0.8.sp,
+                                    color = c.ink600
+                                )
+                                Text(
+                                    text = dueFormatted,
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 24.sp,
+                                    color = if (a.currentDuePaise > 0L) c.coral else c.brand600
+                                )
+                            }
+                            if (a.creditLimitPaise > 0L) {
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = "AVAILABLE LIMIT",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 9.5.sp,
+                                        letterSpacing = 0.8.sp,
+                                        color = c.ink600
+                                    )
+                                    Text(
+                                        text = availFormatted,
+                                        fontFamily = SpaceGroteskFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.5.sp,
+                                        color = if (a.availableLimitPaise >= 0L) c.brand600 else c.coral
+                                    )
+                                }
+                            }
+                        }
+
+                        if (a.creditLimitPaise > 0L) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            PocketBar(
+                                value = utilPct,
+                                color = if (utilPct >= 80.0) c.coral else if (utilPct >= 50.0) Color(0xFFD9911E) else accColor,
+                                height = 6.dp
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = buildString {
+                                    append("Limit $limitFormatted · ${FormatUtils.pct(utilPct)} used")
+                                    a.statementDate?.let { append(" · Bill Day $it") }
+                                    a.dueDate?.let { append(" · Due Day $it") }
+                                },
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 10.5.sp,
+                                color = c.ink600
+                            )
+                        } else if (a.statementDate != null || a.dueDate != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = listOfNotNull(
+                                    a.statementDate?.let { "Statement day: $it" },
+                                    a.dueDate?.let { "Due day: $it" }
+                                ).joinToString(" · "),
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 10.5.sp,
+                                color = c.ink600
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        PocketBtn(
+                            text = if (a.currentDuePaise > 0L) "Pay Card Bill ($dueFormatted)" else "Pay Card Bill",
+                            size = BtnSize.SM,
+                            variant = BtnVariant.PRIMARY,
+                            block = true,
+                            testTag = "pay_card_bill_btn_${a.id}",
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Default.CreditCard,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            },
+                            onClick = { openPayCardBill(a) }
+                        )
+                    } else {
+                        Text(
+                            text = FormatUtils.money(a.balance),
+                            fontFamily = SpaceGroteskFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 26.sp,
+                            color = c.ink900
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        PocketBar(value = share, color = accColor, height = 6.dp)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Of total savings ${FormatUtils.pct(if (total > 0) (max(0.0, a.balance) / total) * 100.0 else 0.0)} share",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 10.5.sp,
+                            color = c.ink600
+                        )
+                    }
                 }
 
                 HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
@@ -601,7 +742,10 @@ fun AccountsScreen(
                         institution = institution,
                         openingBalance = openingBalance.toDoubleOrNull() ?: 0.0,
                         color = color,
-                        icon = icon
+                        icon = icon,
+                        creditLimit = creditLimit.toDoubleOrNull() ?: 0.0,
+                        statementDate = statementDate.toIntOrNull(),
+                        dueDate = dueDate.toIntOrNull()
                     )
                     modalOpen = false
                 }
@@ -657,8 +801,47 @@ fun AccountsScreen(
                 )
             }
         }
-        PocketField(label = "Opening balance", hint = "Enter any amount already held") {
+        PocketField(
+            label = if (type.equals("card", true)) "Opening balance (negative for current due)" else "Opening balance",
+            hint = if (type.equals("card", true)) "Enter e.g. -5000 if ₹5,000 is already due on this card" else "Enter any amount already held"
+        ) {
             PocketMoneyInput(value = openingBalance, onValueChange = { openingBalance = it })
+        }
+        if (type.equals("card", true)) {
+            WellBox(padding = 12.dp) {
+                Text(
+                    text = "CREDIT CARD SETTINGS",
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp,
+                    color = c.brand700
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                PocketField(label = "Credit limit", hint = "Available Limit = Limit + Balance (negative due)") {
+                    PocketMoneyInput(value = creditLimit, onValueChange = { creditLimit = it }, placeholder = "e.g. 100000")
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PocketField(label = "Statement day (1–31)", modifier = Modifier.weight(1f)) {
+                        PocketInput(
+                            value = statementDate,
+                            onValueChange = { raw -> statementDate = raw.filter { it.isDigit() }.take(2) },
+                            placeholder = "e.g. 15",
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Next
+                        )
+                    }
+                    PocketField(label = "Due day (1–31)", modifier = Modifier.weight(1f)) {
+                        PocketInput(
+                            value = dueDate,
+                            onValueChange = { raw -> dueDate = raw.filter { it.isDigit() }.take(2) },
+                            placeholder = "e.g. 5",
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                        )
+                    }
+                }
+            }
         }
         PocketField(label = "Colour") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -694,6 +877,106 @@ fun AccountsScreen(
                     }
                 }
             }
+        }
+    }
+
+    // 1-Tap Pay Credit Card Bill Modal (Bank -> Card Transfer)
+    val cardTarget = payCardFor
+    PocketModal(
+        open = cardTarget != null,
+        onClose = { payCardFor = null },
+        title = "Pay Credit Card Bill",
+        sub = cardTarget?.let {
+            "${it.name} · Current Due ${com.example.domain.MemberExpenseReportEngine.formatMinorUnits(it.currentDuePaise)}"
+        },
+        footer = {
+            PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { payCardFor = null })
+            PocketBtn(
+                text = "Pay as Transfer",
+                testTag = "pay_card_bill_confirm_btn",
+                onClick = {
+                    val target = cardTarget ?: return@PocketBtn
+                    val srcId = payCardFromAccountId ?: run {
+                        viewModel.showToast("Select a source bank account", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
+                    val amt = payCardAmount.toDoubleOrNull() ?: 0.0
+                    val fee = payCardFee.toDoubleOrNull() ?: 0.0
+                    viewModel.payCreditCardBill(
+                        cardAccountId = target.id,
+                        fromAccountId = srcId,
+                        amount = amt,
+                        date = payCardDate,
+                        feeAmount = fee,
+                        feeBearer = payCardFeeBearer,
+                        feePartyName = payCardFeeParty,
+                        note = payCardNote,
+                        onSuccess = { payCardFor = null }
+                    )
+                }
+            )
+        }
+    ) {
+        Text(
+            text = "Recorded as a Bank → Card transfer so credit card bills are never double-counted as expenses.",
+            fontFamily = PlusJakartaFontFamily,
+            fontSize = 11.5.sp,
+            color = c.brand700,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.brand50)
+                .border(1.dp, c.brand600.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        PocketField(label = "Pay from account") {
+            val sources = state.accounts.filter { it.id != cardTarget?.id }
+            PocketSelect(
+                value = payCardFromAccountId,
+                onValueChange = { payCardFromAccountId = it },
+                options = sources.map { SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") }
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PocketField(label = "Bill amount", modifier = Modifier.weight(1f)) {
+                PocketMoneyInput(value = payCardAmount, onValueChange = { payCardAmount = it })
+            }
+            PocketField(label = "Payment date", modifier = Modifier.weight(1f)) {
+                PocketDateInput(value = payCardDate, onValueChange = { payCardDate = it })
+            }
+        }
+        WellBox(padding = 10.dp) {
+            PocketField(label = "Processing / Convenience Fee (optional)") {
+                PocketMoneyInput(value = payCardFee, onValueChange = { payCardFee = it }, placeholder = "0")
+            }
+            if ((payCardFee.toDoubleOrNull() ?: 0.0) > 0.0) {
+                Spacer(modifier = Modifier.height(6.dp))
+                PocketField(label = "Who bears this fee?") {
+                    SegmentedControl(
+                        value = payCardFeeBearer,
+                        onChange = { payCardFeeBearer = it },
+                        options = listOf(
+                            SegmentOption("self", "I bear it (Expense)"),
+                            SegmentOption("recoverable", "Recoverable")
+                        )
+                    )
+                }
+                if (payCardFeeBearer == "recoverable") {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    PocketField(label = "Recover from (Person)") {
+                        PocketInput(
+                            value = payCardFeeParty,
+                            onValueChange = { payCardFeeParty = it },
+                            placeholder = "Person name",
+                            capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+                        )
+                    }
+                }
+            }
+        }
+        PocketField(label = "Note (optional)") {
+            PocketInput(value = payCardNote, onValueChange = { payCardNote = it }, placeholder = "e.g. Monthly statement cleared")
         }
     }
 }
@@ -1572,6 +1855,14 @@ fun PeopleScreen(
     var email by remember { mutableStateOf("") }
     var company by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    val launchPersonContactPicker = rememberContactPickerLauncher { pickedName, pickedPhone ->
+        if (pickedPhone.isNotBlank()) {
+            phone = pickedPhone
+        }
+        if (name.isBlank() && pickedName.isNotBlank()) {
+            name = pickedName
+        }
+    }
 
     // Selected Contact Profile Detail Modal
     var selectedProfileId by remember { mutableStateOf<Int?>(null) }
@@ -2061,7 +2352,13 @@ fun PeopleScreen(
                     placeholder = "+91...",
                     capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
                     keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
-                    autoCapitalize = false
+                    autoCapitalize = false,
+                    trailingIcon = {
+                        ContactPickerIconButton(
+                            onClick = launchPersonContactPicker,
+                            testTag = "person_pick_contact_btn"
+                        )
+                    }
                 )
             }
             PocketField(label = "Email", modifier = Modifier.weight(1f)) {

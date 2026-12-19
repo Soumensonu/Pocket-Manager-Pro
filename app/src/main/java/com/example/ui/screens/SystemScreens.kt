@@ -2180,7 +2180,7 @@ fun SettingsScreen(
                                 PocketBadge(text = detectorStatusLabel, tone = detectorStatusTone)
                             }
                             Text(
-                                text = "Detects HDFC, SBI, ICICI, Axis, Kotak, KGB, Federal, GPay, PhonePe & Paytm with strict duplicate protection",
+                                text = "Detects HDFC, SBI, ICICI, Axis, Kotak, KGB, Federal, GPay, PhonePe, Paytm, Navi & Gmail alerts with strict duplicate protection",
                                 fontFamily = PlusJakartaFontFamily,
                                 fontSize = 11.sp,
                                 color = c.ink600

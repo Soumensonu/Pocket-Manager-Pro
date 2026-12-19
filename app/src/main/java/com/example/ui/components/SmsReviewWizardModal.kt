@@ -253,12 +253,40 @@ fun PendingSmsQueueItemCard(
     }
 }
 
+private val UPI_REF_EXTRACT_REGEX = Regex(
+    """(?i)\b(?:upi\s*ref(?:\s*no\.?)?|utr(?:\s*no\.?)?|ref(?:\s*no\.?)?|txn\s*id)[:\s.\-#]*([A-Za-z0-9]{6,22})\b"""
+)
+
+private fun extractUpiRef(rawMessage: String): String? =
+    UPI_REF_EXTRACT_REGEX.find(rawMessage)?.groupValues?.getOrNull(1)?.trim()
+
+private fun buildDefaultTransferNote(detected: DetectedPaymentEntity): String {
+    val ref = extractUpiRef(detected.rawMessage)
+    return buildString {
+        append("Self transfer")
+        if (!ref.isNullOrBlank()) {
+            append(" · Ref $ref")
+        } else if (detected.senderOrApp.isNotBlank()) {
+            append(" · ${detected.senderOrApp}")
+        }
+    }
+}
+
+private fun guessDebtPartyName(detected: DetectedPaymentEntity): String {
+    val cand = detected.partyOrMerchant.trim()
+    if (cand.isBlank()) return ""
+    if (cand.equals(detected.senderOrApp.trim(), ignoreCase = true)) return ""
+    if (cand.equals("Bank / UPI", ignoreCase = true) || cand.equals("Bank SMS", ignoreCase = true)) return ""
+    return cand
+}
+
 /**
  * 4-Step Guided Entry Wizard for reviewing and saving a detected bank/card SMS into any workspace.
- * Step 1: Workspace & Transaction Type
- * Step 2: Account & Category (plus optional Sub-Category)
- * Step 3: Expense Attribution (General vs Family Member / Staff, Asset & Project) — auto-skipped for Income
- * Step 4: Final Review Summary & Confirm & Save Entry
+ * Supports 4 Transaction Types:
+ *  - expense: Expense (Debit)
+ *  - income:  Income (Credit)
+ *  - debt:    Lend / Borrow (Debt or repayment)
+ *  - transfer: Transfer (Self) between own accounts
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -281,12 +309,17 @@ fun SmsReviewWizardModal(
     val formattedAmount = remember(amountPaise) {
         MemberExpenseReportEngine.formatMinorUnits(amountPaise)
     }
+    val smsIsCredit = remember(detected.id, detected.detectedType) {
+        detected.detectedType.equals("income", ignoreCase = true)
+    }
 
     var currentStep by remember(detected.id) { mutableIntStateOf(1) }
     var selectedProfileId by remember(detected.id) { mutableStateOf(state.activeProfile.id) }
     var selectedType by remember(detected.id) {
-        mutableStateOf(if (detected.detectedType.equals("income", ignoreCase = true)) "income" else "expense")
+        mutableStateOf(if (smsIsCredit) "income" else "expense") // expense, income, debt, transfer
     }
+
+    // Shared / Expense / Income states
     var selectedAccountId by remember(detected.id) { mutableStateOf<Int?>(null) }
     var autoMatchedAccountId by remember(detected.id) { mutableStateOf<Int?>(null) }
     var selectedMainCatId by remember(detected.id) { mutableStateOf<Int?>(null) }
@@ -294,6 +327,41 @@ fun SmsReviewWizardModal(
     var expenseForMode by remember(detected.id) { mutableStateOf("general") } // "general" or "member"
     var selectedMemberId by remember(detected.id) { mutableStateOf<Int?>(null) }
     var noteInput by remember(detected.id) { mutableStateOf(buildDefaultSmsNote(detected)) }
+
+    // Processing / Convenience Fee state (auto-shown for Credit Cards, toggleable for any expense/income)
+    var showOptionalFee by remember(detected.id) { mutableStateOf(false) }
+    var feeAmount by remember(detected.id) { mutableStateOf("") }
+    var feeBearer by remember(detected.id) { mutableStateOf("self") }
+    var feePartyName by remember(detected.id) { mutableStateOf("") }
+    val launchFeeContactPicker = rememberContactPickerLauncher { pickedName, _ ->
+        if (pickedName.isNotBlank()) feePartyName = pickedName
+    }
+
+    // Debt (Lend / Borrow) states
+    var debtAction by remember(detected.id) {
+        mutableStateOf(if (smsIsCredit) "new_payable" else "new_receivable") // new_receivable, new_payable, repay_existing
+    }
+    var selectedExistingDebtId by remember(detected.id) { mutableStateOf<Int?>(null) }
+    var debtPartyName by remember(detected.id) { mutableStateOf(guessDebtPartyName(detected)) }
+    var debtPhone by remember(detected.id) { mutableStateOf("") }
+    var debtReason by remember(detected.id) {
+        mutableStateOf(extractUpiRef(detected.rawMessage)?.let { "Ref $it" }.orEmpty())
+    }
+    var debtDueDate by remember(detected.id) { mutableStateOf("") }
+
+    // Transfer (Self) states
+    var transferToAccountId by remember(detected.id) { mutableStateOf<Int?>(null) }
+    var transferNote by remember(detected.id) { mutableStateOf(buildDefaultTransferNote(detected)) }
+
+    // Contact picker launcher for Step 3 Debt Phone / Name
+    val launchDebtContactPicker = rememberContactPickerLauncher { pickedName, pickedPhone ->
+        if (pickedPhone.isNotBlank()) {
+            debtPhone = pickedPhone
+        }
+        if (debtPartyName.isBlank() && pickedName.isNotBlank()) {
+            debtPartyName = pickedName
+        }
+    }
 
     // Inline "+ Add Member / + Add New" modal state for Step 3
     var addMemberOpen by remember(detected.id) { mutableStateOf(false) }
@@ -314,6 +382,7 @@ fun SmsReviewWizardModal(
     val workspaceAccounts = if (isContextReady) wizardContext!!.accounts else emptyList()
     val workspaceCategories = if (isContextReady) wizardContext!!.categories else emptyList()
     val workspaceMembers = if (isContextReady) wizardContext!!.activeMembers else emptyList()
+    val workspaceActiveDebts = if (isContextReady) wizardContext!!.activeDebts else emptyList()
 
     // Ensure workspace context is loaded whenever selectedProfileId changes
     LaunchedEffect(detected.id, selectedProfileId) {
@@ -331,14 +400,37 @@ fun SmsReviewWizardModal(
                 selectedAccountId = matched?.id ?: workspaceAccounts.first().id
                 autoMatchedAccountId = if (wasSmartMatch) matched?.id else null
             }
+            val currentToValid = transferToAccountId != null &&
+                transferToAccountId != selectedAccountId &&
+                workspaceAccounts.any { it.id == transferToAccountId }
+            if (!currentToValid) {
+                transferToAccountId = workspaceAccounts.firstOrNull { it.id != selectedAccountId }?.id
+            }
         }
     }
 
-    // Filter main categories by selectedType and clear invalid selections when type/workspace switches
-    val filteredMainCats: List<CategoryNode> = remember(workspaceCategories, selectedType) {
-        workspaceCategories.filter { it.kind == selectedType }
+    // Ensure transfer To account is always different from From account
+    LaunchedEffect(selectedAccountId, workspaceAccounts) {
+        if (transferToAccountId == selectedAccountId) {
+            transferToAccountId = workspaceAccounts.firstOrNull { it.id != selectedAccountId }?.id
+        }
     }
-    LaunchedEffect(selectedProfileId, selectedType, filteredMainCats) {
+
+    // Auto-select first open debt if user switches to repay_existing
+    LaunchedEffect(debtAction, workspaceActiveDebts) {
+        if (debtAction == "repay_existing" &&
+            (selectedExistingDebtId == null || workspaceActiveDebts.none { it.id == selectedExistingDebtId })
+        ) {
+            selectedExistingDebtId = workspaceActiveDebts.firstOrNull()?.id
+        }
+    }
+
+    // Filter main categories by selectedType (expense/income only)
+    val categoryKind = if (selectedType == "income") "income" else "expense"
+    val filteredMainCats: List<CategoryNode> = remember(workspaceCategories, categoryKind) {
+        workspaceCategories.filter { it.kind == categoryKind }
+    }
+    LaunchedEffect(selectedProfileId, categoryKind, filteredMainCats) {
         if (selectedMainCatId != null && filteredMainCats.none { it.id == selectedMainCatId }) {
             selectedMainCatId = null
             selectedSubCatId = null
@@ -364,23 +456,63 @@ fun SmsReviewWizardModal(
         keyboardController?.hide()
     }
 
-    val stepTitle = when (currentStep) {
-        1 -> "Workspace & Type"
-        2 -> "Account & Category"
-        3 -> if (isBusinessWorkspace) "Staff, Asset or Project" else "Who is this for?"
-        else -> "Final Review & Save"
+    val stepTitle = when (selectedType) {
+        "debt" -> when (currentStep) {
+            1 -> "Workspace & Type"
+            2 -> "Account & Loan Action"
+            3 -> if (debtAction == "repay_existing") "Repayment Note" else "Person & Due Date"
+            else -> "Final Review & Save"
+        }
+        "transfer" -> when (currentStep) {
+            1 -> "Workspace & Type"
+            2 -> "From & To Accounts"
+            3 -> "Transfer Reference"
+            else -> "Final Review & Save"
+        }
+        else -> when (currentStep) {
+            1 -> "Workspace & Type"
+            2 -> "Account & Category"
+            3 -> if (isBusinessWorkspace) "Staff, Asset or Project" else "Who is this for?"
+            else -> "Final Review & Save"
+        }
     }
 
     val effectiveCategoryId = selectedSubCatId ?: selectedMainCatId
     val selectedAccountObj = workspaceAccounts.find { it.id == selectedAccountId }
+    val selectedToAccountObj = workspaceAccounts.find { it.id == transferToAccountId }
     val selectedSubObj = subCategories.find { it.id == selectedSubCatId }
     val selectedMemberObj = workspaceMembers.find { it.id == selectedMemberId }
+    val selectedExistingDebtObj = workspaceActiveDebts.find { it.id == selectedExistingDebtId }
 
     val canAdvanceFromCurrentStep = when (currentStep) {
         1 -> true
-        2 -> isContextReady && selectedAccountId != null
-        3 -> selectedType == "income" || expenseForMode == "general" || selectedMemberId != null
-        else -> isContextReady && selectedAccountId != null
+        2 -> when (selectedType) {
+            "debt" -> isContextReady && selectedAccountId != null &&
+                (debtAction != "repay_existing" || selectedExistingDebtId != null)
+            "transfer" -> isContextReady && selectedAccountId != null &&
+                transferToAccountId != null && selectedAccountId != transferToAccountId
+            else -> isContextReady && selectedAccountId != null
+        }
+        3 -> when (selectedType) {
+            "debt" -> debtAction == "repay_existing" || debtPartyName.trim().isNotBlank()
+            "transfer" -> true
+            "income" -> true
+            else -> expenseForMode == "general" || selectedMemberId != null
+        }
+        else -> when (selectedType) {
+            "debt" -> isContextReady && selectedAccountId != null &&
+                (if (debtAction == "repay_existing") selectedExistingDebtId != null else debtPartyName.trim().isNotBlank())
+            "transfer" -> isContextReady && selectedAccountId != null &&
+                transferToAccountId != null && selectedAccountId != transferToAccountId
+            else -> isContextReady && selectedAccountId != null
+        }
+    }
+
+    val amountAccentColor = when (selectedType) {
+        "income" -> c.brand600
+        "debt" -> Color(0xFFD9911E)
+        "transfer" -> Color(0xFF0E8A7D)
+        else -> c.coral
     }
 
     PocketModal(
@@ -422,6 +554,12 @@ fun SmsReviewWizardModal(
                     testTag = "sms_wizard_next_button",
                     onClick = {
                         dismissKeyboard()
+                        if (currentStep == 3 && selectedType == "debt" && debtAction != "repay_existing" &&
+                            debtDueDate.isNotBlank() && !isValidYmdDate(debtDueDate)
+                        ) {
+                            viewModel.showToast("Please enter a valid due date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
+                            return@PocketBtn
+                        }
                         if (currentStep == 2 && selectedType == "income") {
                             expenseForMode = "general"
                             selectedMemberId = null
@@ -435,7 +573,7 @@ fun SmsReviewWizardModal(
                 PocketBtn(
                     text = "Confirm & Save Entry ✓",
                     variant = BtnVariant.PRIMARY,
-                    enabled = isContextReady && selectedAccountId != null,
+                    enabled = canAdvanceFromCurrentStep,
                     testTag = "sms_wizard_confirm_save_button",
                     onClick = {
                         dismissKeyboard()
@@ -444,28 +582,79 @@ fun SmsReviewWizardModal(
                             viewModel.showToast("Please select an account first", com.example.viewmodel.ToastKind.ERROR)
                             return@PocketBtn
                         }
-                        val resolvedMemberId = if (selectedType == "expense" && expenseForMode == "member") {
-                            selectedMemberId
-                        } else {
-                            null
+                        when (selectedType) {
+                            "debt" -> {
+                                if (debtAction != "repay_existing" && debtDueDate.isNotBlank() && !isValidYmdDate(debtDueDate)) {
+                                    viewModel.showToast("Please enter a valid due date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
+                                    return@PocketBtn
+                                }
+                                viewModel.processPendingSmsAsDebt(
+                                    detected = detected,
+                                    targetProfileId = selectedProfileId,
+                                    debtAction = debtAction,
+                                    accountId = acctId,
+                                    existingDebtId = if (debtAction == "repay_existing") selectedExistingDebtId else null,
+                                    partyName = debtPartyName,
+                                    phone = debtPhone,
+                                    reason = debtReason,
+                                    dueDate = debtDueDate.takeIf { it.isNotBlank() },
+                                    date = detected.date
+                                )
+                            }
+                            "transfer" -> {
+                                val toId = transferToAccountId
+                                if (toId == null || toId == acctId) {
+                                    viewModel.showToast("Choose two different accounts for transfer", com.example.viewmodel.ToastKind.ERROR)
+                                    return@PocketBtn
+                                }
+                                viewModel.processPendingSmsAsTransfer(
+                                    detected = detected,
+                                    targetProfileId = selectedProfileId,
+                                    fromAccountId = acctId,
+                                    toAccountId = toId,
+                                    note = transferNote,
+                                    date = detected.date
+                                )
+                            }
+                            else -> {
+                                val resolvedMemberId = if (selectedType == "expense" && expenseForMode == "member") {
+                                    selectedMemberId
+                                } else {
+                                    null
+                                }
+                                val isCardAcct = selectedAccountObj?.type.equals("card", ignoreCase = true)
+                                val parsedFee = if (isCardAcct || showOptionalFee) (feeAmount.toDoubleOrNull() ?: 0.0) else 0.0
+                                if (parsedFee > 0.0 && feeBearer == "recoverable" && feePartyName.isBlank()) {
+                                    viewModel.showToast("Enter who should reimburse this processing fee", com.example.viewmodel.ToastKind.ERROR)
+                                    return@PocketBtn
+                                }
+                                viewModel.processPendingSmsTransaction(
+                                    detected = detected,
+                                    targetProfileId = selectedProfileId,
+                                    type = selectedType,
+                                    accountId = acctId,
+                                    categoryId = effectiveCategoryId,
+                                    beneficiaryMemberId = resolvedMemberId,
+                                    note = noteInput,
+                                    date = detected.date,
+                                    feeAmount = parsedFee,
+                                    feeBearer = feeBearer,
+                                    feePartyName = feePartyName.trim()
+                                )
+                            }
                         }
-                        viewModel.processPendingSmsTransaction(
-                            detected = detected,
-                            targetProfileId = selectedProfileId,
-                            type = selectedType,
-                            accountId = acctId,
-                            categoryId = effectiveCategoryId,
-                            beneficiaryMemberId = resolvedMemberId,
-                            note = noteInput,
-                            date = detected.date
-                        )
                     }
                 )
             }
         }
     ) {
-        // 4-Segment Progress Indicator
-        val stepLabels = listOf("Workspace", "Account", if (selectedType == "income") "Skipped" else "Who For", "Review")
+        // Dynamic 4-Segment Progress Indicator
+        val stepLabels = when (selectedType) {
+            "debt" -> listOf("Type", "Action", "Party", "Review")
+            "transfer" -> listOf("Type", "Accounts", "Ref Note", "Review")
+            "income" -> listOf("Type", "Account", "Skipped", "Review")
+            else -> listOf("Type", "Account", "Who For", "Review")
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -514,7 +703,7 @@ fun SmsReviewWizardModal(
             }
         }
 
-        // Compact SMS source banner (visible across steps for immediate reference)
+        // Compact SMS source banner (visible across all steps)
         WellBox(padding = 10.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -550,7 +739,7 @@ fun SmsReviewWizardModal(
                     fontFamily = SpaceGroteskFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
-                    color = if (selectedType == "income") c.brand600 else c.coral
+                    color = amountAccentColor
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
@@ -567,12 +756,12 @@ fun SmsReviewWizardModal(
 
         when (currentStep) {
             // ------------------------------------------------------------------
-            // STEP 1 OF 4 — WORKSPACE & TRANSACTION TYPE
+            // STEP 1 OF 4 — WORKSPACE & 4 TRANSACTION TYPES (2x2 GRID)
             // ------------------------------------------------------------------
             1 -> {
                 PocketField(
                     label = "Target Workspace",
-                    hint = "Choose which workspace database should receive this transaction"
+                    hint = "Choose which workspace database should receive this entry"
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         state.profiles.forEach { prof ->
@@ -593,10 +782,12 @@ fun SmsReviewWizardModal(
                                         if (selectedProfileId != prof.id) {
                                             selectedProfileId = prof.id
                                             selectedAccountId = null
+                                            transferToAccountId = null
                                             autoMatchedAccountId = null
                                             selectedMainCatId = null
                                             selectedSubCatId = null
                                             selectedMemberId = null
+                                            selectedExistingDebtId = null
                                             expenseForMode = "general"
                                             viewModel.loadSmsWizardWorkspace(prof.id)
                                         }
@@ -659,99 +850,72 @@ fun SmsReviewWizardModal(
 
                 PocketField(
                     label = "Transaction Type",
-                    hint = "Pre-filled from SMS wording — tap to override if needed"
+                    hint = "Pre-filled from SMS wording — pick Expense, Income, Debt, or Self Transfer"
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val isExp = selectedType == "expense"
-                        val isInc = !isExp
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(if (isExp) c.coral.copy(alpha = 0.12f) else c.paper200.copy(alpha = 0.6f))
-                                .border(
-                                    width = if (isExp) 1.5.dp else 1.dp,
-                                    color = if (isExp) c.coral else c.ink900.copy(alpha = 0.1f),
-                                    shape = RoundedCornerShape(13.dp)
-                                )
-                                .clickable {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Row 1: Expense & Income
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            WizardTypeOptionCard(
+                                title = "Expense (Debit)",
+                                subtitle = "Money spent or paid out",
+                                icon = Icons.Default.SouthEast,
+                                accentColor = c.coral,
+                                selected = selectedType == "expense",
+                                testTag = "sms_wizard_type_expense",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
                                     dismissKeyboard()
                                     selectedType = "expense"
                                 }
-                                .padding(12.dp)
-                                .testTag("sms_wizard_type_expense"),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.SouthEast,
-                                    contentDescription = null,
-                                    tint = if (isExp) c.coral else c.ink600,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Expense (Debit)",
-                                    fontFamily = SoraFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.5.sp,
-                                    color = if (isExp) c.coral else c.ink900
-                                )
-                            }
-                            Text(
-                                text = "Money spent or paid out",
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 10.5.sp,
-                                color = c.ink600
                             )
-                        }
-
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(if (isInc) c.brand50 else c.paper200.copy(alpha = 0.6f))
-                                .border(
-                                    width = if (isInc) 1.5.dp else 1.dp,
-                                    color = if (isInc) c.brand600 else c.ink900.copy(alpha = 0.1f),
-                                    shape = RoundedCornerShape(13.dp)
-                                )
-                                .clickable {
+                            WizardTypeOptionCard(
+                                title = "Income (Credit)",
+                                subtitle = "Money received or refund",
+                                icon = Icons.Default.NorthEast,
+                                accentColor = c.brand600,
+                                selected = selectedType == "income",
+                                testTag = "sms_wizard_type_income",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
                                     dismissKeyboard()
                                     selectedType = "income"
                                 }
-                                .padding(12.dp)
-                                .testTag("sms_wizard_type_income"),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            )
+                        }
+                        // Row 2: Lend / Borrow (Debt) & Transfer (Self)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.NorthEast,
-                                    contentDescription = null,
-                                    tint = if (isInc) c.brand700 else c.ink600,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Income (Credit)",
-                                    fontFamily = SoraFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.5.sp,
-                                    color = if (isInc) c.brand700 else c.ink900
-                                )
-                            }
-                            Text(
-                                text = "Money received or refund",
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 10.5.sp,
-                                color = c.ink600
+                            WizardTypeOptionCard(
+                                title = "Lend / Borrow (Debt)",
+                                subtitle = "Track in Debts & Dues",
+                                icon = Icons.Default.Handshake,
+                                accentColor = Color(0xFFD9911E),
+                                selected = selectedType == "debt",
+                                testTag = "sms_wizard_type_debt",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    dismissKeyboard()
+                                    selectedType = "debt"
+                                    debtAction = if (smsIsCredit) "new_payable" else "new_receivable"
+                                }
+                            )
+                            WizardTypeOptionCard(
+                                title = "Transfer (Self)",
+                                subtitle = "Between own accounts",
+                                icon = Icons.Default.SwapHoriz,
+                                accentColor = Color(0xFF0E8A7D),
+                                selected = selectedType == "transfer",
+                                testTag = "sms_wizard_type_transfer",
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    dismissKeyboard()
+                                    selectedType = "transfer"
+                                }
                             )
                         }
                     }
@@ -759,7 +923,7 @@ fun SmsReviewWizardModal(
             }
 
             // ------------------------------------------------------------------
-            // STEP 2 OF 4 — ACCOUNT & CATEGORY
+            // STEP 2 OF 4 — DYNAMIC BY TYPE
             // ------------------------------------------------------------------
             2 -> {
                 if (!isContextReady) {
@@ -773,349 +937,718 @@ fun SmsReviewWizardModal(
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = c.brand600)
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Loading ${selectedProfile.name} accounts & categories...",
+                            text = "Loading ${selectedProfile.name} accounts & records...",
                             fontFamily = PlusJakartaFontFamily,
                             fontSize = 12.5.sp,
                             color = c.ink700
                         )
                     }
-                } else {
-                    val isAutoMatched = autoMatchedAccountId != null && selectedAccountId == autoMatchedAccountId
-                    PocketField(
-                        label = if (selectedType == "income") "Receive Into Account" else "Paid By / Source Account",
-                        hint = if (isAutoMatched) {
-                            "Auto-matched to detected bank/card in ${selectedProfile.name}"
-                        } else {
-                            "Choose the account in ${selectedProfile.name} whose balance will update"
-                        }
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (isAutoMatched) {
-                                PocketBadge(text = "Auto-matched from SMS", tone = BadgeTone.GOOD)
+                } else when (selectedType) {
+                    "debt" -> {
+                        val isAutoMatched = autoMatchedAccountId != null && selectedAccountId == autoMatchedAccountId
+                        PocketField(
+                            label = if (debtAction == "new_payable" || (debtAction == "repay_existing" && selectedExistingDebtObj?.kind == "receivable")) {
+                                "Deposit / Credit Account"
+                            } else {
+                                "Paid From / Debit Account"
+                            },
+                            hint = "Updates account balance cleanly without inflating Income / Expense reports"
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (isAutoMatched) {
+                                    PocketBadge(text = "Auto-matched from SMS", tone = BadgeTone.GOOD)
+                                }
+                                PocketSelect(
+                                    value = selectedAccountId,
+                                    onValueChange = { selectedAccountId = it },
+                                    options = workspaceAccounts.map { acct ->
+                                        val label = if (!acct.institution.isNullOrBlank()) {
+                                            "${acct.name} (${acct.institution})"
+                                        } else {
+                                            acct.name
+                                        }
+                                        SelectOption<Int?>(acct.id, label)
+                                    },
+                                    placeholder = "Select account",
+                                    modifier = Modifier.testTag("sms_wizard_debt_account_select")
+                                )
                             }
-                            PocketSelect(
-                                value = selectedAccountId,
-                                onValueChange = { selectedAccountId = it },
-                                options = workspaceAccounts.map { acct ->
-                                    val label = if (!acct.institution.isNullOrBlank()) {
-                                        "${acct.name} (${acct.institution})"
+                        }
+
+                        PocketField(
+                            label = "Debt / Loan Action",
+                            hint = if (smsIsCredit) {
+                                "Credit SMS detected — defaulted to Borrowed (Payable)"
+                            } else {
+                                "Debit SMS detected — defaulted to Lent (Receivable)"
+                            }
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                DebtActionOptionRow(
+                                    title = "New Loan Given (Receivable)",
+                                    subtitle = "Someone owes me this $formattedAmount",
+                                    selected = debtAction == "new_receivable",
+                                    testTag = "sms_wizard_debt_new_receivable",
+                                    onClick = { debtAction = "new_receivable" }
+                                )
+                                DebtActionOptionRow(
+                                    title = "New Loan Taken (Payable)",
+                                    subtitle = "I borrowed / owe this $formattedAmount",
+                                    selected = debtAction == "new_payable",
+                                    testTag = "sms_wizard_debt_new_payable",
+                                    onClick = { debtAction = "new_payable" }
+                                )
+                                DebtActionOptionRow(
+                                    title = "Repayment for Existing Open Debt",
+                                    subtitle = if (workspaceActiveDebts.isNotEmpty()) {
+                                        "Apply toward one of ${workspaceActiveDebts.size} active open record(s)"
                                     } else {
-                                        acct.name
+                                        "No active open debts in ${selectedProfile.name}"
+                                    },
+                                    selected = debtAction == "repay_existing",
+                                    enabled = workspaceActiveDebts.isNotEmpty(),
+                                    testTag = "sms_wizard_debt_repay_existing",
+                                    onClick = {
+                                        if (workspaceActiveDebts.isNotEmpty()) {
+                                            debtAction = "repay_existing"
+                                            if (selectedExistingDebtId == null) {
+                                                selectedExistingDebtId = workspaceActiveDebts.first().id
+                                            }
+                                        }
                                     }
-                                    SelectOption<Int?>(acct.id, label)
-                                },
-                                placeholder = "Select account",
-                                modifier = Modifier.testTag("sms_wizard_account_select")
-                            )
+                                )
+                            }
+                        }
+
+                        if (debtAction == "repay_existing" && workspaceActiveDebts.isNotEmpty()) {
+                            PocketField(label = "Select Open Debt / Receivable") {
+                                PocketSelect(
+                                    value = selectedExistingDebtId,
+                                    onValueChange = { selectedExistingDebtId = it },
+                                    options = workspaceActiveDebts.map { d ->
+                                        val kindTag = if (d.kind == "receivable") "Receivable" else "Payable"
+                                        SelectOption<Int?>(
+                                            d.id,
+                                            "${d.partyName} · $kindTag (${FormatUtils.money(d.remaining)} left)"
+                                        )
+                                    },
+                                    placeholder = "Select open debt",
+                                    modifier = Modifier.testTag("sms_wizard_existing_debt_select")
+                                )
+                            }
                         }
                     }
 
-                    PocketField(
-                        label = "Category",
-                        hint = "Select or add a ${if (selectedType == "income") "income" else "expense"} category in ${selectedProfile.name}"
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CustomizableDropdownField(
-                                value = selectedMainCatId,
-                                onValueChange = { newMainId ->
-                                    selectedMainCatId = newMainId
-                                    selectedSubCatId = null
-                                },
-                                options = listOf(SelectOption<Int?>(null, "Uncategorized")) +
-                                    filteredMainCats.map { cat -> SelectOption<Int?>(cat.id, cat.name) },
-                                placeholder = "Select category",
-                                addActionLabel = "+ Add New Category",
-                                addDialogTitle = "Add New Category",
-                                addDialogSubtitle = "Saved to ${selectedProfile.name} (${if (selectedType == "income") "Income" else "Expense"}) and selected immediately",
-                                addInputLabel = "Category Name",
-                                addInputPlaceholder = if (selectedType == "income") "e.g. Freelance, Bonus" else "e.g. Pet Care, Fuel, Supplies",
-                                onAddCustom = { catName, _ ->
-                                    viewModel.addCategoryForSmsWizardWorkspace(
-                                        profileId = selectedProfileId,
-                                        name = catName,
-                                        kind = selectedType,
-                                        parentId = null
-                                    ) { newCatId ->
-                                        selectedMainCatId = newCatId
-                                        selectedSubCatId = null
+                    "transfer" -> {
+                        val isAutoMatched = autoMatchedAccountId != null && selectedAccountId == autoMatchedAccountId
+                        PocketField(
+                            label = "From Account (Source)",
+                            hint = if (isAutoMatched) {
+                                "Auto-matched from SMS bank/card hint"
+                            } else {
+                                "Account where $formattedAmount moved out from"
+                            }
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (isAutoMatched) {
+                                    PocketBadge(text = "Auto-matched from SMS", tone = BadgeTone.GOOD)
+                                }
+                                PocketSelect(
+                                    value = selectedAccountId,
+                                    onValueChange = { newFromId ->
+                                        selectedAccountId = newFromId
+                                        if (transferToAccountId == newFromId) {
+                                            transferToAccountId = workspaceAccounts.firstOrNull { it.id != newFromId }?.id
+                                        }
+                                    },
+                                    options = workspaceAccounts.map { acct ->
+                                        val label = if (!acct.institution.isNullOrBlank()) {
+                                            "${acct.name} (${acct.institution})"
+                                        } else {
+                                            acct.name
+                                        }
+                                        SelectOption<Int?>(acct.id, label)
+                                    },
+                                    placeholder = "Select source account",
+                                    modifier = Modifier.testTag("sms_wizard_transfer_from_select")
+                                )
+                            }
+                        }
+
+                        val toOptions = workspaceAccounts.filter { it.id != selectedAccountId }
+                        PocketField(
+                            label = "To Account (Destination)",
+                            hint = "Must be different from From Account — does not affect Income/Expense totals"
+                        ) {
+                            if (toOptions.isEmpty()) {
+                                WellBox(padding = 12.dp) {
+                                    Text(
+                                        text = "Add a second account in ${selectedProfile.name} to record self transfers between accounts.",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 11.5.sp,
+                                        color = c.coral
+                                    )
+                                }
+                            } else {
+                                PocketSelect(
+                                    value = transferToAccountId,
+                                    onValueChange = { transferToAccountId = it },
+                                    options = toOptions.map { acct ->
+                                        val label = if (!acct.institution.isNullOrBlank()) {
+                                            "${acct.name} (${acct.institution})"
+                                        } else {
+                                            acct.name
+                                        }
+                                        SelectOption<Int?>(acct.id, label)
+                                    },
+                                    placeholder = "Select destination account",
+                                    modifier = Modifier.testTag("sms_wizard_transfer_to_select")
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        // Standard Expense / Income Step 2
+                        val isAutoMatched = autoMatchedAccountId != null && selectedAccountId == autoMatchedAccountId
+                        PocketField(
+                            label = if (selectedType == "income") "Receive Into Account" else "Paid By / Source Account",
+                            hint = if (isAutoMatched) {
+                                "Auto-matched to detected bank/card in ${selectedProfile.name}"
+                            } else {
+                                "Choose the account in ${selectedProfile.name} whose balance will update"
+                            }
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (isAutoMatched) {
+                                    PocketBadge(text = "Auto-matched from SMS", tone = BadgeTone.GOOD)
+                                }
+                                PocketSelect(
+                                    value = selectedAccountId,
+                                    onValueChange = { selectedAccountId = it },
+                                    options = workspaceAccounts.map { acct ->
+                                        val label = if (!acct.institution.isNullOrBlank()) {
+                                            "${acct.name} (${acct.institution})"
+                                        } else {
+                                            acct.name
+                                        }
+                                        SelectOption<Int?>(acct.id, label)
+                                    },
+                                    placeholder = "Select account",
+                                    modifier = Modifier.testTag("sms_wizard_account_select")
+                                )
+                            }
+                        }
+
+                        val isSelectedCardAcct = selectedAccountObj?.type.equals("card", ignoreCase = true)
+                        if (isSelectedCardAcct || showOptionalFee) {
+                            WellBox(padding = 10.dp) {
+                                PocketField(
+                                    label = "Processing / Convenience Fee (optional)",
+                                    hint = if (isSelectedCardAcct) "Auto-shown for Credit Card" else "Optional bank or platform charge"
+                                ) {
+                                    PocketMoneyInput(
+                                        value = feeAmount,
+                                        onValueChange = { feeAmount = it },
+                                        placeholder = "0",
+                                        imeAction = ImeAction.Next
+                                    )
+                                }
+                                if ((feeAmount.toDoubleOrNull() ?: 0.0) > 0.0) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    PocketField(label = "Who bears this fee?") {
+                                        SegmentedControl(
+                                            value = feeBearer,
+                                            onChange = { feeBearer = it },
+                                            options = listOf(
+                                                SegmentOption("self", "I bear it (Expense)"),
+                                                SegmentOption("recoverable", "Recoverable")
+                                            )
+                                        )
                                     }
-                                },
-                                testTag = "sms_wizard_category_select"
+                                    if (feeBearer == "recoverable") {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        PocketField(label = "Recover from (Person)") {
+                                            PocketInput(
+                                                value = feePartyName,
+                                                onValueChange = { feePartyName = it },
+                                                placeholder = "Person name",
+                                                capitalization = KeyboardCapitalization.Words,
+                                                trailingIcon = {
+                                                    ContactPickerIconButton(
+                                                        onClick = launchFeeContactPicker,
+                                                        testTag = "sms_wizard_fee_pick_contact_btn"
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "+ Add Processing / Convenience Fee",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp,
+                                color = c.brand700,
+                                modifier = Modifier
+                                    .clickable { showOptionalFee = true }
+                                    .padding(vertical = 4.dp)
+                                    .testTag("sms_wizard_toggle_fee_btn")
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                filteredMainCats.take(6).forEach { cat ->
-                                    val isPicked = selectedMainCatId == cat.id
+                        }
+
+                        PocketField(
+                            label = "Category",
+                            hint = "Select or add a ${if (selectedType == "income") "income" else "expense"} category in ${selectedProfile.name}"
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CustomizableDropdownField(
+                                    value = selectedMainCatId,
+                                    onValueChange = { newMainId ->
+                                        selectedMainCatId = newMainId
+                                        selectedSubCatId = null
+                                    },
+                                    options = listOf(SelectOption<Int?>(null, "Uncategorized")) +
+                                        filteredMainCats.map { cat -> SelectOption<Int?>(cat.id, cat.name) },
+                                    placeholder = "Select category",
+                                    addActionLabel = "+ Add New Category",
+                                    addDialogTitle = "Add New Category",
+                                    addDialogSubtitle = "Saved to ${selectedProfile.name} (${if (selectedType == "income") "Income" else "Expense"}) and selected immediately",
+                                    addInputLabel = "Category Name",
+                                    addInputPlaceholder = if (selectedType == "income") "e.g. Freelance, Bonus" else "e.g. Pet Care, Fuel, Supplies",
+                                    onAddCustom = { catName, _ ->
+                                        viewModel.addCategoryForSmsWizardWorkspace(
+                                            profileId = selectedProfileId,
+                                            name = catName,
+                                            kind = categoryKind,
+                                            parentId = null
+                                        ) { newCatId ->
+                                            selectedMainCatId = newCatId
+                                            selectedSubCatId = null
+                                        }
+                                    },
+                                    testTag = "sms_wizard_category_select"
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    filteredMainCats.take(6).forEach { cat ->
+                                        val isPicked = selectedMainCatId == cat.id
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(if (isPicked) c.brand600 else c.paper200)
+                                                .border(
+                                                    1.dp,
+                                                    if (isPicked) c.brand600 else c.ink900.copy(alpha = 0.08f),
+                                                    RoundedCornerShape(999.dp)
+                                                )
+                                                .clickable {
+                                                    dismissKeyboard()
+                                                    selectedMainCatId = cat.id
+                                                    selectedSubCatId = null
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = cat.name,
+                                                fontFamily = PlusJakartaFontFamily,
+                                                fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Medium,
+                                                fontSize = 11.sp,
+                                                color = if (isPicked) Color.White else c.ink800
+                                            )
+                                        }
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(999.dp))
-                                            .background(if (isPicked) c.brand600 else c.paper200)
-                                            .border(
-                                                1.dp,
-                                                if (isPicked) c.brand600 else c.ink900.copy(alpha = 0.08f),
-                                                RoundedCornerShape(999.dp)
-                                            )
+                                            .background(c.brand50)
+                                            .border(1.dp, c.brand600.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
                                             .clickable {
                                                 dismissKeyboard()
-                                                selectedMainCatId = cat.id
-                                                selectedSubCatId = null
+                                                newCategoryName = ""
+                                                addCategoryOpen = true
                                             }
                                             .padding(horizontal = 10.dp, vertical = 5.dp)
+                                            .testTag("sms_wizard_add_new_category_chip")
                                     ) {
                                         Text(
-                                            text = cat.name,
+                                            text = "+ Add New Category",
                                             fontFamily = PlusJakartaFontFamily,
-                                            fontWeight = if (isPicked) FontWeight.Bold else FontWeight.Medium,
+                                            fontWeight = FontWeight.Bold,
                                             fontSize = 11.sp,
-                                            color = if (isPicked) Color.White else c.ink800
+                                            color = c.brand700
                                         )
                                     }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(c.brand50)
-                                        .border(1.dp, c.brand600.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                        .clickable {
-                                            dismissKeyboard()
-                                            newCategoryName = ""
-                                            addCategoryOpen = true
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                        .testTag("sms_wizard_add_new_category_chip")
-                                ) {
-                                    Text(
-                                        text = "+ Add New Category",
-                                        fontFamily = PlusJakartaFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp,
-                                        color = c.brand700
-                                    )
-                                }
                             }
                         }
-                    }
 
-                    if (selectedMainNode != null) {
-                        PocketField(
-                            label = "Sub-Category (Optional)",
-                            hint = "Refine under ${selectedMainNode.name}"
-                        ) {
-                            CustomizableDropdownField(
-                                value = selectedSubCatId,
-                                onValueChange = { selectedSubCatId = it },
-                                options = listOf(SelectOption<Int?>(null, "None (use ${selectedMainNode.name})")) +
-                                    subCategories.map { sub -> SelectOption<Int?>(sub.id, sub.name) },
-                                placeholder = "Optional sub-category",
-                                addActionLabel = "+ Add New Sub-category",
-                                addDialogTitle = "Add Sub-category",
-                                addDialogSubtitle = "Added under '${selectedMainNode.name}' in ${selectedProfile.name}",
-                                addInputLabel = "Sub-category Name",
-                                addInputPlaceholder = "e.g. Coffee, Metro Pass",
-                                onAddCustom = { subName, _ ->
-                                    viewModel.addCategoryForSmsWizardWorkspace(
-                                        profileId = selectedProfileId,
-                                        name = subName,
-                                        kind = selectedType,
-                                        parentId = selectedMainNode.id
-                                    ) { newSubId ->
-                                        selectedSubCatId = newSubId
-                                    }
-                                },
-                                testTag = "sms_wizard_subcategory_select"
-                            )
+                        if (selectedMainNode != null) {
+                            PocketField(
+                                label = "Sub-Category (Optional)",
+                                hint = "Refine under ${selectedMainNode.name}"
+                            ) {
+                                CustomizableDropdownField(
+                                    value = selectedSubCatId,
+                                    onValueChange = { selectedSubCatId = it },
+                                    options = listOf(SelectOption<Int?>(null, "None (use ${selectedMainNode.name})")) +
+                                        subCategories.map { sub -> SelectOption<Int?>(sub.id, sub.name) },
+                                    placeholder = "Optional sub-category",
+                                    addActionLabel = "+ Add New Sub-category",
+                                    addDialogTitle = "Add Sub-category",
+                                    addDialogSubtitle = "Added under '${selectedMainNode.name}' in ${selectedProfile.name}",
+                                    addInputLabel = "Sub-category Name",
+                                    addInputPlaceholder = "e.g. Coffee, Metro Pass",
+                                    onAddCustom = { subName, _ ->
+                                        viewModel.addCategoryForSmsWizardWorkspace(
+                                            profileId = selectedProfileId,
+                                            name = subName,
+                                            kind = categoryKind,
+                                            parentId = selectedMainNode.id
+                                        ) { newSubId ->
+                                            selectedSubCatId = newSubId
+                                        }
+                                    },
+                                    testTag = "sms_wizard_subcategory_select"
+                                )
+                            }
                         }
                     }
                 }
             }
 
             // ------------------------------------------------------------------
-            // STEP 3 OF 4 — EXPENSE ATTRIBUTION ("WHO IS THIS FOR?")
+            // STEP 3 OF 4 — DYNAMIC BY TYPE
             // ------------------------------------------------------------------
-            3 -> {
-                val specificTitle = if (isBusinessWorkspace) {
-                    "Specific Person / Asset / Project"
-                } else {
-                    "Member-specific"
-                }
-                val specificSub = if (isBusinessWorkspace) {
-                    "Tag to a staff member, vehicle, machine, or project"
-                } else {
-                    "Tag to a family member for member-wise reports"
-                }
-
-                PocketField(
-                    label = "Who is this expense for?",
-                    hint = "Adapts to ${selectedProfile.name} (${if (isBusinessWorkspace) "Business / Work" else "Personal"})"
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val isGeneral = expenseForMode == "general"
-                        val isSpecific = !isGeneral
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(if (isGeneral) c.brand50 else c.paper200.copy(alpha = 0.6f))
-                                .border(
-                                    width = if (isGeneral) 1.5.dp else 1.dp,
-                                    color = if (isGeneral) c.brand600 else c.ink900.copy(alpha = 0.1f),
-                                    shape = RoundedCornerShape(13.dp)
+            3 -> when (selectedType) {
+                "debt" -> {
+                    if (debtAction == "repay_existing") {
+                        selectedExistingDebtObj?.let { debt ->
+                            WellBox(padding = 12.dp) {
+                                Text(
+                                    text = "APPLYING REPAYMENT TO",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    letterSpacing = 0.8.sp,
+                                    color = c.brand700
                                 )
-                                .clickable {
-                                    dismissKeyboard()
-                                    expenseForMode = "general"
-                                    selectedMemberId = null
-                                }
-                                .padding(12.dp)
-                                .testTag("sms_wizard_attr_general"),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "${debt.partyName} · ${if (debt.kind == "receivable") "Receivable" else "Payable"}",
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    color = c.ink900
+                                )
+                                Text(
+                                    text = "Remaining before payment: ${FormatUtils.money(debt.remaining)} of ${FormatUtils.money(debt.amount)}",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 11.5.sp,
+                                    color = c.ink600
+                                )
+                            }
+                        }
+                        PocketField(
+                            label = "Repayment Note (Optional)",
+                            hint = "Pre-filled with UPI Ref if detected in SMS"
                         ) {
-                            Text(
-                                text = "General Expense",
-                                fontFamily = SoraFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp,
-                                color = if (isGeneral) c.brand700 else c.ink900
-                            )
-                            Text(
-                                text = "Shared household or general overhead",
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 10.5.sp,
-                                color = c.ink600
+                            PocketInput(
+                                value = debtReason,
+                                onValueChange = { debtReason = it },
+                                placeholder = "e.g. Part payment via UPI",
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Done,
+                                modifier = Modifier.testTag("sms_wizard_debt_repay_note_input")
                             )
                         }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(if (isSpecific) c.brand50 else c.paper200.copy(alpha = 0.6f))
-                                .border(
-                                    width = if (isSpecific) 1.5.dp else 1.dp,
-                                    color = if (isSpecific) c.brand600 else c.ink900.copy(alpha = 0.1f),
-                                    shape = RoundedCornerShape(13.dp)
-                                )
-                                .clickable {
-                                    dismissKeyboard()
-                                    expenseForMode = "member"
-                                    if (selectedMemberId == null) {
-                                        selectedMemberId = workspaceMembers.firstOrNull()?.id
-                                    }
-                                }
-                                .padding(12.dp)
-                                .testTag("sms_wizard_attr_specific"),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                    } else {
+                        PocketField(
+                            label = "Person / Party Name",
+                            hint = "Pre-filled from SMS when available — or tap the Contacts icon below"
                         ) {
-                            Text(
-                                text = specificTitle,
-                                fontFamily = SoraFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp,
-                                color = if (isSpecific) c.brand700 else c.ink900
+                            PocketInput(
+                                value = debtPartyName,
+                                onValueChange = { debtPartyName = it },
+                                placeholder = "e.g. Rahul Das, Santu",
+                                capitalization = KeyboardCapitalization.Words,
+                                imeAction = ImeAction.Next,
+                                modifier = Modifier.testTag("sms_wizard_debt_party_input")
                             )
-                            Text(
-                                text = specificSub,
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 10.5.sp,
-                                color = c.ink600
+                        }
+                        PocketField(
+                            label = "Mobile Number (Optional)",
+                            hint = "Tap the contacts icon to pick name & number from your phonebook"
+                        ) {
+                            PocketInput(
+                                value = debtPhone,
+                                onValueChange = { debtPhone = it },
+                                placeholder = "+91 9876543210",
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
+                                capitalization = KeyboardCapitalization.None,
+                                autoCapitalize = false,
+                                imeAction = ImeAction.Next,
+                                trailingIcon = {
+                                    ContactPickerIconButton(
+                                        onClick = launchDebtContactPicker,
+                                        testTag = "sms_wizard_pick_contact_btn"
+                                    )
+                                },
+                                modifier = Modifier.testTag("sms_wizard_debt_phone_input")
+                            )
+                        }
+                        PocketField(label = "Reason / Note (Optional)") {
+                            PocketInput(
+                                value = debtReason,
+                                onValueChange = { debtReason = it },
+                                placeholder = "e.g. Emergency help, advance payment",
+                                capitalization = KeyboardCapitalization.Sentences,
+                                imeAction = ImeAction.Next,
+                                modifier = Modifier.testTag("sms_wizard_debt_reason_input")
+                            )
+                        }
+                        PocketField(label = "Due Date (Optional)") {
+                            PocketDateInput(
+                                value = debtDueDate,
+                                onValueChange = { debtDueDate = it },
+                                allowEmpty = true,
+                                modifier = Modifier.testTag("sms_wizard_debt_due_date_input")
                             )
                         }
                     }
                 }
 
-                if (expenseForMode == "member") {
+                "transfer" -> {
                     WellBox(padding = 12.dp) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Icon(
+                                imageVector = Icons.Default.SwapHoriz,
+                                contentDescription = null,
+                                tint = Color(0xFF0E8A7D),
+                                modifier = Modifier.size(20.dp)
+                            )
                             Text(
-                                text = if (isBusinessWorkspace) "Select Staff / Asset / Project" else "Select Family Member",
+                                text = "${selectedAccountObj?.name ?: "From"}  →  ${selectedToAccountObj?.name ?: "To"}",
                                 fontFamily = SoraFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 12.5.sp,
+                                fontSize = 13.5.sp,
                                 color = c.ink900
                             )
-                            PocketBtn(
-                                text = if (isBusinessWorkspace) "+ Add New" else "+ Add Member",
-                                size = BtnSize.XS,
-                                variant = BtnVariant.OUTLINE,
-                                testTag = "sms_wizard_add_member_button",
-                                onClick = {
-                                    dismissKeyboard()
-                                    newMemberName = ""
-                                    newMemberRel = ""
-                                    addMemberOpen = true
-                                }
-                            )
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        if (workspaceMembers.isEmpty()) {
-                            Text(
-                                text = if (isBusinessWorkspace) {
-                                    "No staff, assets, or projects added in ${selectedProfile.name} yet. Tap '+ Add New' above."
-                                } else {
-                                    "No active family members in ${selectedProfile.name}. Tap '+ Add Member' above."
-                                },
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 11.5.sp,
-                                color = c.ink600
-                            )
-                        } else {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Transfers update both account balances without affecting monthly Income or Expense totals.",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.sp,
+                            color = c.ink600
+                        )
+                    }
+                    PocketField(
+                        label = "Note / Reference (Optional)",
+                        hint = "Pre-filled with UPI Ref / UTR when detected in SMS"
+                    ) {
+                        PocketInput(
+                            value = transferNote,
+                            onValueChange = { transferNote = it },
+                            placeholder = "e.g. Self transfer Ref 435612345678",
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Done,
+                            modifier = Modifier.testTag("sms_wizard_transfer_note_input")
+                        )
+                    }
+                }
+
+                else -> {
+                    val specificTitle = if (isBusinessWorkspace) {
+                        "Specific Person / Asset / Project"
+                    } else {
+                        "Member-specific"
+                    }
+                    val specificSub = if (isBusinessWorkspace) {
+                        "Tag to a staff member, vehicle, machine, or project"
+                    } else {
+                        "Tag to a family member for member-wise reports"
+                    }
+
+                    PocketField(
+                        label = "Who is this expense for?",
+                        hint = "Adapts to ${selectedProfile.name} (${if (isBusinessWorkspace) "Business / Work" else "Personal"})"
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val isGeneral = expenseForMode == "general"
+                            val isSpecific = !isGeneral
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(if (isGeneral) c.brand50 else c.paper200.copy(alpha = 0.6f))
+                                    .border(
+                                        width = if (isGeneral) 1.5.dp else 1.dp,
+                                        color = if (isGeneral) c.brand600 else c.ink900.copy(alpha = 0.1f),
+                                        shape = RoundedCornerShape(13.dp)
+                                    )
+                                    .clickable {
+                                        dismissKeyboard()
+                                        expenseForMode = "general"
+                                        selectedMemberId = null
+                                    }
+                                    .padding(12.dp)
+                                    .testTag("sms_wizard_attr_general"),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                workspaceMembers.forEach { member ->
-                                    val isChosen = selectedMemberId == member.id
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(11.dp))
-                                            .background(if (isChosen) c.brand600 else c.paper50)
-                                            .border(
-                                                width = if (isChosen) 1.5.dp else 1.dp,
-                                                color = if (isChosen) c.brand600 else c.ink900.copy(alpha = 0.12f),
-                                                shape = RoundedCornerShape(11.dp)
-                                            )
-                                            .clickable {
-                                                dismissKeyboard()
-                                                selectedMemberId = member.id
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                                            .testTag("sms_wizard_member_${member.id}"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        if (isChosen) {
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(14.dp)
-                                            )
+                                Text(
+                                    text = "General Expense",
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    color = if (isGeneral) c.brand700 else c.ink900
+                                )
+                                Text(
+                                    text = "Shared household or general overhead",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 10.5.sp,
+                                    color = c.ink600
+                                )
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(if (isSpecific) c.brand50 else c.paper200.copy(alpha = 0.6f))
+                                    .border(
+                                        width = if (isSpecific) 1.5.dp else 1.dp,
+                                        color = if (isSpecific) c.brand600 else c.ink900.copy(alpha = 0.1f),
+                                        shape = RoundedCornerShape(13.dp)
+                                    )
+                                    .clickable {
+                                        dismissKeyboard()
+                                        expenseForMode = "member"
+                                        if (selectedMemberId == null) {
+                                            selectedMemberId = workspaceMembers.firstOrNull()?.id
                                         }
-                                        Column {
-                                            Text(
-                                                text = member.name,
-                                                fontFamily = SoraFontFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp,
-                                                color = if (isChosen) Color.White else c.ink900
-                                            )
-                                            if (member.relationship.isNotBlank() &&
-                                                !member.relationship.equals(member.name, ignoreCase = true)
-                                            ) {
-                                                Text(
-                                                    text = member.relationship,
-                                                    fontFamily = PlusJakartaFontFamily,
-                                                    fontSize = 10.sp,
-                                                    color = if (isChosen) Color.White.copy(alpha = 0.85f) else c.ink600
+                                    }
+                                    .padding(12.dp)
+                                    .testTag("sms_wizard_attr_specific"),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = specificTitle,
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    color = if (isSpecific) c.brand700 else c.ink900
+                                )
+                                Text(
+                                    text = specificSub,
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 10.5.sp,
+                                    color = c.ink600
+                                )
+                            }
+                        }
+                    }
+
+                    if (expenseForMode == "member") {
+                        WellBox(padding = 12.dp) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isBusinessWorkspace) "Select Staff / Asset / Project" else "Select Family Member",
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                    color = c.ink900
+                                )
+                                PocketBtn(
+                                    text = if (isBusinessWorkspace) "+ Add New" else "+ Add Member",
+                                    size = BtnSize.XS,
+                                    variant = BtnVariant.OUTLINE,
+                                    testTag = "sms_wizard_add_member_button",
+                                    onClick = {
+                                        dismissKeyboard()
+                                        newMemberName = ""
+                                        newMemberRel = ""
+                                        addMemberOpen = true
+                                    }
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            if (workspaceMembers.isEmpty()) {
+                                Text(
+                                    text = if (isBusinessWorkspace) {
+                                        "No staff, assets, or projects added in ${selectedProfile.name} yet. Tap '+ Add New' above."
+                                    } else {
+                                        "No active family members in ${selectedProfile.name}. Tap '+ Add Member' above."
+                                    },
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 11.5.sp,
+                                    color = c.ink600
+                                )
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    workspaceMembers.forEach { member ->
+                                        val isChosen = selectedMemberId == member.id
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(if (isChosen) c.brand600 else c.paper50)
+                                                .border(
+                                                    width = if (isChosen) 1.5.dp else 1.dp,
+                                                    color = if (isChosen) c.brand600 else c.ink900.copy(alpha = 0.12f),
+                                                    shape = RoundedCornerShape(11.dp)
                                                 )
+                                                .clickable {
+                                                    dismissKeyboard()
+                                                    selectedMemberId = member.id
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                .testTag("sms_wizard_member_${member.id}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            if (isChosen) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                            Column {
+                                                Text(
+                                                    text = member.name,
+                                                    fontFamily = SoraFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.sp,
+                                                    color = if (isChosen) Color.White else c.ink900
+                                                )
+                                                if (member.relationship.isNotBlank() &&
+                                                    !member.relationship.equals(member.name, ignoreCase = true)
+                                                ) {
+                                                    Text(
+                                                        text = member.relationship,
+                                                        fontFamily = PlusJakartaFontFamily,
+                                                        fontSize = 10.sp,
+                                                        color = if (isChosen) Color.White.copy(alpha = 0.85f) else c.ink600
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1129,102 +1662,233 @@ fun SmsReviewWizardModal(
             // ------------------------------------------------------------------
             // STEP 4 OF 4 — FINAL REVIEW & SAVE
             // ------------------------------------------------------------------
-            else -> {
-                val categoryDisplay = when {
-                    selectedMainNode != null && selectedSubObj != null -> "${selectedMainNode.name} → ${selectedSubObj.name}"
-                    selectedMainNode != null -> selectedMainNode.name
-                    else -> "Uncategorized"
-                }
-                val expenseForDisplay = when {
-                    selectedType == "income" -> "Income (N/A)"
-                    expenseForMode == "member" && selectedMemberObj != null -> {
-                        if (selectedMemberObj.relationship.isNotBlank() &&
-                            !selectedMemberObj.relationship.equals(selectedMemberObj.name, ignoreCase = true)
-                        ) {
-                            "${selectedMemberObj.name} (${selectedMemberObj.relationship})"
-                        } else {
-                            selectedMemberObj.name
-                        }
+            else -> when (selectedType) {
+                "debt" -> {
+                    val badgeLabel = when (debtAction) {
+                        "new_payable" -> "PAYABLE DEBT"
+                        "repay_existing" -> "DEBT REPAYMENT"
+                        else -> "RECEIVABLE (LENT)"
                     }
-                    else -> "General Expense"
-                }
-
-                // Review Summary Card
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(c.brand50.copy(alpha = 0.55f))
-                        .border(1.dp, c.brand600.copy(alpha = 0.25f), RoundedCornerShape(15.dp))
-                        .padding(14.dp)
-                        .testTag("sms_wizard_review_summary_card"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(Color(0xFFD9911E).copy(alpha = 0.08f))
+                            .border(1.dp, Color(0xFFD9911E).copy(alpha = 0.35f), RoundedCornerShape(15.dp))
+                            .padding(14.dp)
+                            .testTag("sms_wizard_review_summary_card"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column {
-                            Text(
-                                text = "REVIEW SUMMARY",
-                                fontFamily = PlusJakartaFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp,
-                                letterSpacing = 1.sp,
-                                color = c.brand700
-                            )
-                            Text(
-                                text = (if (selectedType == "income") "+" else "-") + formattedAmount,
-                                fontFamily = SpaceGroteskFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 24.sp,
-                                color = if (selectedType == "income") c.brand700 else c.coral
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "REVIEW DEBT ENTRY",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    letterSpacing = 1.sp,
+                                    color = Color(0xFFB4791B)
+                                )
+                                Text(
+                                    text = formattedAmount,
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 24.sp,
+                                    color = Color(0xFFB4791B)
+                                )
+                            }
+                            PocketBadge(text = badgeLabel, tone = BadgeTone.WARN)
                         }
-                        PocketBadge(
-                            text = if (selectedType == "income") "INCOME" else "EXPENSE",
-                            tone = if (selectedType == "income") BadgeTone.GOOD else BadgeTone.BAD
+                        HorizontalDivider(color = Color(0xFFD9911E).copy(alpha = 0.2f))
+                        WizardSummaryRow("Workspace", "${selectedProfile.name} (${if (isBusinessWorkspace) "Business / Work" else "Personal"})")
+                        WizardSummaryRow("Account Updated", selectedAccountObj?.name ?: "Not selected")
+                        if (debtAction == "repay_existing") {
+                            WizardSummaryRow("Existing Debt", selectedExistingDebtObj?.partyName ?: "Not selected")
+                        } else {
+                            WizardSummaryRow("Person / Party", debtPartyName.trim().ifBlank { "Contact" })
+                            if (debtPhone.isNotBlank()) {
+                                WizardSummaryRow("Mobile", debtPhone.trim())
+                            }
+                            if (debtDueDate.isNotBlank()) {
+                                WizardSummaryRow("Due Date", FormatUtils.formatDate(debtDueDate))
+                            }
+                        }
+                        WizardSummaryRow("Date", FormatUtils.formatDate(detected.date))
+                        WizardSummaryRow("Report Impact", "Debts & Dues only (no Exp/Inc inflation)")
+                    }
+                    PocketField(label = "Reason / Note") {
+                        PocketInput(
+                            value = debtReason,
+                            onValueChange = { debtReason = it },
+                            placeholder = "Optional note",
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Done
                         )
                     }
-
-                    HorizontalDivider(color = c.brand600.copy(alpha = 0.16f))
-
-                    WizardSummaryRow(
-                        label = "Workspace",
-                        value = "${selectedProfile.name} (${if (isBusinessWorkspace) "Business / Work" else "Personal"})"
-                    )
-                    WizardSummaryRow(
-                        label = if (selectedType == "income") "Receive Into" else "Account",
-                        value = selectedAccountObj?.name ?: "Not selected"
-                    )
-                    WizardSummaryRow(
-                        label = "Category",
-                        value = categoryDisplay
-                    )
-                    if (selectedType == "expense") {
-                        WizardSummaryRow(
-                            label = "Expense For",
-                            value = expenseForDisplay
-                        )
-                    }
-                    WizardSummaryRow(
-                        label = "Date",
-                        value = FormatUtils.formatDate(detected.date)
-                    )
                 }
 
-                PocketField(
-                    label = "Note / Description",
-                    hint = "Pre-filled from parsed merchant & bank SMS — edit freely before saving"
-                ) {
-                    PocketInput(
-                        value = noteInput,
-                        onValueChange = { noteInput = it },
-                        placeholder = "Merchant or description",
-                        capitalization = KeyboardCapitalization.Sentences,
-                        modifier = Modifier.testTag("sms_wizard_note_input")
-                    )
+                "transfer" -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(Color(0xFF0E8A7D).copy(alpha = 0.08f))
+                            .border(1.dp, Color(0xFF0E8A7D).copy(alpha = 0.35f), RoundedCornerShape(15.dp))
+                            .padding(14.dp)
+                            .testTag("sms_wizard_review_summary_card"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "REVIEW SELF TRANSFER",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    letterSpacing = 1.sp,
+                                    color = Color(0xFF0E8A7D)
+                                )
+                                Text(
+                                    text = "⇄ $formattedAmount",
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 24.sp,
+                                    color = Color(0xFF0E8A7D)
+                                )
+                            }
+                            PocketBadge(text = "SELF TRANSFER", tone = BadgeTone.BRAND)
+                        }
+                        HorizontalDivider(color = Color(0xFF0E8A7D).copy(alpha = 0.2f))
+                        WizardSummaryRow("Workspace", "${selectedProfile.name} (${if (isBusinessWorkspace) "Business / Work" else "Personal"})")
+                        WizardSummaryRow("From Account", selectedAccountObj?.name ?: "Not selected")
+                        WizardSummaryRow("To Account", selectedToAccountObj?.name ?: "Not selected")
+                        WizardSummaryRow("Date", FormatUtils.formatDate(detected.date))
+                        WizardSummaryRow("Report Impact", "Account balances only")
+                    }
+                    PocketField(label = "Note / Reference") {
+                        PocketInput(
+                            value = transferNote,
+                            onValueChange = { transferNote = it },
+                            placeholder = "Reference or transfer memo",
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Done
+                        )
+                    }
+                }
+
+                else -> {
+                    val categoryDisplay = when {
+                        selectedMainNode != null && selectedSubObj != null -> "${selectedMainNode.name} → ${selectedSubObj.name}"
+                        selectedMainNode != null -> selectedMainNode.name
+                        else -> "Uncategorized"
+                    }
+                    val expenseForDisplay = when {
+                        selectedType == "income" -> "Income (N/A)"
+                        expenseForMode == "member" && selectedMemberObj != null -> {
+                            if (selectedMemberObj.relationship.isNotBlank() &&
+                                !selectedMemberObj.relationship.equals(selectedMemberObj.name, ignoreCase = true)
+                            ) {
+                                "${selectedMemberObj.name} (${selectedMemberObj.relationship})"
+                            } else {
+                                selectedMemberObj.name
+                            }
+                        }
+                        else -> "General Expense"
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(c.brand50.copy(alpha = 0.55f))
+                            .border(1.dp, c.brand600.copy(alpha = 0.25f), RoundedCornerShape(15.dp))
+                            .padding(14.dp)
+                            .testTag("sms_wizard_review_summary_card"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "REVIEW SUMMARY",
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    letterSpacing = 1.sp,
+                                    color = c.brand700
+                                )
+                                Text(
+                                    text = (if (selectedType == "income") "+" else "-") + formattedAmount,
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 24.sp,
+                                    color = if (selectedType == "income") c.brand700 else c.coral
+                                )
+                            }
+                            PocketBadge(
+                                text = if (selectedType == "income") "INCOME" else "EXPENSE",
+                                tone = if (selectedType == "income") BadgeTone.GOOD else BadgeTone.BAD
+                            )
+                        }
+
+                        HorizontalDivider(color = c.brand600.copy(alpha = 0.16f))
+
+                        WizardSummaryRow(
+                            label = "Workspace",
+                            value = "${selectedProfile.name} (${if (isBusinessWorkspace) "Business / Work" else "Personal"})"
+                        )
+                        WizardSummaryRow(
+                            label = if (selectedType == "income") "Receive Into" else "Account",
+                            value = selectedAccountObj?.name ?: "Not selected"
+                        )
+                        WizardSummaryRow(
+                            label = "Category",
+                            value = categoryDisplay
+                        )
+                        if (selectedType == "expense") {
+                            WizardSummaryRow(
+                                label = "Expense For",
+                                value = expenseForDisplay
+                            )
+                        }
+                        WizardSummaryRow(
+                            label = "Date",
+                            value = FormatUtils.formatDate(detected.date)
+                        )
+                        val feeValPaise = MemberExpenseReportEngine.toMinorUnits(feeAmount.toDoubleOrNull() ?: 0.0)
+                        if (feeValPaise > 0L && (selectedAccountObj?.type.equals("card", ignoreCase = true) || showOptionalFee)) {
+                            WizardSummaryRow(
+                                label = "Processing Fee",
+                                value = "${MemberExpenseReportEngine.formatMinorUnits(feeValPaise)} · " +
+                                    if (feeBearer == "recoverable") "Recoverable (${feePartyName.ifBlank { "Party" }})" else "My Expense"
+                            )
+                        }
+                    }
+
+                    PocketField(
+                        label = "Note / Description",
+                        hint = "Pre-filled from parsed merchant & bank SMS — edit freely before saving"
+                    ) {
+                        PocketInput(
+                            value = noteInput,
+                            onValueChange = { noteInput = it },
+                            placeholder = "Merchant or description",
+                            capitalization = KeyboardCapitalization.Sentences,
+                            imeAction = ImeAction.Done,
+                            modifier = Modifier.testTag("sms_wizard_note_input")
+                        )
+                    }
                 }
             }
         }
@@ -1305,7 +1969,7 @@ fun SmsReviewWizardModal(
                         viewModel.addCategoryForSmsWizardWorkspace(
                             profileId = selectedProfileId,
                             name = clean,
-                            kind = selectedType,
+                            kind = categoryKind,
                             parentId = null
                         ) { newCatId ->
                             selectedMainCatId = newCatId
@@ -1324,6 +1988,126 @@ fun SmsReviewWizardModal(
                 placeholder = if (selectedType == "income") "e.g. Freelance, Bonus" else "e.g. Pet Care, Fuel, Supplies",
                 capitalization = KeyboardCapitalization.Words,
                 imeAction = ImeAction.Done
+            )
+        }
+    }
+}
+
+@Composable
+private fun WizardTypeOptionCard(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accentColor: Color,
+    selected: Boolean,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val c = PocketTheme.colors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(13.dp))
+            .background(if (selected) accentColor.copy(alpha = 0.13f) else c.paper200.copy(alpha = 0.6f))
+            .border(
+                width = if (selected) 1.6.dp else 1.dp,
+                color = if (selected) accentColor else c.ink900.copy(alpha = 0.1f),
+                shape = RoundedCornerShape(13.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 11.dp)
+            .testTag(testTag),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) accentColor else c.ink600,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = title,
+                fontFamily = SoraFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.5.sp,
+                color = if (selected) accentColor else c.ink900,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Text(
+            text = subtitle,
+            fontFamily = PlusJakartaFontFamily,
+            fontSize = 10.sp,
+            color = c.ink600,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun DebtActionOptionRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    testTag: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val c = PocketTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                when {
+                    !enabled -> c.paper200.copy(alpha = 0.35f)
+                    selected -> Color(0xFFD9911E).copy(alpha = 0.12f)
+                    else -> c.paper200.copy(alpha = 0.55f)
+                }
+            )
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = when {
+                    selected -> Color(0xFFD9911E)
+                    else -> c.ink900.copy(alpha = 0.08f)
+                },
+                shape = RoundedCornerShape(12.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = if (selected) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
+            contentDescription = null,
+            tint = when {
+                !enabled -> c.ink600.copy(alpha = 0.4f)
+                selected -> Color(0xFFD9911E)
+                else -> c.ink600
+            },
+            modifier = Modifier.size(18.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontFamily = SoraFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.5.sp,
+                color = if (enabled) c.ink900 else c.ink600
+            )
+            Text(
+                text = subtitle,
+                fontFamily = PlusJakartaFontFamily,
+                fontSize = 10.5.sp,
+                color = c.ink600
             )
         }
     }
@@ -1356,3 +2140,4 @@ private fun WizardSummaryRow(
         )
     }
 }
+

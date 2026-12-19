@@ -13,7 +13,10 @@ data class AccountEntity(
     val color: String = "#0b6b54",
     val icon: String = "wallet",
     val isArchived: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val creditLimit: Double = 0.0,
+    val statementDate: Int? = null, // Day of month 1..31
+    val dueDate: Int? = null // Day of month 1..31
 )
 
 @Entity(tableName = "categories")
@@ -89,7 +92,11 @@ data class TransactionEntity(
     val note: String? = null,
     val date: String, // YYYY-MM-DD
     val createdAt: Long = System.currentTimeMillis(),
-    val beneficiaryMemberId: Int? = null
+    val beneficiaryMemberId: Int? = null,
+    val feeAmount: Double = 0.0,
+    val feeBearer: String? = null, // "self" or "recoverable"
+    val feeKind: String? = null, // "card_fee", "loan_interest", "late_fee", "card_bill_payment"
+    val linkedDebtId: Int? = null
 )
 
 @Entity(tableName = "budgets")
@@ -183,7 +190,16 @@ data class DebtEntity(
     val alertEnabled: Boolean = true,
     val alertDaysBefore: Int = 3,
     val createdAt: Long = System.currentTimeMillis(),
-    val affectAccountBalance: Boolean = true
+    val affectAccountBalance: Boolean = true,
+    val hasInterest: Boolean = false,
+    val lenderType: String? = null, // "bank", "govt_group", "local_group", "individual"
+    val interestRate: Double = 0.0,
+    val ratePeriod: String = "yearly", // "monthly" or "yearly"
+    val interestMethod: String = "reducing", // "flat" or "reducing"
+    val durationMonths: Int? = null,
+    val isMediatorLoan: Boolean = false,
+    val linkedDebtId: Int? = null,
+    val borrowerName: String? = null
 )
 
 @Entity(tableName = "debt_payments")
@@ -194,7 +210,11 @@ data class DebtPaymentEntity(
     val method: String = "cash", // cash, bank, mobile, other
     val accountId: Int? = null,
     val date: String, // YYYY-MM-DD
-    val note: String? = null
+    val note: String? = null,
+    val principalPaid: Double? = null, // Null on legacy rows -> defaults to amount
+    val interestPaid: Double = 0.0,
+    val lateFeePaid: Double = 0.0,
+    val paidOnBehalfOfBorrower: Boolean = false
 )
 
 @Entity(tableName = "sms_logs")

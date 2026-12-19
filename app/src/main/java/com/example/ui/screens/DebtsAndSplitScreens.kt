@@ -111,6 +111,14 @@ fun DebtsScreen(
     var selectedPersonId by remember { mutableStateOf<Int?>(null) }
     var partyName by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
+    val launchDebtContactPicker = rememberContactPickerLauncher { pickedName, pickedPhone ->
+        if (pickedPhone.isNotBlank()) {
+            phone = pickedPhone
+        }
+        if (partyName.isBlank() && pickedName.isNotBlank()) {
+            partyName = pickedName
+        }
+    }
     var kind by remember { mutableStateOf("receivable") }
     var amount by remember { mutableStateOf("") }
     var debtAccountId by remember { mutableStateOf<Int?>(null) }
@@ -120,8 +128,29 @@ fun DebtsScreen(
     var alertEnabled by remember { mutableStateOf(true) }
     var alertDaysBefore by remember { mutableStateOf(3) }
 
+    // Interest-Bearing & Mediator / Back-to-Back Loan state
+    var hasInterest by remember { mutableStateOf(false) }
+    var lenderType by remember { mutableStateOf("Bank") }
+    var interestRate by remember { mutableStateOf("") }
+    var ratePeriod by remember { mutableStateOf("yearly") } // yearly, monthly
+    var interestMethod by remember { mutableStateOf("reducing") } // reducing, flat
+    var durationMonths by remember { mutableStateOf("") }
+    var isMediatorLoan by remember { mutableStateOf(false) }
+    var linkedDebtId by remember { mutableStateOf<Int?>(null) }
+    var borrowerName by remember { mutableStateOf("") }
+    var borrowerPhone by remember { mutableStateOf("") }
+    var createLinkedBorrowerLoan by remember { mutableStateOf(true) }
+    val launchBorrowerContactPicker = rememberContactPickerLauncher { pickedName, pickedPhone ->
+        if (pickedPhone.isNotBlank()) borrowerPhone = pickedPhone
+        if (borrowerName.isBlank() && pickedName.isNotBlank()) borrowerName = pickedName
+    }
+
     var payFor by remember { mutableStateOf<DebtDetail?>(null) }
     var payAmount by remember { mutableStateOf("") }
+    var payInterestAmount by remember { mutableStateOf("") }
+    var payLateFeeAmount by remember { mutableStateOf("") }
+    var payOnBehalfOfBorrower by remember { mutableStateOf(false) }
+    var payNote by remember { mutableStateOf("") }
     var payMethod by remember { mutableStateOf("cash") }
     var payAccountId by remember { mutableStateOf<Int?>(null) }
     var payDate by remember { mutableStateOf(FormatUtils.todayStr()) }
@@ -156,6 +185,10 @@ fun DebtsScreen(
         debtAccountId = state.accounts.firstOrNull()?.id
         reason = ""; dueDate = ""
         alertEnabled = true; alertDaysBefore = 3
+        hasInterest = false; lenderType = "Bank"; interestRate = ""
+        ratePeriod = "yearly"; interestMethod = "reducing"; durationMonths = ""
+        isMediatorLoan = false; linkedDebtId = null
+        borrowerName = ""; borrowerPhone = ""; createLinkedBorrowerLoan = true
         createOpen = true
     }
 
@@ -173,6 +206,19 @@ fun DebtsScreen(
         debtAccountId = d.accountId
         reason = d.reason ?: ""; dueDate = d.dueDate ?: ""
         alertEnabled = d.alertEnabled; alertDaysBefore = d.alertDaysBefore
+        hasInterest = d.hasInterest
+        lenderType = d.lenderType?.takeIf { it.isNotBlank() } ?: "Bank"
+        interestRate = if (d.interestRate > 0.0) {
+            if (d.interestRate % 1.0 == 0.0) d.interestRate.toLong().toString() else d.interestRate.toString()
+        } else ""
+        ratePeriod = d.ratePeriod.ifBlank { "yearly" }
+        interestMethod = d.interestMethod.ifBlank { "reducing" }
+        durationMonths = d.durationMonths?.takeIf { it > 0 }?.toString() ?: ""
+        isMediatorLoan = d.isMediatorLoan
+        linkedDebtId = d.linkedDebtId
+        borrowerName = d.borrowerName ?: ""
+        borrowerPhone = ""
+        createLinkedBorrowerLoan = false
         createOpen = true
     }
 
@@ -328,6 +374,20 @@ fun DebtsScreen(
                                     if (!d.affectAccountBalance) {
                                         PocketBadge(text = "Ledger Only", tone = BadgeTone.NEUTRAL)
                                     }
+                                    if (d.hasInterest && d.interestRate > 0.0) {
+                                        val rateStr = if (d.interestRate % 1.0 == 0.0) d.interestRate.toLong().toString() else d.interestRate.toString()
+                                        val perStr = if (d.ratePeriod == "monthly") "/mo" else " p.a."
+                                        PocketBadge(
+                                            text = "$rateStr%$perStr ${if (d.interestMethod == "flat") "Flat" else "Red."}",
+                                            tone = BadgeTone.WARN
+                                        )
+                                    }
+                                    if (d.isMediatorLoan || d.linkedDebtId != null) {
+                                        PocketBadge(
+                                            text = "Mediator${d.linkedDebtPartyName?.let { " ↔ $it" } ?: d.borrowerName?.let { " ↔ $it" } ?: ""}",
+                                            tone = BadgeTone.BRAND
+                                        )
+                                    }
                                     if (clear) {
                                         PocketBadge(text = "Settled", tone = BadgeTone.GOOD)
                                     } else if (d.isOverdue) {
@@ -340,11 +400,27 @@ fun DebtsScreen(
                                     if (!d.phone.isNullOrBlank()) append("📞 ${FormatUtils.bn(d.phone)}  ")
                                     if (!d.dueDate.isNullOrBlank()) append("Due: ${FormatUtils.formatDate(d.dueDate)}  ")
                                     if (d.affectAccountBalance && !d.accountName.isNullOrBlank()) append("· ${d.accountName}  ")
+                                    if (!d.lenderType.isNullOrBlank()) append("· ${d.lenderType}  ")
                                     if (!d.reason.isNullOrBlank()) append("· ${d.reason}")
                                 }
                                 if (sub.isNotBlank()) {
                                     Spacer(modifier = Modifier.height(3.dp))
                                     Text(sub, fontFamily = PlusJakartaFontFamily, fontSize = 11.5.sp, color = c.ink600)
+                                }
+                                if (d.interestPaidPaise > 0L || d.lateFeePaidPaise > 0L || d.outOfPocketOnBehalfPaise > 0L || d.extraRecoverableChargesPaise > 0L) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = buildString {
+                                            if (d.interestPaidPaise > 0L) append("Interest paid: ${MemberExpenseReportEngine.formatMinorUnits(d.interestPaidPaise)}  ")
+                                            if (d.lateFeePaidPaise > 0L) append("Late fee: ${MemberExpenseReportEngine.formatMinorUnits(d.lateFeePaidPaise)}  ")
+                                            if (d.outOfPocketOnBehalfPaise > 0L) append("Paid on behalf: ${MemberExpenseReportEngine.formatMinorUnits(d.outOfPocketOnBehalfPaise)}  ")
+                                            if (d.extraRecoverableChargesPaise > 0L) append("+${MemberExpenseReportEngine.formatMinorUnits(d.extraRecoverableChargesPaise)} recoverable charges")
+                                        }.trim(),
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.brand700
+                                    )
                                 }
                             }
                             Row {
@@ -402,11 +478,16 @@ fun DebtsScreen(
                             PocketBtn(
                                 text = if (d.kind == "receivable") "Record collection" else "Record payment",
                                 size = BtnSize.SM,
+                                testTag = "debt_record_payment_btn_${d.id}",
                                 onClick = {
                                     payFor = d
-                                    payAmount = d.remaining.roundToInt().toString()
+                                    payAmount = if (d.hasInterest && d.kind == "payable") "" else d.remaining.roundToInt().toString()
+                                    payInterestAmount = ""
+                                    payLateFeeAmount = ""
+                                    payOnBehalfOfBorrower = false
+                                    payNote = ""
                                     payMethod = "cash"
-                                    payAccountId = null
+                                    payAccountId = d.accountId ?: state.accounts.firstOrNull()?.id
                                     payDate = FormatUtils.todayStr()
                                 }
                             )
@@ -452,19 +533,33 @@ fun DebtsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text(
-                                            text = "${FormatUtils.formatDate(p.date)} · ${FormatUtils.METHOD_LABEL[p.method] ?: p.method}${p.account?.let { " · $it" } ?: ""}",
-                                            fontFamily = PlusJakartaFontFamily,
-                                            fontSize = 11.5.sp,
-                                            color = c.ink700,
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${FormatUtils.formatDate(p.date)} · ${FormatUtils.METHOD_LABEL[p.method] ?: p.method}${p.account?.let { " · $it" } ?: ""}",
+                                                fontFamily = PlusJakartaFontFamily,
+                                                fontSize = 11.5.sp,
+                                                color = c.ink700
+                                            )
+                                            if (p.interestPaidPaise > 0L || p.lateFeePaidPaise > 0L || p.paidOnBehalfOfBorrower) {
+                                                Text(
+                                                    text = buildString {
+                                                        append("P: ${MemberExpenseReportEngine.formatMinorUnits(p.principalPaidPaise)}")
+                                                        if (p.interestPaidPaise > 0L) append(" · Int: ${MemberExpenseReportEngine.formatMinorUnits(p.interestPaidPaise)}")
+                                                        if (p.lateFeePaidPaise > 0L) append(" · Fee: ${MemberExpenseReportEngine.formatMinorUnits(p.lateFeePaidPaise)}")
+                                                        if (p.paidOnBehalfOfBorrower) append(" · On behalf (Exp ₹0)")
+                                                    },
+                                                    fontFamily = PlusJakartaFontFamily,
+                                                    fontSize = 10.sp,
+                                                    color = c.brand700
+                                                )
+                                            }
+                                        }
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Text(
-                                                text = FormatUtils.money(p.amount),
+                                                text = MemberExpenseReportEngine.formatMinorUnits(p.totalCashOutPaise),
                                                 fontFamily = SpaceGroteskFontFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 12.sp,
@@ -526,6 +621,10 @@ fun DebtsScreen(
                         viewModel.showToast("Please enter a valid deadline date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
                         return@PocketBtn
                     }
+                    if (isMediatorLoan && kind == "payable" && editId == null && createLinkedBorrowerLoan && borrowerName.isBlank()) {
+                        viewModel.showToast("Enter the borrower's name for the linked Receivable loan", com.example.viewmodel.ToastKind.ERROR)
+                        return@PocketBtn
+                    }
                     viewModel.saveDebt(
                         editId = editId,
                         partyName = partyName,
@@ -538,7 +637,18 @@ fun DebtsScreen(
                         alertEnabled = alertEnabled,
                         alertDaysBefore = alertDaysBefore,
                         accountId = if (affectAccountBalance) debtAccountId else null,
-                        affectAccountBalance = affectAccountBalance
+                        affectAccountBalance = affectAccountBalance,
+                        hasInterest = hasInterest,
+                        lenderType = if (hasInterest) lenderType else null,
+                        interestRate = interestRate.toDoubleOrNull() ?: 0.0,
+                        ratePeriod = ratePeriod,
+                        interestMethod = interestMethod,
+                        durationMonths = durationMonths.toIntOrNull(),
+                        isMediatorLoan = isMediatorLoan,
+                        linkedDebtId = linkedDebtId,
+                        borrowerName = borrowerName,
+                        borrowerPhone = borrowerPhone,
+                        createLinkedBorrowerLoan = isMediatorLoan && kind == "payable" && editId == null && createLinkedBorrowerLoan
                     )
                     createOpen = false
                 }
@@ -602,7 +712,13 @@ fun DebtsScreen(
                     placeholder = "+91...",
                     capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
                     keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
-                    autoCapitalize = false
+                    autoCapitalize = false,
+                    trailingIcon = {
+                        ContactPickerIconButton(
+                            onClick = launchDebtContactPicker,
+                            testTag = "debt_pick_contact_btn"
+                        )
+                    }
                 )
             }
         }
@@ -707,6 +823,187 @@ fun DebtsScreen(
                 )
             }
         }
+        // Interest-Bearing Loan Section
+        WellBox(padding = 12.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Has Interest?",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = c.ink900
+                    )
+                    Text(
+                        text = "Track bank/group/private loan rate, period & Principal vs Interest split",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 11.sp,
+                        color = c.ink600
+                    )
+                }
+                Switch(
+                    checked = hasInterest,
+                    onCheckedChange = { hasInterest = it },
+                    modifier = Modifier.testTag("debt_has_interest_switch")
+                )
+            }
+            if (hasInterest) {
+                Spacer(modifier = Modifier.height(10.dp))
+                PocketField(label = "Lender Type") {
+                    PocketSelect(
+                        value = lenderType,
+                        onValueChange = { lenderType = it },
+                        options = listOf("Bank", "Govt Group", "Local Group", "Individual")
+                            .map { SelectOption(it, it) }
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PocketField(label = "Interest Rate (%)", modifier = Modifier.weight(1f)) {
+                        PocketMoneyInput(
+                            value = interestRate,
+                            onValueChange = { interestRate = it },
+                            placeholder = "e.g. 12"
+                        )
+                    }
+                    PocketField(label = "Duration (months)", modifier = Modifier.weight(1f)) {
+                        PocketInput(
+                            value = durationMonths,
+                            onValueChange = { raw -> durationMonths = raw.filter { it.isDigit() }.take(3) },
+                            placeholder = "e.g. 24",
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Next
+                        )
+                    }
+                }
+                PocketField(label = "Rate Period") {
+                    SegmentedControl(
+                        value = ratePeriod,
+                        onChange = { ratePeriod = it },
+                        options = listOf(
+                            SegmentOption("yearly", "Per Year"),
+                            SegmentOption("monthly", "Per Month")
+                        )
+                    )
+                }
+                PocketField(label = "Calculation Method") {
+                    SegmentedControl(
+                        value = interestMethod,
+                        onChange = { interestMethod = it },
+                        options = listOf(
+                            SegmentOption("reducing", "Reducing Balance"),
+                            SegmentOption("flat", "Flat Rate")
+                        )
+                    )
+                }
+            }
+        }
+
+        // Mediator / Back-to-Back Loan Section
+        WellBox(padding = 12.dp) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Mediator / Pass-Through Loan",
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = c.ink900
+                    )
+                    Text(
+                        text = "Link a Lender Payable loan ↔ Borrower Receivable loan (zero fake expense)",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 11.sp,
+                        color = c.ink600
+                    )
+                }
+                Switch(
+                    checked = isMediatorLoan,
+                    onCheckedChange = { isMediatorLoan = it },
+                    modifier = Modifier.testTag("debt_is_mediator_switch")
+                )
+            }
+            if (isMediatorLoan) {
+                Spacer(modifier = Modifier.height(10.dp))
+                if (kind == "payable" && editId == null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Auto-create paired Receivable Loan",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = c.ink900,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = createLinkedBorrowerLoan,
+                            onCheckedChange = { createLinkedBorrowerLoan = it },
+                            modifier = Modifier.testTag("debt_auto_create_linked_switch")
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                if (kind == "payable" && editId == null && createLinkedBorrowerLoan) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PocketField(label = "Borrower Name", modifier = Modifier.weight(1f)) {
+                            PocketInput(
+                                value = borrowerName,
+                                onValueChange = { borrowerName = it },
+                                placeholder = "Actual borrower",
+                                capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Words
+                            )
+                        }
+                        PocketField(label = "Borrower Phone", modifier = Modifier.weight(1f)) {
+                            PocketInput(
+                                value = borrowerPhone,
+                                onValueChange = { borrowerPhone = it },
+                                placeholder = "+91...",
+                                keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
+                                autoCapitalize = false,
+                                trailingIcon = {
+                                    ContactPickerIconButton(
+                                        onClick = launchBorrowerContactPicker,
+                                        testTag = "debt_borrower_pick_contact_btn"
+                                    )
+                                }
+                            )
+                        }
+                    }
+                } else {
+                    val candidateDebts = state.debts.filter { it.id != editId && it.kind != kind }
+                    PocketField(label = "Link to Existing Paired Loan") {
+                        PocketSelect(
+                            value = linkedDebtId,
+                            onValueChange = { newLinkId ->
+                                linkedDebtId = newLinkId
+                                candidateDebts.find { it.id == newLinkId }?.let { other ->
+                                    if (borrowerName.isBlank()) borrowerName = other.partyName
+                                }
+                            },
+                            options = listOf(SelectOption<Int?>(null, "None (not linked yet)")) +
+                                candidateDebts.map { other ->
+                                    SelectOption<Int?>(
+                                        other.id,
+                                        "${other.partyName} · ${if (other.kind == "receivable") "Receivable" else "Payable"} (${FormatUtils.money(other.remaining)})"
+                                    )
+                                }
+                        )
+                    }
+                }
+            }
+        }
+
         WellBox(padding = 12.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -726,36 +1023,53 @@ fun DebtsScreen(
         }
     }
 
-    // Record Payment Modal
+    // Record Payment Modal (supports Principal / Interest / Late Fee split & Mediator on-behalf payment)
+    val payTarget = payFor
+    val showInterestSplit = payTarget != null && (payTarget.hasInterest || payTarget.isMediatorLoan || payTarget.kind == "payable")
+    val principalPaiseInput = MemberExpenseReportEngine.toMinorUnits(payAmount.toDoubleOrNull() ?: 0.0)
+    val interestPaiseInput = if (showInterestSplit) MemberExpenseReportEngine.toMinorUnits(payInterestAmount.toDoubleOrNull() ?: 0.0) else 0L
+    val lateFeePaiseInput = if (showInterestSplit) MemberExpenseReportEngine.toMinorUnits(payLateFeeAmount.toDoubleOrNull() ?: 0.0) else 0L
+    val totalCashOutPaiseInput = principalPaiseInput + interestPaiseInput + lateFeePaiseInput
+    val isMediatorPayable = payTarget != null && payTarget.kind == "payable" && (payTarget.isMediatorLoan || payTarget.linkedDebtId != null)
+    val mediatorBorrowerLabel = payTarget?.linkedDebtPartyName ?: payTarget?.borrowerName ?: "Borrower"
+
     PocketModal(
-        open = payFor != null,
+        open = payTarget != null,
         onClose = { payFor = null },
-        title = if (payFor?.kind == "receivable") "Record collection" else "Record repayment",
-        sub = payFor?.let { "${it.partyName} · Left ${FormatUtils.money(it.remaining)}" },
+        title = if (payTarget?.kind == "receivable") "Record collection" else "Record repayment",
+        sub = payTarget?.let { "${it.partyName} · Left ${FormatUtils.money(it.remaining)}" },
         footer = {
             PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { payFor = null })
             PocketBtn(
-                text = "Record",
+                text = if (totalCashOutPaiseInput > 0L) "Record ${MemberExpenseReportEngine.formatMinorUnits(totalCashOutPaiseInput)}" else "Record",
+                testTag = "debt_payment_confirm_btn",
                 onClick = {
-                    val target = payFor ?: return@PocketBtn
+                    val target = payTarget ?: return@PocketBtn
                     if (!isValidYmdDate(payDate)) {
                         viewModel.showToast("Please enter a valid payment date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
                         return@PocketBtn
                     }
-                    val enteredAmount = payAmount.toDoubleOrNull() ?: 0.0
-                    if (enteredAmount <= 0.0) {
-                        viewModel.showToast("Please enter a valid amount", com.example.viewmodel.ToastKind.ERROR)
+                    if (totalCashOutPaiseInput <= 0L) {
+                        viewModel.showToast("Enter a principal, interest, or late fee amount", com.example.viewmodel.ToastKind.ERROR)
                         return@PocketBtn
                     }
-                    val settlesFullBalance = target.remaining > 0.5 && enteredAmount >= target.remaining - 0.5
-                    val newSettledTotal = target.paid + enteredAmount
+                    val principalDouble = principalPaiseInput / 100.0
+                    val interestDouble = interestPaiseInput / 100.0
+                    val lateFeeDouble = lateFeePaiseInput / 100.0
+                    val settlesFullBalance = target.remaining > 0.5 && principalDouble >= target.remaining - 0.5
+                    val newSettledTotal = target.paid + principalDouble
                     val recordedDate = payDate
                     viewModel.recordDebtPayment(
                         debtId = target.id,
-                        amount = enteredAmount,
+                        amount = totalCashOutPaiseInput / 100.0,
                         method = payMethod,
                         accountId = payAccountId,
-                        date = recordedDate
+                        date = recordedDate,
+                        note = payNote,
+                        principalPaid = principalDouble,
+                        interestPaid = interestDouble,
+                        lateFeePaid = lateFeeDouble,
+                        paidOnBehalfOfBorrower = isMediatorPayable && payOnBehalfOfBorrower
                     )
                     payFor = null
                     if (settlesFullBalance) {
@@ -779,8 +1093,94 @@ fun DebtsScreen(
             )
         }
     ) {
-        PocketField(label = "Amount") {
-            PocketMoneyInput(value = payAmount, onValueChange = { payAmount = it })
+        if (showInterestSplit) {
+            PocketField(
+                label = "Principal Paid (reduces loan)",
+                hint = "Enter 0 for an interest-only payment"
+            ) {
+                PocketMoneyInput(value = payAmount, onValueChange = { payAmount = it }, placeholder = "0")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PocketField(label = "Interest Paid", modifier = Modifier.weight(1f)) {
+                    PocketMoneyInput(value = payInterestAmount, onValueChange = { payInterestAmount = it }, placeholder = "0")
+                }
+                PocketField(label = "Late Fee (opt.)", modifier = Modifier.weight(1f)) {
+                    PocketMoneyInput(value = payLateFeeAmount, onValueChange = { payLateFeeAmount = it }, placeholder = "0")
+                }
+            }
+            WellBox(padding = 10.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Total Cash Outflow",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        color = c.ink700
+                    )
+                    Text(
+                        text = MemberExpenseReportEngine.formatMinorUnits(totalCashOutPaiseInput),
+                        fontFamily = SpaceGroteskFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = c.brand700
+                    )
+                }
+                if (interestPaiseInput > 0L || lateFeePaiseInput > 0L) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (isMediatorPayable && payOnBehalfOfBorrower) {
+                            "Expense = ₹0 · Interest & late fee added to $mediatorBorrowerLabel's recoverable balance"
+                        } else {
+                            "Interest auto-logged as Loan Interest expense · Principal reduces debt only"
+                        },
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 10.5.sp,
+                        color = c.brand700
+                    )
+                }
+            }
+            if (isMediatorPayable) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.brand50)
+                        .border(1.dp, c.brand600.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                        .clickable { payOnBehalfOfBorrower = !payOnBehalfOfBorrower }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Checkbox(
+                        checked = payOnBehalfOfBorrower,
+                        onCheckedChange = { payOnBehalfOfBorrower = it },
+                        modifier = Modifier.testTag("debt_paid_on_behalf_checkbox")
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Paid from my pocket on behalf of $mediatorBorrowerLabel",
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = c.ink900
+                        )
+                        Text(
+                            text = "Deducts full cash from your bank, keeps Expense = ₹0, and adds interest/late fee to $mediatorBorrowerLabel's receivable.",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 10.5.sp,
+                            color = c.ink600
+                        )
+                    }
+                }
+            }
+        } else {
+            PocketField(label = "Amount") {
+                PocketMoneyInput(value = payAmount, onValueChange = { payAmount = it })
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PocketField(label = "Method", modifier = Modifier.weight(1f)) {
@@ -823,7 +1223,7 @@ fun DebtsScreen(
         }
         PocketField(
             label = "Account",
-            hint = if (payFor?.kind == "receivable") "Credited to this account" else "Deducted from this account"
+            hint = if (payTarget?.kind == "receivable") "Credited to this account" else "Deducted from this account"
         ) {
             PocketSelect(
                 value = payAccountId,
@@ -831,6 +1231,9 @@ fun DebtsScreen(
                 options = listOf(SelectOption<Int?>(null, "Without an account")) +
                     state.accounts.map { SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") }
             )
+        }
+        PocketField(label = "Note (optional)") {
+            PocketInput(value = payNote, onValueChange = { payNote = it }, placeholder = "e.g. Monthly installment")
         }
     }
 
@@ -1068,6 +1471,14 @@ fun SplitScreen(
     var newMemName by remember { mutableStateOf("") }
     var newMemPhone by remember { mutableStateOf("") }
     var newMemShare by remember { mutableStateOf("") }
+    val launchMemberContactPicker = rememberContactPickerLauncher { pickedName, pickedPhone ->
+        if (pickedPhone.isNotBlank()) {
+            newMemPhone = pickedPhone
+        }
+        if (newMemName.isBlank() && pickedName.isNotBlank()) {
+            newMemName = pickedName
+        }
+    }
     var confirmDeleteExpense by remember { mutableStateOf<GroupExpenseDetail?>(null) }
     var confirmDeleteSettlement by remember { mutableStateOf<SettlementDetail?>(null) }
 
@@ -2840,7 +3251,13 @@ fun SplitScreen(
                     onValueChange = { newMemPhone = it },
                     capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
                     keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
-                    autoCapitalize = false
+                    autoCapitalize = false,
+                    trailingIcon = {
+                        ContactPickerIconButton(
+                            onClick = launchMemberContactPicker,
+                            testTag = "split_member_pick_contact_btn"
+                        )
+                    }
                 )
             }
             PocketField(label = "Share (%)", modifier = Modifier.weight(1f)) {
@@ -3024,6 +3441,11 @@ fun PaymentReminderPreviewModal(
     var selectedStyle by remember { mutableStateOf(ReminderTemplateStyle.PERSONAL) }
     var selectedCustomId by remember { mutableStateOf<String?>(null) }
     var phoneInput by remember { mutableStateOf("") }
+    val launchReminderContactPicker = rememberContactPickerLauncher { _, pickedPhone ->
+        if (pickedPhone.isNotBlank()) {
+            phoneInput = pickedPhone
+        }
+    }
     var messageText by remember { mutableStateOf("") }
 
     // Inline "Save as Custom Template" panel state
@@ -3332,6 +3754,12 @@ fun PaymentReminderPreviewModal(
                 keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone,
                 capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.None,
                 autoCapitalize = false,
+                trailingIcon = {
+                    ContactPickerIconButton(
+                        onClick = launchReminderContactPicker,
+                        testTag = "reminder_pick_contact_btn"
+                    )
+                },
                 modifier = Modifier.testTag("reminder_phone_input")
             )
         }

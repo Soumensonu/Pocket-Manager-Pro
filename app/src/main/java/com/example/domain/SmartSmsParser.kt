@@ -141,6 +141,7 @@ object AutoPaymentDeduplicator {
         val accClean = parsed.accountHint.orEmpty().filter { it.isDigit() }.takeLast(4)
         val cleanParty = normalizeToken(parsed.partyOrMerchant)
         val cleanSender = normalizeToken(senderOrApp)
+        val refClean = SmartSmsParser.extractReferenceNumber(parsed.rawText)?.let(::normalizeToken)
 
         // Layer 1: Exact Notification key + postTime + body hash (catches rapid OS notification re-posts)
         val notifHash = notifKeyAndPostTime?.takeIf { it.isNotBlank() }?.let {
@@ -152,28 +153,35 @@ object AutoPaymentDeduplicator {
             "${parsed.type}|$amountFormatted|$accClean|${normalizedBody.take(160)}"
         )
 
+        // Layer 2b: 24-hour Reference / UTR / RRN fingerprint (catches SMS + Gmail email alerts arriving hours apart)
+        val refHash = refClean?.takeIf { it.length >= 6 }?.let {
+            "ref|${parsed.type}|$amountFormatted|$it"
+        }
+
         // Layer 3: Cross-Channel 5-Minute Semantic Signatures
-        // Catches SMS_RECEIVED + NotificationListenerService + GPay/PhonePe + Bank SMS for the same payment.
+        // Catches SMS_RECEIVED + NotificationListenerService + GPay/PhonePe/Navi + Bank SMS/Email for the same payment.
         val semanticKeys = buildList {
-            // Exact amount + type + account last-4 (strongest cross-channel match when bank SMS & notif both fire)
-            if (accClean.length >= 3) {
+            // Exact amount + type + account last-4 (strongest cross-channel match when bank SMS & notif/email both fire)
+            if (accClean.length >= 3 && refClean == null) {
                 add("acc|${parsed.type}|$amountFormatted|$accClean")
             }
             // Exact amount + type + merchant/party (catches UPI app notif + Bank SMS mentioning same merchant)
-            if (cleanParty.length >= 3) {
+            if (cleanParty.length >= 3 && refClean == null) {
                 add("party|${parsed.type}|$amountFormatted|$cleanParty")
             }
-            // Exact amount + type + sender (catches Messaging app updating text/summary for same sender)
-            if (cleanSender.length >= 3) {
+            // Exact amount + type + sender (catches Messaging/Email app updating text/summary for same sender)
+            if (cleanSender.length >= 3 && refClean == null) {
                 add("sender|${parsed.type}|$amountFormatted|$cleanSender")
             }
             // Exact amount + type + normalized body prefix (catches minor suffix/truncation differences)
             if (normalizedBody.length >= 12) {
                 add("body|${parsed.type}|$amountFormatted|${sha256(normalizedBody.take(48)).take(16)}")
             }
-            // Fallback strict 5-minute amount+type guard when SMS & notification have completely different sender titles
-            // (e.g., "HDFC Bank" SMS vs "Google Pay" notification for the exact same ₹ amount within 90 seconds)
-            add("burst|${parsed.type}|$amountFormatted")
+            // Fallback strict 90-second amount+type guard when SMS & notification have completely different sender titles
+            // (skipped if an explicit unique UPI/UTR ref was extracted so back-to-back payments aren't blocked)
+            if (refClean == null) {
+                add("burst|${parsed.type}|$amountFormatted")
+            }
         }
 
         synchronized(lock) {
@@ -195,6 +203,14 @@ object AutoPaymentDeduplicator {
                 return false
             }
 
+            // 2b. Check 24-hour explicit transaction reference / UTR / RRN fingerprint
+            if (refHash != null) {
+                val prevRef = contentMap[refHash]
+                if (prevRef != null && (now - prevRef) < CONTENT_HASH_TTL_MS) {
+                    return false
+                }
+            }
+
             // 3. Check 5-minute cross-channel semantic window (and 90-second identical-amount burst window)
             for (key in semanticKeys) {
                 val prevTs = semanticMap[key] ?: continue
@@ -210,6 +226,9 @@ object AutoPaymentDeduplicator {
                 notifMap[notifHash] = stamp
             }
             contentMap[contentHash] = stamp
+            if (refHash != null) {
+                contentMap[refHash] = stamp
+            }
             for (key in semanticKeys) {
                 semanticMap[key] = stamp
             }
@@ -295,6 +314,29 @@ object SmartSmsParser {
         """(?i)\b(otp|one\s*time\s*password|verification\s*code|cvv|mpin|tpin|failed|declined|unsuccessful|could\s+not\s+be\s+processed|insufficient\s+(?:funds|balance)|rejected|has\s+requested|requested\s+(?:money|rs|₹|inr)|collect\s+request|approve\s+request|is\s+due|due\s+on|due\s+date|pay\s+before|pre-approved|eligible\s+for|apply\s+now|loan\s+up\s*to|win\s+up\s*to|offer\s+valid|click\s+here\s+to\s+avail)\b"""
     )
 
+    // Stricter exclusion filter applied to Gmail / Email notifications to reject promos, newsletters & account alerts
+    private val EMAIL_PROMO_EXCLUSION_REGEX = Regex(
+        """(?i)\b(unsubscribe|newsletter|promo\s*code|coupon\s*code|flat\s+\d+%?\s*off|up\s*to\s+\d+%\s*off|sale\s+ends|limited\s*time\s+offer|shop\s+now|buy\s+now|e-?statement|monthly\s+statement|view\s+(?:your\s+)?statement|statement\s+is\s+ready|password\s+reset|reset\s+your\s+password|verify\s+your\s+email|new\s+sign-?in|login\s+alert|two-?step\s+verification|2fa)\b"""
+    )
+
+    // Email notifications must explicitly mention at least one bank / UPI transaction keyword or known bank/UPI name
+    private val EMAIL_BANK_UPI_KEYWORD_REGEX = Regex(
+        """(?i)\b(debited|credited|spent|paid|upi|neft|imps|rtgs|a/c|a\.c\.|acct|account\s+no|card|axis|sbi|hdfc|icici|kotak|kgb|federal|pnb|bob|canara|union\s+bank|indusind|yes\s*bank|idfc|navi|phonepe|gpay|google\s*pay|paytm|bhim)\b"""
+    )
+
+    // Explicit INR / Rupee currency amount patterns required for email alerts
+    private val EMAIL_EXPLICIT_PREFIX_AMOUNT = Regex(
+        """(?i)(?:₹|rs\.?|inr|rupees?)\s*[:.]?\s*([0-9,]+(?:\.[0-9]{1,2})?)"""
+    )
+    private val EMAIL_EXPLICIT_SUFFIX_AMOUNT = Regex(
+        """(?i)\b([0-9,]+(?:\.[0-9]{1,2})?)\s*(?:₹|rs\.?|inr|/-)"""
+    )
+
+    // Transaction Reference / UTR / RRN / UPI Ref extractor for reliable cross-channel SMS <-> Email dedup
+    private val REFERENCE_NUMBER_REGEX = Regex(
+        """(?i)\b(?:upi\s*ref(?:\s*no\.?)?|utr(?:\s*no\.?)?|rrn(?:\s*no\.?)?|txn\s*(?:id|ref|no\.?)|transaction\s*(?:id|ref)|ref(?:erence)?(?:\s*no\.?|\s*id)?|imps\s*ref|neft\s*ref)\s*[:#\-]?\s*([A-Za-z0-9]{6,22})\b"""
+    )
+
     // Amount matchers (currency prefix, currency suffix, and SBI/UPI verb-adjacent amounts like "debited by 500.0")
     private val CURRENCY_PREFIX_AMOUNT = Regex(
         """(?i)(?:₹|rs\.?|inr|rupees?|usd|\$|tk\.?|bdt)\s*[:.]?\s*([0-9,]+(?:\.[0-9]{1,2})?)"""
@@ -317,7 +359,7 @@ object SmartSmsParser {
 
     // Account / Card last 4 digits extractor
     private val ACCOUNT_LAST4_REGEX = Regex(
-        """(?i)(?:a/c|a\.c\.|acct|account|card(?:\s*no\.?)?|ac)\s*(?:no\.?\s*)?(?:ending\s*(?:with|in)?\s*)?(?:[xX*•]+)?(\d{3,6})\b"""
+        """(?i)(?:a/?\.?c\.?|acct|account|card(?:\s*no\.?)?)\s*(?:no\.?\s*)?(?:ending\s*(?:with|in)?\s*)?(?:[xX*•]+)?(\d{3,6})\b"""
     )
     private val MASKED_DIGITS_REGEX = Regex("""(?:[xX*•]{2,})(\d{3,4})\b""")
 
@@ -353,18 +395,51 @@ object SmartSmsParser {
         "PHONEPE" to "PhonePe",
         "GPAY" to "Google Pay",
         "PAISA" to "Google Pay",
+        "NAVI" to "Navi",
         "BHIM" to "BHIM UPI"
     )
 
-    fun resolveFriendlySender(senderOrApp: String, packageName: String = ""): String {
-        val combined = "$senderOrApp $packageName".uppercase(Locale.ROOT)
+    private val WORD_BOUNDARY_SENDER_TOKENS = setOf("NAVI", "BOB", "PNB", "SBI", "KGB")
+
+    fun resolveFriendlySender(
+        senderOrApp: String,
+        packageName: String = "",
+        fallbackText: String = ""
+    ): String {
+        val primary = "$senderOrApp $packageName".uppercase(Locale.ROOT)
         for ((token, label) in BANK_SENDER_LABELS) {
-            if (combined.contains(token)) return label
+            val matched = if (token in WORD_BOUNDARY_SENDER_TOKENS) {
+                Regex("""\b$token\b""").containsMatchIn(primary)
+            } else {
+                primary.contains(token)
+            }
+            if (matched) return label
+        }
+        if (fallbackText.isNotBlank()) {
+            val bodyUpper = fallbackText.uppercase(Locale.ROOT)
+            for ((token, label) in BANK_SENDER_LABELS) {
+                val matched = if (token in WORD_BOUNDARY_SENDER_TOKENS) {
+                    Regex("""\b$token\b""").containsMatchIn(bodyUpper)
+                } else {
+                    bodyUpper.contains(token)
+                }
+                if (matched) return label
+            }
         }
         return senderOrApp.trim().ifBlank { "Bank / UPI" }
     }
 
-    fun parsePaymentText(rawText: String, senderOrApp: String = "Bank / UPI"): ParsedPaymentMessage? {
+    fun extractReferenceNumber(rawText: String): String? {
+        return REFERENCE_NUMBER_REGEX.find(rawText)?.groupValues?.getOrNull(1)
+            ?.trim()
+            ?.takeIf { it.length in 6..22 && it.any { ch -> ch.isDigit() } }
+    }
+
+    fun parsePaymentText(
+        rawText: String,
+        senderOrApp: String = "Bank / UPI",
+        isEmailSource: Boolean = false
+    ): ParsedPaymentMessage? {
         val clean = rawText
             .replace('\n', ' ')
             .replace('\r', ' ')
@@ -374,6 +449,10 @@ object SmartSmsParser {
 
         // 1. Reject OTPs, failed/declined, payment requests, and promotional messages
         if (NON_TXN_EXCLUSION_REGEX.containsMatchIn(clean)) return null
+        if (isEmailSource) {
+            if (EMAIL_PROMO_EXCLUSION_REGEX.containsMatchIn(clean)) return null
+            if (!EMAIL_BANK_UPI_KEYWORD_REGEX.containsMatchIn(clean)) return null
+        }
 
         // 2. Mask out "debit card" / "credit card" before determining debit vs credit direction
         val directionText = clean
@@ -402,8 +481,13 @@ object SmartSmsParser {
         }
 
         // 3. Extract transaction amount (strip balance clause first so Avl Bal is never picked up)
+        // Gmail/Email alerts strictly require an explicit ₹ / Rs. / INR / Rupees currency marker.
         val amountSearchText = clean.replace(BALANCE_CLAUSE_REGEX, "").ifBlank { clean }
-        val amount = extractAmount(amountSearchText) ?: extractAmount(clean) ?: return null
+        val amount = if (isEmailSource) {
+            extractExplicitCurrencyAmount(amountSearchText)
+        } else {
+            extractAmount(amountSearchText) ?: extractAmount(clean)
+        } ?: return null
         if (amount <= 0.0 || amount > 100_000_000.0) return null
 
         // 4. Extract Account / Card last 4 digits
@@ -419,6 +503,20 @@ object SmartSmsParser {
             accountHint = accountHint,
             rawText = clean
         )
+    }
+
+    private fun extractExplicitCurrencyAmount(text: String): Double? {
+        val m1 = EMAIL_EXPLICIT_PREFIX_AMOUNT.find(text)
+        if (m1 != null) {
+            val v = m1.groupValues[1].replace(",", "").toDoubleOrNull()
+            if (v != null && v > 0.0) return v
+        }
+        val m2 = EMAIL_EXPLICIT_SUFFIX_AMOUNT.find(text)
+        if (m2 != null) {
+            val v = m2.groupValues[1].replace(",", "").toDoubleOrNull()
+            if (v != null && v > 0.0) return v
+        }
+        return null
     }
 
     private fun extractAmount(text: String): Double? {
@@ -461,8 +559,17 @@ object SmartSmsParser {
             ?.takeIf { it.length in 2..36 && !it.contains("a/c", ignoreCase = true) }
             ?.let { return cleanPartyLabel(it) }
 
-        // 3. Explicit UPI VPA if present (e.g., swiggy@axisbank)
-        val vpa = UPI_VPA_REGEX.find(clean)?.groupValues?.getOrNull(1)?.trim()
+        // 3. Explicit UPI VPA if present (e.g., swiggy@axisbank), ignoring standard email addresses
+        val emailDomains = setOf("gmail", "googlemail", "yahoo", "ymail", "outlook", "hotmail", "live", "icloud", "proton", "protonmail", "rediffmail", "aol", "zoho")
+        val vpa = UPI_VPA_REGEX.findAll(clean)
+            .firstOrNull { match ->
+                val rawVpa = match.groupValues[1].trim()
+                val handle = rawVpa.substringAfter('@', "").lowercase(Locale.ROOT)
+                val endIdx = match.range.last + 1
+                val followedByDotTld = endIdx < clean.length && clean[endIdx] == '.'
+                handle !in emailDomains && !followedByDotTld
+            }
+            ?.groupValues?.getOrNull(1)?.trim()
 
         // 4. Preposition-based merchant extraction ("trf to ...", "paid to ...", "at ...", "from ...")
         val candidate = MERCHANT_PREP_REGEX.findAll(clean)
@@ -511,6 +618,7 @@ object AutoPaymentIngestionManager {
         rawText: String,
         eventTimeMillis: Long = System.currentTimeMillis(),
         notifKeyAndPostTime: String? = null,
+        isEmailSource: Boolean = false,
         onComplete: (() -> Unit)? = null
     ) {
         val appCtx = context.applicationContext
@@ -519,7 +627,11 @@ object AutoPaymentIngestionManager {
             return
         }
 
-        val parsed = SmartSmsParser.parsePaymentText(rawText, senderOrApp)
+        val parsed = SmartSmsParser.parsePaymentText(
+            rawText = rawText,
+            senderOrApp = senderOrApp,
+            isEmailSource = isEmailSource
+        )
         if (parsed == null) {
             onComplete?.invoke()
             return
@@ -538,7 +650,10 @@ object AutoPaymentIngestionManager {
             return
         }
 
-        val friendlySender = SmartSmsParser.resolveFriendlySender(senderOrApp)
+        val friendlySender = SmartSmsParser.resolveFriendlySender(
+            senderOrApp = senderOrApp,
+            fallbackText = parsed.rawText
+        )
         val exactAmountPaise = MemberExpenseReportEngine.toMinorUnits(parsed.amount)
         if (exactAmountPaise <= 0L) {
             onComplete?.invoke()
@@ -546,6 +661,7 @@ object AutoPaymentIngestionManager {
         }
         val normalizedRaw = parsed.rawText.trim().lowercase(Locale.ROOT)
         val exactDate = FormatUtils.todayStr()
+        val parsedRef = SmartSmsParser.extractReferenceNumber(parsed.rawText)?.lowercase(Locale.ROOT)
 
         scope.launch {
             try {
@@ -554,18 +670,31 @@ object AutoPaymentIngestionManager {
                     val now = System.currentTimeMillis()
                     val existing = dao.getDetectedPaymentsList()
 
-                    // Strict Room DB duplicate guard across pending, approved, and declined SMS history:
-                    // Prevents duplicate SMS IDs/bodies on the same day or cross-channel bursts within 5 minutes.
+                    // Strict Room DB duplicate guard across pending, approved, and declined history:
+                    // Matches amount, date, direction, and reference / account hint so SMS + Gmail email
+                    // alerts for the same transaction are queued only once even if arriving hours apart.
                     val alreadyInDb = existing.any { row ->
                         val rowPaise = MemberExpenseReportEngine.toMinorUnits(row.amount)
                         val sameAmtType = rowPaise == exactAmountPaise && row.detectedType == parsed.type
                         val exactSameBodyToday = row.date == exactDate &&
                             row.rawMessage.trim().lowercase(Locale.ROOT) == normalizedRaw
-                        val within5Min = kotlin.math.abs(now - row.receivedAt) < 300_000L
+                        if (exactSameBodyToday) return@any true
+                        if (!sameAmtType) return@any false
+
+                        val rowRef = SmartSmsParser.extractReferenceNumber(row.rawMessage)?.lowercase(Locale.ROOT)
+                        if (parsedRef != null && rowRef != null) {
+                            return@any parsedRef == rowRef
+                        }
+
+                        val sameDate = row.date == exactDate
                         val sameAccount = !parsed.accountHint.isNullOrBlank() &&
-                            row.accountHint == parsed.accountHint
-                        val sameParty = row.partyOrMerchant.equals(parsed.partyOrMerchant, ignoreCase = true)
-                        exactSameBodyToday || (within5Min && sameAmtType && (sameAccount || sameParty))
+                            !row.accountHint.isNullOrBlank() &&
+                            row.accountHint.takeLast(4) == parsed.accountHint.takeLast(4)
+                        val sameParty = row.partyOrMerchant.isNotBlank() &&
+                            row.partyOrMerchant.equals(parsed.partyOrMerchant, ignoreCase = true)
+                        val within5Min = kotlin.math.abs(now - row.receivedAt) < 300_000L
+
+                        (sameDate && sameAccount) || (within5Min && (sameAccount || sameParty))
                     }
 
                     if (!alreadyInDb) {
@@ -634,6 +763,16 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             "com.android.dialer",
             "com.google.android.dialer"
         )
+
+        private val EMAIL_PACKAGES = setOf(
+            "com.google.android.gm",
+            "com.microsoft.office.outlook",
+            "com.yahoo.mobile.client.android.mail",
+            "com.samsung.android.email.provider",
+            "ch.protonmail.android",
+            "com.fsck.k9",
+            "ru.mail.mailapp"
+        )
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -651,30 +790,42 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         if ((flags and Notification.FLAG_FOREGROUND_SERVICE) != 0) return
 
         val extras = notification.extras ?: return
+        val isEmailApp = pkg in EMAIL_PACKAGES
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty().trim()
 
-        // 3. Extract ONLY the latest message body (avoids re-parsing older messages in MessagingStyle threads)
-        val body = extractLatestNotificationBody(extras)
-        if (body.isBlank()) return
-
-        val combined = if (title.isNotBlank() && !body.startsWith(title, ignoreCase = true)) {
-            "$title $body".trim()
+        // 3. Extract full combined text for Gmail/email alerts, or latest message + extras for SMS/UPI apps
+        val combined = if (isEmailApp) {
+            extractCombinedEmailNotificationText(extras)
         } else {
-            body
+            val body = extractLatestNotificationBody(extras)
+            combineUniqueParts(listOf(title, body))
         }
+        if (combined.isBlank()) return
 
-        val senderLabel = title.ifBlank {
-            SmartSmsParser.resolveFriendlySender(pkg.substringAfterLast('.'), pkg)
-        }
+        val senderFallback = if (isEmailApp) "Bank Email" else pkg.substringAfterLast('.')
+        val resolvedSender = SmartSmsParser.resolveFriendlySender(
+            senderOrApp = title.ifBlank { senderFallback },
+            packageName = pkg,
+            fallbackText = combined
+        )
 
         val notifInstanceKey = "${sbn.key}|${sbn.postTime}"
         AutoPaymentIngestionManager.ingest(
             context = applicationContext,
-            senderOrApp = senderLabel,
+            senderOrApp = resolvedSender,
             rawText = combined,
             eventTimeMillis = sbn.postTime,
-            notifKeyAndPostTime = notifInstanceKey
+            notifKeyAndPostTime = notifInstanceKey,
+            isEmailSource = isEmailApp
         )
+    }
+
+    private fun extractCombinedEmailNotificationText(extras: Bundle): String {
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+        return combineUniqueParts(listOf(title, text, bigText, subText))
     }
 
     @Suppress("DEPRECATION")
@@ -690,11 +841,11 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             }
         }
 
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
-        if (!bigText.isNullOrBlank()) return bigText
-
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()
-        if (!text.isNullOrBlank()) return text
+        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+        val joined = combineUniqueParts(listOf(text, bigText, subText))
+        if (joined.isNotBlank()) return joined
 
         // InboxStyle fallback: take ONLY the latest line
         val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
@@ -703,7 +854,28 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             if (!lastLine.isNullOrBlank()) return lastLine
         }
 
-        return extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
+        return ""
+    }
+
+    private fun combineUniqueParts(rawParts: List<String>): String {
+        val cleaned = rawParts
+            .map { it.replace('\n', ' ').replace('\r', ' ').replace(Regex("""\s+"""), " ").trim() }
+            .filter { it.isNotBlank() }
+        if (cleaned.isEmpty()) return ""
+
+        val kept = mutableListOf<String>()
+        for (part in cleaned) {
+            val alreadyContained = kept.any { it.contains(part, ignoreCase = true) }
+            if (alreadyContained) continue
+            // If the new part fully expands an earlier shorter preview, replace the shorter one
+            val idxContained = kept.indexOfFirst { part.contains(it, ignoreCase = true) }
+            if (idxContained >= 0) {
+                kept[idxContained] = part
+            } else {
+                kept.add(part)
+            }
+        }
+        return kept.joinToString(" ").trim()
     }
 }
 

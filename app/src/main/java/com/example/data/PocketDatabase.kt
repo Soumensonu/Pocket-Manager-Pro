@@ -40,7 +40,7 @@ import kotlinx.coroutines.sync.withLock
         DetectedPaymentEntity::class,
         AppSettingEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class PocketDatabase : RoomDatabase() {
@@ -262,6 +262,35 @@ abstract class PocketDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Credit Card metadata on accounts
+                db.execSQL("ALTER TABLE `accounts` ADD COLUMN `creditLimit` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `accounts` ADD COLUMN `statementDate` INTEGER")
+                db.execSQL("ALTER TABLE `accounts` ADD COLUMN `dueDate` INTEGER")
+                // Processing fee & loan interest linkage on transactions
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `feeAmount` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `feeBearer` TEXT")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `feeKind` TEXT")
+                db.execSQL("ALTER TABLE `transactions` ADD COLUMN `linkedDebtId` INTEGER")
+                // Interest-bearing & mediator loan metadata on debts
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `hasInterest` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `lenderType` TEXT")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `interestRate` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `ratePeriod` TEXT NOT NULL DEFAULT 'yearly'")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `interestMethod` TEXT NOT NULL DEFAULT 'reducing'")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `durationMonths` INTEGER")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `isMediatorLoan` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `linkedDebtId` INTEGER")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `borrowerName` TEXT")
+                // Principal / Interest / Late Fee split on debt_payments
+                db.execSQL("ALTER TABLE `debt_payments` ADD COLUMN `principalPaid` REAL")
+                db.execSQL("ALTER TABLE `debt_payments` ADD COLUMN `interestPaid` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `debt_payments` ADD COLUMN `lateFeePaid` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `debt_payments` ADD COLUMN `paidOnBehalfOfBorrower` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         val DEFAULT_FAMILY_MEMBER_SEEDS: List<Pair<String, String>> = listOf(
             "Myself" to "Myself",
             "Father" to "Father",
@@ -304,7 +333,8 @@ abstract class PocketDatabase : RoomDatabase() {
                         MIGRATION_6_7,
                         MIGRATION_7_8,
                         MIGRATION_8_9,
-                        MIGRATION_9_10
+                        MIGRATION_9_10,
+                        MIGRATION_10_11
                     )
                     .fallbackToDestructiveMigration()
                     .build()

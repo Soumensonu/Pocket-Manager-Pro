@@ -658,6 +658,7 @@ fun PocketInput(
     keyboardType: KeyboardType = KeyboardType.Text,
     capitalization: KeyboardCapitalization = KeyboardCapitalization.Sentences,
     leadingText: String? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
     autoCapitalize: Boolean = true,
     imeAction: ImeAction = ImeAction.Default,
     onImeAction: (() -> Unit)? = null
@@ -715,6 +716,7 @@ fun PocketInput(
                 )
             }
         } else null,
+        trailingIcon = trailingIcon,
         singleLine = singleLine,
         keyboardOptions = KeyboardOptions(
             keyboardType = keyboardType,

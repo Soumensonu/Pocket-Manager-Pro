@@ -173,7 +173,8 @@ data class SmsWizardWorkspaceContext(
     val accounts: List<AccountEntity>,
     val categories: List<CategoryNode>,
     val allCategoriesFlat: List<CategoryEntity>,
-    val activeMembers: List<FamilyMemberEntity>
+    val activeMembers: List<FamilyMemberEntity>,
+    val activeDebts: List<DebtDetail> = emptyList()
 )
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -1353,14 +1354,22 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         institution: String,
         openingBalance: Double,
         color: String,
-        icon: String
+        icon: String,
+        creditLimit: Double = 0.0,
+        statementDate: Int? = null,
+        dueDate: Int? = null
     ) {
         if (name.isBlank()) {
             showToast("Enter the account name", ToastKind.ERROR)
             return
         }
+        val isCard = type.equals("card", ignoreCase = true)
+        val cleanLimit = if (isCard) maxOf(0.0, creditLimit) else 0.0
+        val cleanStmtDay = if (isCard) statementDate?.takeIf { it in 1..31 } else null
+        val cleanDueDay = if (isCard) dueDate?.takeIf { it in 1..31 } else null
         viewModelScope.launch {
             if (editId != null) {
+                val existing = dao.getAccountsList().find { it.id == editId }
                 dao.updateAccount(
                     AccountEntity(
                         id = editId,
@@ -1369,7 +1378,12 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         institution = institution.trim().ifBlank { null }?.let { capFirst(it) },
                         openingBalance = openingBalance,
                         color = color,
-                        icon = icon
+                        icon = icon,
+                        isArchived = existing?.isArchived ?: false,
+                        createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                        creditLimit = cleanLimit,
+                        statementDate = cleanStmtDay,
+                        dueDate = cleanDueDay
                     )
                 )
                 showToast("Account updated")
@@ -1381,11 +1395,157 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         institution = institution.trim().ifBlank { null }?.let { capFirst(it) },
                         openingBalance = openingBalance,
                         color = color,
-                        icon = icon
+                        icon = icon,
+                        creditLimit = cleanLimit,
+                        statementDate = cleanStmtDay,
+                        dueDate = cleanDueDay
                     )
                 )
-                showToast("New account added")
+                showToast(if (isCard) "Credit card added" else "New account added")
             }
+        }
+    }
+
+    private suspend fun ensureExpenseCategoryId(
+        targetDao: PocketDao,
+        preferredNames: List<String>,
+        createName: String,
+        colorHex: String = "#334155",
+        iconName: String = "receipt"
+    ): Int {
+        val cats = targetDao.getCategoriesList()
+        val match = cats.firstOrNull { cat ->
+            cat.kind.equals("expense", true) &&
+                preferredNames.any { p -> cat.name.equals(p, ignoreCase = true) }
+        }
+        if (match != null) return match.id
+        val parent = cats.firstOrNull {
+            it.kind.equals("expense", true) && it.parentId == null &&
+                (it.name.contains("EMI", true) || it.name.contains("Tax", true) || it.name.contains("Other", true))
+        }
+        return targetDao.insertCategory(
+            CategoryEntity(
+                name = createName,
+                kind = "expense",
+                parentId = parent?.id,
+                color = colorHex,
+                icon = iconName
+            )
+        ).toInt()
+    }
+
+    private suspend fun recordFeeEntryInternal(
+        targetDao: PocketDao,
+        feeAmountPaise: Long,
+        feeBearer: String, // "self" or "recoverable"
+        accountId: Int,
+        date: String,
+        feePartyName: String,
+        feePersonId: Int?,
+        reasonLabel: String,
+        feeKind: String = "card_fee",
+        linkedDebtId: Int? = null
+    ) {
+        if (feeAmountPaise <= 0L) return
+        val feeAmt = feeAmountPaise / 100.0
+        if (feeBearer == "recoverable") {
+            val cleanParty = capFirst(feePartyName).ifBlank { "Recoverable Fee" }
+            targetDao.insertDebt(
+                DebtEntity(
+                    partyName = cleanParty,
+                    personId = feePersonId,
+                    kind = "receivable",
+                    amount = feeAmt,
+                    accountId = accountId,
+                    reason = "Recoverable fee · $reasonLabel",
+                    status = "open",
+                    alertEnabled = false,
+                    affectAccountBalance = true,
+                    linkedDebtId = linkedDebtId
+                )
+            )
+        } else {
+            val catId = ensureExpenseCategoryId(
+                targetDao = targetDao,
+                preferredNames = listOf("Bank Charges & Tax", "Bank Charges & Fees", "Bank Charges"),
+                createName = "Bank Charges & Fees",
+                colorHex = "#334155",
+                iconName = "receipt"
+            )
+            targetDao.insertTransaction(
+                TransactionEntity(
+                    type = "expense",
+                    amount = feeAmt,
+                    accountId = accountId,
+                    categoryId = catId,
+                    personId = feePersonId,
+                    party = feePartyName.trim().ifBlank { null }?.let { capFirst(it) },
+                    note = "Processing / Convenience Fee · $reasonLabel",
+                    date = date,
+                    feeAmount = feeAmt,
+                    feeBearer = "self",
+                    feeKind = feeKind,
+                    linkedDebtId = linkedDebtId
+                )
+            )
+        }
+    }
+
+    fun payCreditCardBill(
+        cardAccountId: Int,
+        fromAccountId: Int,
+        amount: Double,
+        date: String = FormatUtils.todayStr(),
+        feeAmount: Double = 0.0,
+        feeBearer: String = "self",
+        feePartyName: String = "",
+        note: String = "",
+        onSuccess: () -> Unit = {}
+    ) {
+        val amtPaise = MemberExpenseReportEngine.toMinorUnits(amount)
+        val feePaise = MemberExpenseReportEngine.toMinorUnits(feeAmount)
+        if (amtPaise <= 0L) {
+            showToast("Enter a valid bill payment amount", ToastKind.ERROR)
+            return
+        }
+        if (fromAccountId <= 0 || fromAccountId == cardAccountId) {
+            showToast("Select a different bank/source account", ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            val cleanDate = date.ifBlank { FormatUtils.todayStr() }
+            val cardName = dao.getAccountsList().find { it.id == cardAccountId }?.name ?: "Credit Card"
+            val cleanNote = note.trim().ifBlank { "Credit card bill payment · $cardName" }
+            dao.insertTransaction(
+                TransactionEntity(
+                    type = "transfer",
+                    amount = amtPaise / 100.0,
+                    accountId = fromAccountId,
+                    toAccountId = cardAccountId,
+                    party = cardName,
+                    note = cleanNote,
+                    date = cleanDate,
+                    feeAmount = if (feePaise > 0L) feePaise / 100.0 else 0.0,
+                    feeBearer = if (feePaise > 0L) feeBearer else null,
+                    feeKind = "card_bill_payment"
+                )
+            )
+            if (feePaise > 0L) {
+                recordFeeEntryInternal(
+                    targetDao = dao,
+                    feeAmountPaise = feePaise,
+                    feeBearer = feeBearer,
+                    accountId = fromAccountId,
+                    date = cleanDate,
+                    feePartyName = feePartyName.ifBlank { cardName },
+                    feePersonId = null,
+                    reasonLabel = "$cardName bill payment",
+                    feeKind = "card_fee"
+                )
+            }
+            PocketWidgetUpdater.refreshAllWidgets(getApplication())
+            showToast("${MemberExpenseReportEngine.formatMinorUnits(amtPaise)} card bill paid (recorded as transfer)")
+            onSuccess()
         }
     }
 
@@ -1496,12 +1656,16 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         splitPaidByParticipantId: Int? = null,
         splitAffectAccountBalance: Boolean = true,
         beneficiaryMemberId: Int? = null,
+        feeAmount: Double = 0.0,
+        feeBearer: String = "self",
+        feePartyName: String = "",
         onSuccess: () -> Unit = {}
     ) {
         if (amount <= 0) {
             showToast("Enter a valid amount", ToastKind.ERROR)
             return
         }
+        val feePaise = MemberExpenseReportEngine.toMinorUnits(feeAmount)
         val isSplitExpense = type == "expense" && splitGroupId != null && splitGroupId > 0
         val splitGroup = if (isSplitExpense) uiState.value.groups.find { it.id == splitGroupId } else null
         val chosenSplitPayer = if (isSplitExpense) {
@@ -1554,10 +1718,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 showToast(toastMsg)
             } else {
                 val txAccountId = accountId ?: return@launch
+                val txAmtPaise = MemberExpenseReportEngine.toMinorUnits(amount)
                 dao.insertTransaction(
                     TransactionEntity(
                         type = type,
-                        amount = amount,
+                        amount = txAmtPaise / 100.0,
                         accountId = txAccountId,
                         toAccountId = if (type == "transfer") toAccountId else null,
                         categoryId = categoryId,
@@ -1565,9 +1730,28 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         party = cleanParty,
                         note = cleanNote,
                         date = cleanDate,
-                        beneficiaryMemberId = if (type == "expense") beneficiaryMemberId else null
+                        beneficiaryMemberId = if (type == "expense") beneficiaryMemberId else null,
+                        feeAmount = if (feePaise > 0L) feePaise / 100.0 else 0.0,
+                        feeBearer = if (feePaise > 0L) feeBearer else null
                     )
                 )
+
+                if (feePaise > 0L) {
+                    val effectiveFeeParty = feePartyName.trim()
+                        .ifBlank { cleanParty ?: "" }
+                        .ifBlank { "Recoverable Fee" }
+                    recordFeeEntryInternal(
+                        targetDao = dao,
+                        feeAmountPaise = feePaise,
+                        feeBearer = feeBearer,
+                        accountId = txAccountId,
+                        date = cleanDate,
+                        feePartyName = effectiveFeeParty,
+                        feePersonId = personId,
+                        reasonLabel = cleanParty ?: cleanNote ?: type.replaceFirstChar { it.uppercase() },
+                        feeKind = "card_fee"
+                    )
+                }
 
                 // Check if this expense pushes any active budget over 80% or 100%
                 if (type == "expense") {
@@ -1581,6 +1765,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     showToast(msg)
                 }
             }
+            PocketWidgetUpdater.refreshAllWidgets(getApplication())
             onSuccess()
         }
     }
@@ -1724,19 +1909,33 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 } else {
                     PocketDatabase.seedDefaultFamilyMembersIfEmpty(targetDao, targetProfile.id)
                 }
-                val accounts = targetDao.getAccountsList()
-                val cats = targetDao.getCategoriesList()
-                val members = targetDao.getFamilyMembersList().filter { it.isActive }
-                _smsWizardContext.value = SmsWizardWorkspaceContext(
-                    profile = targetProfile,
-                    accounts = accounts,
-                    categories = FinanceEngine.buildCategoryTree(cats),
-                    allCategoriesFlat = cats,
-                    activeMembers = members
-                )
+                _smsWizardContext.value = buildSmsWizardContext(targetProfile, targetDao)
             } catch (_: Exception) {
             }
         }
+    }
+
+    private suspend fun buildSmsWizardContext(
+        targetProfile: ProfileMetadata,
+        targetDao: PocketDao
+    ): SmsWizardWorkspaceContext {
+        val accounts = targetDao.getAccountsList()
+        val cats = targetDao.getCategoriesList()
+        val members = targetDao.getFamilyMembersList().filter { it.isActive }
+        val debts = FinanceEngine.computeDebts(
+            debts = targetDao.getDebtsList(),
+            pays = targetDao.getDebtPaymentsList(),
+            logs = targetDao.getSmsLogsList(),
+            accts = accounts
+        ).filter { MemberExpenseReportEngine.toMinorUnits(it.remaining) > 0L }
+        return SmsWizardWorkspaceContext(
+            profile = targetProfile,
+            accounts = accounts,
+            categories = FinanceEngine.buildCategoryTree(cats),
+            allCategoriesFlat = cats,
+            activeMembers = members,
+            activeDebts = debts
+        )
     }
 
     fun addMemberForSmsWizardWorkspace(
@@ -1764,16 +1963,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     createdAt = System.currentTimeMillis()
                 )
             ).toInt()
-            val accounts = targetDao.getAccountsList()
-            val cats = targetDao.getCategoriesList()
-            val members = targetDao.getFamilyMembersList().filter { it.isActive }
-            _smsWizardContext.value = SmsWizardWorkspaceContext(
-                profile = targetProfile,
-                accounts = accounts,
-                categories = FinanceEngine.buildCategoryTree(cats),
-                allCategoriesFlat = cats,
-                activeMembers = members
-            )
+            _smsWizardContext.value = buildSmsWizardContext(targetProfile, targetDao)
             withContext(Dispatchers.Main) {
                 showToast("$cleanName added to ${targetProfile.name}")
                 onCreated?.invoke(newId)
@@ -1822,16 +2012,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     )
                 ).toInt()
             }
-            val accounts = targetDao.getAccountsList()
-            val cats = targetDao.getCategoriesList()
-            val members = targetDao.getFamilyMembersList().filter { it.isActive }
-            _smsWizardContext.value = SmsWizardWorkspaceContext(
-                profile = targetProfile,
-                accounts = accounts,
-                categories = FinanceEngine.buildCategoryTree(cats),
-                allCategoriesFlat = cats,
-                activeMembers = members
-            )
+            _smsWizardContext.value = buildSmsWizardContext(targetProfile, targetDao)
             withContext(Dispatchers.Main) {
                 val toastText = if (duplicate != null) {
                     "Selected existing category '${duplicate.name}'"
@@ -1854,9 +2035,13 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         categoryId: Int?,
         beneficiaryMemberId: Int?,
         note: String,
-        date: String = detected.date
+        date: String = detected.date,
+        feeAmount: Double = 0.0,
+        feeBearer: String = "self",
+        feePartyName: String = ""
     ) {
         val amountPaise = MemberExpenseReportEngine.toMinorUnits(detected.amount)
+        val feePaise = MemberExpenseReportEngine.toMinorUnits(feeAmount)
         if (amountPaise <= 0L) {
             showToast("Invalid SMS transaction amount", ToastKind.ERROR)
             return
@@ -1882,9 +2067,24 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         party = detected.partyOrMerchant.ifBlank { detected.senderOrApp },
                         note = cleanNote,
                         date = cleanDate,
-                        beneficiaryMemberId = if (cleanType == "expense") beneficiaryMemberId else null
+                        beneficiaryMemberId = if (cleanType == "expense") beneficiaryMemberId else null,
+                        feeAmount = if (feePaise > 0L) feePaise / 100.0 else 0.0,
+                        feeBearer = if (feePaise > 0L) feeBearer else null
                     )
                 )
+                if (feePaise > 0L) {
+                    recordFeeEntryInternal(
+                        targetDao = targetDao,
+                        feeAmountPaise = feePaise,
+                        feeBearer = feeBearer,
+                        accountId = accountId,
+                        date = cleanDate,
+                        feePartyName = feePartyName.ifBlank { detected.partyOrMerchant },
+                        feePersonId = null,
+                        reasonLabel = cleanNote,
+                        feeKind = "card_fee"
+                    )
+                }
                 // Remove from active queue permanently without duplicating
                 dao.updateDetectedPayment(detected.copy(isImported = true))
                 PocketWidgetUpdater.refreshAllWidgets(getApplication())
@@ -1904,6 +2104,171 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     showToast("Failed to save SMS transaction: ${e.localizedMessage ?: "Error"}", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
+    fun processPendingSmsAsDebt(
+        detected: DetectedPaymentEntity,
+        targetProfileId: String,
+        debtAction: String, // "new_receivable", "new_payable", "repay_existing"
+        accountId: Int,
+        existingDebtId: Int?,
+        partyName: String,
+        phone: String,
+        reason: String,
+        dueDate: String?,
+        date: String = detected.date
+    ) {
+        val amountPaise = MemberExpenseReportEngine.toMinorUnits(detected.amount)
+        if (amountPaise <= 0L) {
+            showToast("Invalid SMS transaction amount", ToastKind.ERROR)
+            return
+        }
+        val exactAmount = amountPaise / 100.0
+        val targetProfile = profileManager.getProfiles().find { it.id == targetProfileId }
+            ?: _activeProfile.value
+        val cleanDate = date.trim().ifBlank { FormatUtils.todayStr() }
+        val cleanReason = reason.trim().ifBlank { null }?.let { capFirst(it) }
+        val cleanPhone = phone.trim().ifBlank { null }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val targetDao = PocketDatabase.getDatabase(getApplication(), targetProfile.dbName).pocketDao()
+                val formattedAmt = MemberExpenseReportEngine.formatMinorUnits(amountPaise)
+                val toastMsg: String
+
+                if (debtAction == "repay_existing" && existingDebtId != null) {
+                    val debt = targetDao.getDebtById(existingDebtId)
+                        ?: throw IllegalStateException("Selected open debt was not found")
+                    targetDao.insertDebtPayment(
+                        DebtPaymentEntity(
+                            debtId = debt.id,
+                            amount = exactAmount,
+                            method = "bank",
+                            accountId = accountId,
+                            date = cleanDate,
+                            note = cleanReason ?: "SMS payment · ${detected.senderOrApp}"
+                        )
+                    )
+                    val totalPaidPaise = targetDao.getPaymentsByDebt(debt.id)
+                        .sumOf { MemberExpenseReportEngine.toMinorUnits(it.amount) }
+                    val debtTotalPaise = MemberExpenseReportEngine.toMinorUnits(debt.amount)
+                    val newStatus = when {
+                        totalPaidPaise >= debtTotalPaise -> "paid"
+                        totalPaidPaise > 0L -> "partial"
+                        else -> "open"
+                    }
+                    if (debt.status != newStatus) {
+                        targetDao.updateDebt(debt.copy(status = newStatus))
+                    }
+                    toastMsg = "Recorded $formattedAmt repayment for ${debt.partyName}!"
+                } else {
+                    val cleanParty = capFirst(partyName.trim().ifBlank {
+                        detected.partyOrMerchant.ifBlank { "Contact" }
+                    })
+                    val kind = if (debtAction == "new_payable") "payable" else "receivable"
+                    val cleanDue = dueDate?.trim()?.takeIf { it.isNotBlank() }
+                    targetDao.insertDebt(
+                        DebtEntity(
+                            partyName = cleanParty,
+                            personId = null,
+                            phone = cleanPhone,
+                            kind = kind,
+                            amount = exactAmount,
+                            accountId = accountId,
+                            reason = cleanReason ?: "From SMS · ${detected.senderOrApp}",
+                            dueDate = cleanDue,
+                            status = "open",
+                            alertEnabled = true,
+                            alertDaysBefore = 3,
+                            affectAccountBalance = true
+                        )
+                    )
+                    val kindLabel = if (kind == "payable") "payable debt" else "receivable"
+                    toastMsg = "Saved $formattedAmt $kindLabel ($cleanParty) to Debts & Dues!"
+                }
+
+                dao.updateDetectedPayment(detected.copy(isImported = true))
+                PocketWidgetUpdater.refreshAllWidgets(getApplication())
+                if (targetProfile.id == _activeProfile.value.id) {
+                    onLocalDatabaseMutated(targetProfile.id)
+                } else {
+                    DriveSyncPrefs.setLocalLastModified(getApplication(), targetProfile.id, System.currentTimeMillis())
+                }
+                withContext(Dispatchers.Main) {
+                    _processingSmsPayment.value = null
+                    _smsWizardContext.value = null
+                    showToast(toastMsg, ToastKind.SUCCESS)
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    showToast("Failed to save debt entry: ${e.localizedMessage ?: "Error"}", ToastKind.ERROR)
+                }
+            }
+        }
+    }
+
+    fun processPendingSmsAsTransfer(
+        detected: DetectedPaymentEntity,
+        targetProfileId: String,
+        fromAccountId: Int,
+        toAccountId: Int,
+        note: String,
+        date: String = detected.date
+    ) {
+        val amountPaise = MemberExpenseReportEngine.toMinorUnits(detected.amount)
+        if (amountPaise <= 0L) {
+            showToast("Invalid SMS transaction amount", ToastKind.ERROR)
+            return
+        }
+        if (fromAccountId == toAccountId) {
+            showToast("From Account and To Account must be different", ToastKind.ERROR)
+            return
+        }
+        val exactAmount = amountPaise / 100.0
+        val targetProfile = profileManager.getProfiles().find { it.id == targetProfileId }
+            ?: _activeProfile.value
+        val cleanDate = date.trim().ifBlank { FormatUtils.todayStr() }
+        val cleanNote = note.trim().ifBlank {
+            "Self transfer · ${detected.senderOrApp}"
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val targetDao = PocketDatabase.getDatabase(getApplication(), targetProfile.dbName).pocketDao()
+                targetDao.insertTransaction(
+                    TransactionEntity(
+                        type = "transfer",
+                        amount = exactAmount,
+                        accountId = fromAccountId,
+                        toAccountId = toAccountId,
+                        categoryId = null,
+                        party = detected.partyOrMerchant.ifBlank { "Self Transfer" },
+                        note = cleanNote,
+                        date = cleanDate,
+                        beneficiaryMemberId = null
+                    )
+                )
+                dao.updateDetectedPayment(detected.copy(isImported = true))
+                PocketWidgetUpdater.refreshAllWidgets(getApplication())
+                if (targetProfile.id == _activeProfile.value.id) {
+                    onLocalDatabaseMutated(targetProfile.id)
+                } else {
+                    DriveSyncPrefs.setLocalLastModified(getApplication(), targetProfile.id, System.currentTimeMillis())
+                }
+                withContext(Dispatchers.Main) {
+                    _processingSmsPayment.value = null
+                    _smsWizardContext.value = null
+                    showToast(
+                        "Saved ${MemberExpenseReportEngine.formatMinorUnits(amountPaise)} self transfer to ${targetProfile.name}!",
+                        ToastKind.SUCCESS
+                    )
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    showToast("Failed to save transfer: ${e.localizedMessage ?: "Error"}", ToastKind.ERROR)
                 }
             }
         }
@@ -2489,10 +2854,24 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private suspend fun recalculateDebtStatus(debtId: Int) {
         val debt = dao.getDebtById(debtId) ?: return
         val payments = dao.getPaymentsByDebt(debtId)
-        val totalPaid = FinanceEngine.round2(payments.sumOf { it.amount })
+        val principalPaidPaise = payments.sumOf { p ->
+            if (p.principalPaid != null) MemberExpenseReportEngine.toMinorUnits(p.principalPaid)
+            else MemberExpenseReportEngine.toMinorUnits(p.amount)
+        }
+        var extraRecoverablePaise = 0L
+        if (debt.kind == "receivable" && debt.linkedDebtId != null) {
+            val linkedPays = dao.getPaymentsByDebt(debt.linkedDebtId)
+            for (lp in linkedPays) {
+                if (lp.paidOnBehalfOfBorrower) {
+                    extraRecoverablePaise += MemberExpenseReportEngine.toMinorUnits(lp.interestPaid) +
+                        MemberExpenseReportEngine.toMinorUnits(lp.lateFeePaid)
+                }
+            }
+        }
+        val effectiveDuePaise = MemberExpenseReportEngine.toMinorUnits(debt.amount) + extraRecoverablePaise
         val newStatus = when {
-            debt.amount > 0 && totalPaid >= debt.amount -> "paid"
-            totalPaid > 0.0 -> "partial"
+            effectiveDuePaise > 0L && principalPaidPaise >= effectiveDuePaise -> "paid"
+            principalPaidPaise > 0L -> "partial"
             else -> "open"
         }
         if (debt.status != newStatus) {
@@ -2512,13 +2891,27 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         alertEnabled: Boolean,
         alertDaysBefore: Int,
         accountId: Int? = null,
-        affectAccountBalance: Boolean = true
+        affectAccountBalance: Boolean = true,
+        hasInterest: Boolean = false,
+        lenderType: String? = null,
+        interestRate: Double = 0.0,
+        ratePeriod: String = "yearly",
+        interestMethod: String = "reducing",
+        durationMonths: Int? = null,
+        isMediatorLoan: Boolean = false,
+        linkedDebtId: Int? = null,
+        borrowerName: String = "",
+        borrowerPhone: String = "",
+        createLinkedBorrowerLoan: Boolean = false
     ) {
         if (partyName.isBlank() || amount <= 0) {
             showToast("Enter a party name and amount", ToastKind.ERROR)
             return
         }
+        val amtPaise = MemberExpenseReportEngine.toMinorUnits(amount)
+        val cleanAmt = amtPaise / 100.0
         val effectiveAccountId = if (affectAccountBalance) accountId else null
+        val cleanBorrower = borrowerName.trim().ifBlank { null }?.let { capFirst(it) }
         viewModelScope.launch {
             if (editId != null) {
                 val existing = dao.getDebtById(editId)
@@ -2529,7 +2922,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         personId = personId,
                         phone = phone.trim().ifBlank { null },
                         kind = kind,
-                        amount = amount,
+                        amount = cleanAmt,
                         accountId = effectiveAccountId,
                         reason = reason.trim().ifBlank { null }?.let { capFirst(it) },
                         dueDate = dueDate?.takeIf { it.isNotBlank() },
@@ -2537,36 +2930,95 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         alertEnabled = alertEnabled,
                         alertDaysBefore = alertDaysBefore,
                         createdAt = existing?.createdAt ?: System.currentTimeMillis(),
-                        affectAccountBalance = affectAccountBalance
+                        affectAccountBalance = affectAccountBalance,
+                        hasInterest = hasInterest,
+                        lenderType = if (hasInterest) lenderType else null,
+                        interestRate = if (hasInterest) maxOf(0.0, interestRate) else 0.0,
+                        ratePeriod = ratePeriod,
+                        interestMethod = interestMethod,
+                        durationMonths = if (hasInterest) durationMonths?.takeIf { it > 0 } else null,
+                        isMediatorLoan = isMediatorLoan,
+                        linkedDebtId = linkedDebtId ?: existing?.linkedDebtId,
+                        borrowerName = cleanBorrower ?: existing?.borrowerName
                     )
                 )
                 recalculateDebtStatus(editId)
                 showToast("Record updated")
             } else {
-                dao.insertDebt(
+                val insertedId = dao.insertDebt(
                     DebtEntity(
                         partyName = capFirst(partyName),
                         personId = personId,
                         phone = phone.trim().ifBlank { null },
                         kind = kind,
-                        amount = amount,
+                        amount = cleanAmt,
                         accountId = effectiveAccountId,
                         reason = reason.trim().ifBlank { null }?.let { capFirst(it) },
                         dueDate = dueDate?.takeIf { it.isNotBlank() },
                         status = "open",
                         alertEnabled = alertEnabled,
                         alertDaysBefore = alertDaysBefore,
-                        affectAccountBalance = affectAccountBalance
+                        affectAccountBalance = affectAccountBalance,
+                        hasInterest = hasInterest,
+                        lenderType = if (hasInterest) lenderType else null,
+                        interestRate = if (hasInterest) maxOf(0.0, interestRate) else 0.0,
+                        ratePeriod = ratePeriod,
+                        interestMethod = interestMethod,
+                        durationMonths = if (hasInterest) durationMonths?.takeIf { it > 0 } else null,
+                        isMediatorLoan = isMediatorLoan,
+                        linkedDebtId = linkedDebtId,
+                        borrowerName = cleanBorrower
                     )
-                )
-                showToast(
-                    if (affectAccountBalance && effectiveAccountId != null) {
-                        "New debt / receivable added & account updated"
-                    } else {
-                        "New debt / receivable added (ledger only)"
+                ).toInt()
+
+                if (isMediatorLoan && kind == "payable" && createLinkedBorrowerLoan && cleanBorrower != null) {
+                    val borrowerDebtId = dao.insertDebt(
+                        DebtEntity(
+                            partyName = cleanBorrower,
+                            phone = borrowerPhone.trim().ifBlank { null },
+                            kind = "receivable",
+                            amount = cleanAmt,
+                            accountId = null,
+                            reason = "Pass-through loan from ${capFirst(partyName)}" +
+                                reason.trim().takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
+                            dueDate = dueDate?.takeIf { it.isNotBlank() },
+                            status = "open",
+                            alertEnabled = alertEnabled,
+                            alertDaysBefore = alertDaysBefore,
+                            affectAccountBalance = false,
+                            hasInterest = hasInterest,
+                            lenderType = lenderType,
+                            interestRate = if (hasInterest) maxOf(0.0, interestRate) else 0.0,
+                            ratePeriod = ratePeriod,
+                            interestMethod = interestMethod,
+                            durationMonths = if (hasInterest) durationMonths?.takeIf { it > 0 } else null,
+                            isMediatorLoan = true,
+                            linkedDebtId = insertedId,
+                            borrowerName = cleanBorrower
+                        )
+                    ).toInt()
+                    val parentDebt = dao.getDebtById(insertedId)
+                    if (parentDebt != null) {
+                        dao.updateDebt(parentDebt.copy(linkedDebtId = borrowerDebtId))
                     }
-                )
+                    showToast("Mediator loan linked: ${capFirst(partyName)} (Payable) ↔ $cleanBorrower (Receivable)")
+                } else {
+                    if (linkedDebtId != null) {
+                        val other = dao.getDebtById(linkedDebtId)
+                        if (other != null && other.linkedDebtId == null) {
+                            dao.updateDebt(other.copy(linkedDebtId = insertedId, isMediatorLoan = true))
+                        }
+                    }
+                    showToast(
+                        if (affectAccountBalance && effectiveAccountId != null) {
+                            "New debt / receivable added & account updated"
+                        } else {
+                            "New debt / receivable added (ledger only)"
+                        }
+                    )
+                }
             }
+            PocketWidgetUpdater.refreshAllWidgets(getApplication())
         }
     }
 
@@ -2583,32 +3035,124 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         method: String,
         accountId: Int?,
         date: String,
-        note: String = ""
+        note: String = "",
+        principalPaid: Double? = null,
+        interestPaid: Double = 0.0,
+        lateFeePaid: Double = 0.0,
+        paidOnBehalfOfBorrower: Boolean = false
     ) {
-        if (amount <= 0) {
-            showToast("Enter the payment amount", ToastKind.ERROR)
+        val principalPaise = if (principalPaid != null) {
+            MemberExpenseReportEngine.toMinorUnits(principalPaid)
+        } else {
+            MemberExpenseReportEngine.toMinorUnits(amount)
+        }
+        val interestPaise = MemberExpenseReportEngine.toMinorUnits(interestPaid)
+        val lateFeePaise = MemberExpenseReportEngine.toMinorUnits(lateFeePaid)
+        val totalCashPaise = principalPaise + interestPaise + lateFeePaise
+        if (totalCashPaise <= 0L) {
+            showToast("Enter a principal, interest, or late fee amount", ToastKind.ERROR)
             return
         }
         viewModelScope.launch {
+            val debt = dao.getDebtById(debtId) ?: return@launch
+            val cleanDate = date.ifBlank { FormatUtils.todayStr() }
+            val cleanNote = note.trim().ifBlank { null }?.let { capFirst(it) }
+
+            val isOnBehalf = paidOnBehalfOfBorrower && debt.kind == "payable"
+            // Exact double-entry rule:
+            // - On behalf of borrower (mediator loan): bank decreases by totalCashPaise inside debt_payments,
+            //   NO expense logged (Expense = ₹0), and linked borrower receivable absorbs interest + lateFee.
+            // - Normal loan: debt_payments stores ONLY principalPaise so account isn't double-deducted when
+            //   interest/lateFee are auto-logged as Loan Interest / Late Fee expense transactions!
+            val debtPayAmountStored = if (isOnBehalf) totalCashPaise / 100.0 else principalPaise / 100.0
+
             dao.insertDebtPayment(
                 DebtPaymentEntity(
                     debtId = debtId,
-                    amount = amount,
+                    amount = debtPayAmountStored,
                     method = method,
                     accountId = accountId,
-                    date = date.ifBlank { FormatUtils.todayStr() },
-                    note = note.trim().ifBlank { null }?.let { capFirst(it) }
+                    date = cleanDate,
+                    note = cleanNote,
+                    principalPaid = principalPaise / 100.0,
+                    interestPaid = interestPaise / 100.0,
+                    lateFeePaid = lateFeePaise / 100.0,
+                    paidOnBehalfOfBorrower = isOnBehalf
                 )
             )
+
+            if (!isOnBehalf && debt.kind == "payable" && accountId != null && accountId > 0) {
+                if (interestPaise > 0L) {
+                    val intCatId = ensureExpenseCategoryId(
+                        targetDao = dao,
+                        preferredNames = listOf("Loan Interest", "Interest Paid"),
+                        createName = "Loan Interest",
+                        colorHex = "#b45309",
+                        iconName = "percent"
+                    )
+                    dao.insertTransaction(
+                        TransactionEntity(
+                            type = "expense",
+                            amount = interestPaise / 100.0,
+                            accountId = accountId,
+                            categoryId = intCatId,
+                            personId = debt.personId,
+                            party = debt.partyName,
+                            note = "Loan Interest · ${debt.partyName}" + (cleanNote?.let { " · $it" } ?: ""),
+                            date = cleanDate,
+                            feeKind = "loan_interest",
+                            linkedDebtId = debtId
+                        )
+                    )
+                }
+                if (lateFeePaise > 0L) {
+                    val feeCatId = ensureExpenseCategoryId(
+                        targetDao = dao,
+                        preferredNames = listOf("Bank Charges & Tax", "Bank Charges & Fees", "Late Fees"),
+                        createName = "Bank Charges & Fees",
+                        colorHex = "#e2574c",
+                        iconName = "receipt"
+                    )
+                    dao.insertTransaction(
+                        TransactionEntity(
+                            type = "expense",
+                            amount = lateFeePaise / 100.0,
+                            accountId = accountId,
+                            categoryId = feeCatId,
+                            personId = debt.personId,
+                            party = debt.partyName,
+                            note = "Late Fee · ${debt.partyName}" + (cleanNote?.let { " · $it" } ?: ""),
+                            date = cleanDate,
+                            feeKind = "late_fee",
+                            linkedDebtId = debtId
+                        )
+                    )
+                }
+            }
+
             recalculateDebtStatus(debtId)
-            showToast("${FormatUtils.money(amount)} payment recorded")
+            debt.linkedDebtId?.let { recalculateDebtStatus(it) }
+            PocketWidgetUpdater.refreshAllWidgets(getApplication())
+
+            val toastMsg = when {
+                isOnBehalf -> "Paid ${MemberExpenseReportEngine.formatMinorUnits(totalCashPaise)} on behalf of ${debt.borrowerName ?: "borrower"} (Expense ₹0)"
+                interestPaise > 0L && principalPaise == 0L -> "Interest-only ${MemberExpenseReportEngine.formatMinorUnits(interestPaise)} logged as Loan Interest expense"
+                interestPaise > 0L -> "${MemberExpenseReportEngine.formatMinorUnits(principalPaise)} principal + ${MemberExpenseReportEngine.formatMinorUnits(interestPaise)} interest recorded"
+                else -> "${MemberExpenseReportEngine.formatMinorUnits(totalCashPaise)} payment recorded"
+            }
+            showToast(toastMsg)
         }
     }
 
     fun deleteDebtPayment(paymentId: Int, debtId: Int) {
         viewModelScope.launch {
+            val linkedId = dao.getDebtById(debtId)?.linkedDebtId
             dao.deleteDebtPayment(paymentId)
             recalculateDebtStatus(debtId)
+            if (linkedId != null) {
+                recalculateDebtStatus(linkedId)
+            }
+            PocketWidgetUpdater.refreshAllWidgets(getApplication())
             showToast("Payment deleted")
         }
     }
