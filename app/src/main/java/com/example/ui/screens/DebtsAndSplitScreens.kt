@@ -160,6 +160,10 @@ fun DebtsScreen(
     var payMethod by remember { mutableStateOf("cash") }
     var payAccountId by remember { mutableStateOf<Int?>(null) }
     var payDate by remember { mutableStateOf(FormatUtils.todayStr()) }
+    var forwardEnabled by remember { mutableStateOf(false) }
+    var forwardTargetAccountId by remember { mutableStateOf<Int?>(null) }
+    var forwardAmountText by remember { mutableStateOf("") }
+    var forwardAmountEdited by remember { mutableStateOf(false) }
 
     var smsFor by remember { mutableStateOf<DebtDetail?>(null) }
     var smsDraftOverride by remember { mutableStateOf<ReminderDraftContext?>(null) }
@@ -505,6 +509,10 @@ fun DebtsScreen(
                                     payMethod = "cash"
                                     payAccountId = d.accountId ?: state.accounts.firstOrNull()?.id
                                     payDate = FormatUtils.todayStr()
+                                    forwardEnabled = false
+                                    forwardTargetAccountId = null
+                                    forwardAmountText = ""
+                                    forwardAmountEdited = false
                                 }
                             )
                         }
@@ -1072,6 +1080,39 @@ fun DebtsScreen(
                     val principalDouble = principalPaiseInput / 100.0
                     val interestDouble = interestPaiseInput / 100.0
                     val lateFeeDouble = lateFeePaiseInput / 100.0
+                    val isReceivableCollection = target.kind == "receivable"
+                    var confirmedForwardTargetId: Int? = null
+                    var confirmedForwardAmountDouble: Double? = null
+                    if (isReceivableCollection && forwardEnabled) {
+                        val srcId = payAccountId
+                        if (srcId == null || srcId <= 0) {
+                            viewModel.showToast(context.getString(com.example.R.string.forward_debt_no_source_account), com.example.viewmodel.ToastKind.ERROR)
+                            return@PocketBtn
+                        }
+                        val eligibleTargets = state.accounts.filter {
+                            com.example.viewmodel.ForwardDebtToLoanHelper.isEligibleTarget(it, srcId)
+                        }
+                        if (eligibleTargets.isEmpty()) {
+                            viewModel.showToast(context.getString(com.example.R.string.forward_debt_no_eligible_accounts), com.example.viewmodel.ToastKind.ERROR)
+                            return@PocketBtn
+                        }
+                        val chosenTarget = eligibleTargets.find { it.id == forwardTargetAccountId }
+                        if (chosenTarget == null) {
+                            viewModel.showToast(context.getString(com.example.R.string.forward_debt_error_missing_target), com.example.viewmodel.ToastKind.ERROR)
+                            return@PocketBtn
+                        }
+                        if (chosenTarget.id == srcId) {
+                            viewModel.showToast(context.getString(com.example.R.string.forward_debt_error_self_transfer), com.example.viewmodel.ToastKind.ERROR)
+                            return@PocketBtn
+                        }
+                        val fwdPaise = MemberExpenseReportEngine.toMinorUnits(forwardAmountText.toDoubleOrNull() ?: 0.0)
+                        if (fwdPaise <= 0L || fwdPaise > totalCashOutPaiseInput) {
+                            viewModel.showToast(context.getString(com.example.R.string.forward_debt_error_invalid_amount), com.example.viewmodel.ToastKind.ERROR)
+                            return@PocketBtn
+                        }
+                        confirmedForwardTargetId = chosenTarget.id
+                        confirmedForwardAmountDouble = fwdPaise / 100.0
+                    }
                     val settlesFullBalance = target.remaining > 0.5 && principalDouble >= target.remaining - 0.5
                     val newSettledTotal = target.paid + principalDouble
                     val recordedDate = payDate
@@ -1085,7 +1126,9 @@ fun DebtsScreen(
                         principalPaid = principalDouble,
                         interestPaid = interestDouble,
                         lateFeePaid = lateFeeDouble,
-                        paidOnBehalfOfBorrower = isMediatorPayable && payOnBehalfOfBorrower
+                        paidOnBehalfOfBorrower = isMediatorPayable && payOnBehalfOfBorrower,
+                        forwardToAccountId = confirmedForwardTargetId,
+                        forwardAmount = confirmedForwardAmountDouble
                     )
                     payFor = null
                     if (settlesFullBalance) {
@@ -1243,9 +1286,56 @@ fun DebtsScreen(
         ) {
             PocketSelect(
                 value = payAccountId,
-                onValueChange = { payAccountId = it },
+                onValueChange = { newAccId ->
+                    payAccountId = newAccId
+                    if (forwardTargetAccountId == newAccId) {
+                        forwardTargetAccountId = null
+                    }
+                },
                 options = listOf(SelectOption<Int?>(null, "Without an account")) +
                     state.accounts.map { SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") }
+            )
+        }
+        if (payTarget?.kind == "receivable") {
+            LaunchedEffect(totalCashOutPaiseInput, forwardEnabled, forwardAmountEdited) {
+                if (forwardEnabled && !forwardAmountEdited) {
+                    forwardAmountText = when {
+                        totalCashOutPaiseInput <= 0L -> ""
+                        totalCashOutPaiseInput % 100L == 0L -> (totalCashOutPaiseInput / 100L).toString()
+                        else -> String.format(java.util.Locale.US, "%.2f", totalCashOutPaiseInput / 100.0)
+                    }
+                }
+            }
+            ForwardDebtToLoanSection(
+                enabled = forwardEnabled,
+                onToggle = { turnOn ->
+                    forwardEnabled = turnOn
+                    if (turnOn) {
+                        if (!forwardAmountEdited || forwardAmountText.isBlank()) {
+                            forwardAmountText = when {
+                                totalCashOutPaiseInput <= 0L -> ""
+                                totalCashOutPaiseInput % 100L == 0L -> (totalCashOutPaiseInput / 100L).toString()
+                                else -> String.format(java.util.Locale.US, "%.2f", totalCashOutPaiseInput / 100.0)
+                            }
+                            forwardAmountEdited = false
+                        }
+                        if (forwardTargetAccountId == null || forwardTargetAccountId == payAccountId) {
+                            forwardTargetAccountId = state.accounts.firstOrNull {
+                                com.example.viewmodel.ForwardDebtToLoanHelper.isEligibleTarget(it, payAccountId)
+                            }?.id
+                        }
+                    }
+                },
+                sourceAccountId = payAccountId,
+                allAccounts = state.accounts,
+                targetAccountId = forwardTargetAccountId,
+                onTargetAccountChange = { forwardTargetAccountId = it },
+                forwardAmountText = forwardAmountText,
+                onForwardAmountChange = {
+                    forwardAmountText = it
+                    forwardAmountEdited = true
+                },
+                collectedTotalPaise = totalCashOutPaiseInput
             )
         }
         PocketField(label = "Note (optional)") {

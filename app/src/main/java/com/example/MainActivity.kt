@@ -150,11 +150,13 @@ fun screenIcon(screen: AppScreen): ImageVector {
         AppScreen.RECURRING -> Icons.Default.Repeat
         AppScreen.BUDGETS -> Icons.Default.Speed
         AppScreen.GOALS -> Icons.Default.TrackChanges
+        AppScreen.INVESTMENTS -> Icons.Default.TrendingUp
         AppScreen.REMINDERS -> Icons.Default.Event
         AppScreen.CHECKLISTS -> Icons.Default.Checklist
         AppScreen.TASKS -> Icons.AutoMirrored.Filled.ListAlt
         AppScreen.NOTES -> Icons.Default.StickyNote2
         AppScreen.CATEGORIES -> Icons.Default.AccountTree
+        AppScreen.EXPENSE_TEMPLATES -> Icons.Default.ReceiptLong
         AppScreen.SETTINGS -> Icons.Default.Settings
     }
 }
@@ -377,11 +379,13 @@ fun PocketManagerShell(
                                         AppScreen.RECURRING -> RecurringScreen(state, viewModel)
                                         AppScreen.BUDGETS -> BudgetsScreen(state, viewModel)
                                         AppScreen.GOALS -> GoalsScreen(state, viewModel)
+                                        AppScreen.INVESTMENTS -> InvestmentsScreen(state, viewModel)
                                         AppScreen.REMINDERS -> RemindersScreen(state, viewModel)
                                         AppScreen.CHECKLISTS -> ChecklistsScreen(state, viewModel)
                                         AppScreen.TASKS -> TasksScreen(state, viewModel)
                                         AppScreen.NOTES -> NotesScreen(state, viewModel)
                                         AppScreen.CATEGORIES -> CategoriesScreen(state, viewModel)
+                                        AppScreen.EXPENSE_TEMPLATES -> ExpenseTemplatesScreen(state, viewModel)
                                         AppScreen.SETTINGS -> SettingsScreen(state, viewModel)
                                     }
                                 }

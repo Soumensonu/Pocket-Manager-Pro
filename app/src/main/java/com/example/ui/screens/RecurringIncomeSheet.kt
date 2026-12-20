@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.domain.CustomDropdownKeys
 import com.example.domain.FormatUtils
 import com.example.domain.InterestDepositEngine
@@ -102,6 +104,9 @@ fun RecurringIncomeFormSheet(
     var dueTime by remember(formKey) { mutableStateOf(editing?.dueTime ?: "09:00") }
     var accountId by remember(formKey) {
         mutableStateOf(editing?.accountId ?: state.accounts.firstOrNull()?.id)
+    }
+    var toAccountId by remember(formKey) {
+        mutableStateOf(editing?.entity?.toAccountId)
     }
     var categoryId by remember(formKey) { mutableStateOf(editing?.categoryId) }
     var totalInstallments by remember(formKey) {
@@ -531,6 +536,19 @@ fun RecurringIncomeFormSheet(
                 }
             }
             if (!isIncome) {
+                val noneLabel = stringResource(R.string.recurring_to_account_none)
+                val targetOptions = remember(state.accounts, accountId, noneLabel) {
+                    listOf(SelectOption<Int?>(null, noneLabel)) +
+                        state.accounts.filter { it.id != accountId }.map { SelectOption<Int?>(it.id, it.name) }
+                }
+                PocketField(label = stringResource(R.string.recurring_to_account_label)) {
+                    PocketSelect(
+                        value = toAccountId,
+                        onValueChange = { toAccountId = it },
+                        options = targetOptions,
+                        modifier = Modifier.testTag("recurring_to_account_select")
+                    )
+                }
                 PocketField(label = "EMI installments (optional)") {
                     PocketInput(
                         value = totalInstallments,
@@ -612,6 +630,7 @@ fun RecurringIncomeFormSheet(
                             interestRateBps = rateBps,
                             ratePeriod = ratePeriod,
                             autoPost = autoPost,
+                            toAccountId = if (isIncome) null else toAccountId,
                             onSaved = onDismiss
                         )
                     },

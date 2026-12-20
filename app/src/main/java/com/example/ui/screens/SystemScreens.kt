@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,6 +36,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
 import com.example.data.AppLockTimeout
 import com.example.data.FamilyMemberEntity
 import com.example.domain.AutoPaymentDetectorConfig
@@ -1403,6 +1405,23 @@ fun SettingsScreen(
                         size = BtnSize.SM,
                         variant = BtnVariant.NEUTRAL,
                         onClick = { viewModel.navigateTo(AppScreen.CATEGORIES) }
+                    )
+                }
+            )
+
+            HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+
+            // Expense Templates Row
+            SettingsRow(
+                title = stringResource(R.string.expense_tpl_settings_title),
+                sub = stringResource(R.string.expense_tpl_settings_sub),
+                right = {
+                    PocketBtn(
+                        text = stringResource(R.string.expense_tpl_settings_cta),
+                        size = BtnSize.SM,
+                        variant = BtnVariant.NEUTRAL,
+                        testTag = "settings_manage_expense_templates_button",
+                        onClick = { viewModel.navigateTo(AppScreen.EXPENSE_TEMPLATES) }
                     )
                 }
             )

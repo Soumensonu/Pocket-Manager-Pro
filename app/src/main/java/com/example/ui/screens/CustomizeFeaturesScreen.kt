@@ -50,6 +50,7 @@ private fun iconForFeatureFlag(key: FeatureFlagKey): ImageVector = when (key) {
     FeatureFlagKey.RECURRING_AND_DEPOSITS -> Icons.Default.EventRepeat
     FeatureFlagKey.CLIENT_PROJECTS -> Icons.Default.BusinessCenter
     FeatureFlagKey.NOTES_AND_CHECKLISTS -> Icons.Default.StickyNote2
+    FeatureFlagKey.INVESTMENTS -> Icons.Default.TrendingUp
 }
 
 @Composable

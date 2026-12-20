@@ -41,6 +41,7 @@ fun PocketManagerViewModel.saveRecurringIncomeOrDeposit(
     interestRateBps: Int,
     ratePeriod: String,
     autoPost: Boolean,
+    toAccountId: Int? = null,
     onSaved: () -> Unit = {}
 ) {
     val cleanName = name.trim()
@@ -95,7 +96,8 @@ fun PocketManagerViewModel.saveRecurringIncomeOrDeposit(
                     interestRateBps = if (effectiveHasInterest) interestRateBps else 0,
                     ratePeriod = if (effectiveHasInterest) cleanPeriod else "yearly",
                     autoPost = effectiveAutoPost,
-                    lastPostedPeriodKey = existing?.lastPostedPeriodKey
+                    lastPostedPeriodKey = existing?.lastPostedPeriodKey,
+                    toAccountId = if (effectiveDirection == "expense") toAccountId else null
                 )
             )
             showToast(if (effectiveDirection == "income") "Income schedule updated" else "Payment schedule updated")
@@ -123,7 +125,8 @@ fun PocketManagerViewModel.saveRecurringIncomeOrDeposit(
                     interestRateBps = if (effectiveHasInterest) interestRateBps else 0,
                     ratePeriod = if (effectiveHasInterest) cleanPeriod else "yearly",
                     autoPost = effectiveAutoPost,
-                    lastPostedPeriodKey = null
+                    lastPostedPeriodKey = null,
+                    toAccountId = if (effectiveDirection == "expense") toAccountId else null
                 )
             )
             showToast(

@@ -49,6 +49,11 @@ enum class FeatureFlagKey(
         prefKey = "notes_and_checklists",
         title = "Notes & Checklists",
         description = "Notes, Checklists, Link Note chips & checklist reports"
+    ),
+    INVESTMENTS(
+        prefKey = "investments",
+        title = "Investments & Valuations",
+        description = "Portfolio tracking, market checkpoints, SIP links & insights"
     )
 }
 
@@ -60,7 +65,8 @@ data class FeatureFlags(
     val goalsAndBudgets: Boolean = true,
     val recurringAndDeposits: Boolean = true,
     val clientProjects: Boolean = true,
-    val notesAndChecklists: Boolean = true
+    val notesAndChecklists: Boolean = true,
+    val investments: Boolean = true
 ) {
     fun isEnabled(key: FeatureFlagKey): Boolean = when (key) {
         FeatureFlagKey.SMART_SMS_GMAIL_READER -> smartSmsGmailReader
@@ -71,6 +77,7 @@ data class FeatureFlags(
         FeatureFlagKey.RECURRING_AND_DEPOSITS -> recurringAndDeposits
         FeatureFlagKey.CLIENT_PROJECTS -> clientProjects
         FeatureFlagKey.NOTES_AND_CHECKLISTS -> notesAndChecklists
+        FeatureFlagKey.INVESTMENTS -> investments
     }
 
     fun withFlag(key: FeatureFlagKey, enabled: Boolean): FeatureFlags = when (key) {
@@ -82,6 +89,7 @@ data class FeatureFlags(
         FeatureFlagKey.RECURRING_AND_DEPOSITS -> copy(recurringAndDeposits = enabled)
         FeatureFlagKey.CLIENT_PROJECTS -> copy(clientProjects = enabled)
         FeatureFlagKey.NOTES_AND_CHECKLISTS -> copy(notesAndChecklists = enabled)
+        FeatureFlagKey.INVESTMENTS -> copy(investments = enabled)
     }
 
     val enabledCount: Int
@@ -105,6 +113,7 @@ data class FeatureFlags(
         AppScreen.RECURRING -> recurringAndDeposits
         AppScreen.CLIENT_PROJECTS -> clientProjects
         AppScreen.NOTES, AppScreen.CHECKLISTS -> notesAndChecklists
+        AppScreen.INVESTMENTS -> investments
         else -> true
     }
 
@@ -154,7 +163,8 @@ class FeatureFlagsStore(context: Context) {
             goalsAndBudgets = prefs.getBoolean(scopedKey(profileId, FeatureFlagKey.GOALS_AND_BUDGETS), true),
             recurringAndDeposits = prefs.getBoolean(scopedKey(profileId, FeatureFlagKey.RECURRING_AND_DEPOSITS), true),
             clientProjects = prefs.getBoolean(scopedKey(profileId, FeatureFlagKey.CLIENT_PROJECTS), true),
-            notesAndChecklists = prefs.getBoolean(scopedKey(profileId, FeatureFlagKey.NOTES_AND_CHECKLISTS), true)
+            notesAndChecklists = prefs.getBoolean(scopedKey(profileId, FeatureFlagKey.NOTES_AND_CHECKLISTS), true),
+            investments = prefs.getBoolean(scopedKey(profileId, FeatureFlagKey.INVESTMENTS), true)
         )
     }
 

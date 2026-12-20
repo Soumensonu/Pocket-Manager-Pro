@@ -266,7 +266,8 @@ object ExportBackupManager {
 
     suspend fun exportBackupJson(
         dao: PocketDao,
-        clientProjectDao: ClientProjectDao? = null
+        clientProjectDao: ClientProjectDao? = null,
+        templateAndInvestmentDao: TemplateAndInvestmentDao? = null
     ): String {
         val data = JSONObject()
 
@@ -357,6 +358,7 @@ object ExportBackupManager {
                     put("ratePeriod", r.ratePeriod)
                     put("autoPost", r.autoPost)
                     put("lastPostedPeriodKey", r.lastPostedPeriodKey ?: JSONObject.NULL)
+                    put("toAccountId", r.toAccountId ?: JSONObject.NULL)
                 })
             }
         })
@@ -397,6 +399,8 @@ object ExportBackupManager {
                     put("endDate", b.endDate)
                     put("note", b.note ?: JSONObject.NULL)
                     put("isLocked", b.isLocked)
+                    put("iconKey", b.iconKey ?: JSONObject.NULL)
+                    put("templateId", b.templateId ?: JSONObject.NULL)
                 })
             }
         })
@@ -718,9 +722,95 @@ object ExportBackupManager {
             })
         }
 
+        templateAndInvestmentDao?.let { tiDao ->
+            data.put("expenseTemplates", JSONArray().apply {
+                tiDao.getExpenseTemplatesList().forEach { t ->
+                    put(JSONObject().apply {
+                        put("id", t.id)
+                        put("name", t.name)
+                        put("iconKey", t.iconKey)
+                        put("defaultAccountId", t.defaultAccountId ?: JSONObject.NULL)
+                        put("note", t.note ?: JSONObject.NULL)
+                        put("createdAt", t.createdAt)
+                    })
+                }
+            })
+            data.put("expenseTemplateItems", JSONArray().apply {
+                tiDao.getExpenseTemplateItemsList().forEach { item ->
+                    put(JSONObject().apply {
+                        put("id", item.id)
+                        put("templateId", item.templateId)
+                        put("categoryId", item.categoryId ?: JSONObject.NULL)
+                        put("label", item.label)
+                        put("amountPaise", item.amountPaise)
+                        put("personId", item.personId ?: JSONObject.NULL)
+                        put("beneficiaryMemberId", item.beneficiaryMemberId ?: JSONObject.NULL)
+                        put("note", item.note ?: JSONObject.NULL)
+                        put("sortOrder", item.sortOrder)
+                    })
+                }
+            })
+            data.put("budgetTemplates", JSONArray().apply {
+                tiDao.getBudgetTemplatesList().forEach { bt ->
+                    put(JSONObject().apply {
+                        put("id", bt.id)
+                        put("name", bt.name)
+                        put("iconKey", bt.iconKey)
+                        put("period", bt.period)
+                        put("isDefault", bt.isDefault)
+                        put("note", bt.note ?: JSONObject.NULL)
+                        put("createdAt", bt.createdAt)
+                    })
+                }
+            })
+            data.put("budgetTemplateItems", JSONArray().apply {
+                tiDao.getBudgetTemplateItemsList().forEach { bi ->
+                    put(JSONObject().apply {
+                        put("id", bi.id)
+                        put("templateId", bi.templateId)
+                        put("categoryId", bi.categoryId)
+                        put("defaultAmountPaise", bi.defaultAmountPaise)
+                        put("sortOrder", bi.sortOrder)
+                    })
+                }
+            })
+            data.put("investments", JSONArray().apply {
+                tiDao.getInvestmentsList().forEach { inv ->
+                    put(JSONObject().apply {
+                        put("id", inv.id)
+                        put("name", inv.name)
+                        put("assetType", inv.assetType)
+                        put("linkedAccountId", inv.linkedAccountId ?: JSONObject.NULL)
+                        put("recurringPaymentId", inv.recurringPaymentId ?: JSONObject.NULL)
+                        put("unitsMilli", inv.unitsMilli)
+                        put("investedPaise", inv.investedPaise)
+                        put("currentValuePaise", inv.currentValuePaise)
+                        put("lastValuationDate", inv.lastValuationDate ?: JSONObject.NULL)
+                        put("status", inv.status)
+                        put("note", inv.note ?: JSONObject.NULL)
+                        put("createdAt", inv.createdAt)
+                        put("updatedAt", inv.updatedAt)
+                    })
+                }
+            })
+            data.put("investmentValuations", JSONArray().apply {
+                tiDao.getInvestmentValuationsList().forEach { v ->
+                    put(JSONObject().apply {
+                        put("id", v.id)
+                        put("investmentId", v.investmentId)
+                        put("date", v.date)
+                        put("valuePaise", v.valuePaise)
+                        put("investedPaise", v.investedPaise)
+                        put("note", v.note ?: JSONObject.NULL)
+                        put("createdAt", v.createdAt)
+                    })
+                }
+            })
+        }
+
         val root = JSONObject().apply {
             put("app", "Pocket Manager")
-            put("version", 5)
+            put("version", 6)
             put("exportedAt", FormatUtils.nowDateTimeStr())
             put("data", data)
         }
@@ -749,13 +839,22 @@ object ExportBackupManager {
         dao: PocketDao,
         jsonContent: String,
         isBusinessWorkspace: Boolean = false,
-        clientProjectDao: ClientProjectDao? = null
+        clientProjectDao: ClientProjectDao? = null,
+        templateAndInvestmentDao: TemplateAndInvestmentDao? = null
     ): Int {
         val parsed = JSONObject(jsonContent)
         val data = parsed.optJSONObject("data") ?: parsed
         val accountsArr = data.optJSONArray("accounts")
             ?: throw IllegalArgumentException("This file is not a valid Pocket Manager backup")
 
+        templateAndInvestmentDao?.let { tiDao ->
+            tiDao.clearAllInvestmentValuations()
+            tiDao.clearAllInvestments()
+            tiDao.clearAllBudgetTemplateItems()
+            tiDao.clearAllBudgetTemplates()
+            tiDao.clearAllExpenseTemplateItems()
+            tiDao.clearAllExpenseTemplates()
+        }
         clientProjectDao?.let { cpDao ->
             cpDao.clearAllPayments()
             cpDao.clearAllExpenses()
@@ -888,7 +987,8 @@ object ExportBackupManager {
                     interestRateBps = o.optInt("interestRateBps", 0).coerceAtLeast(0),
                     ratePeriod = o.optString("ratePeriod", "yearly").ifBlank { "yearly" },
                     autoPost = o.optBoolean("autoPost", false),
-                    lastPostedPeriodKey = o.optNullableString("lastPostedPeriodKey")
+                    lastPostedPeriodKey = o.optNullableString("lastPostedPeriodKey"),
+                    toAccountId = o.optNullableInt("toAccountId")
                 )
             }
             dao.insertRecurringPayments(list)
@@ -934,7 +1034,9 @@ object ExportBackupManager {
                     startDate = o.optString("startDate", FormatUtils.todayStr()).take(10),
                     endDate = o.optString("endDate", FormatUtils.todayStr()).take(10),
                     note = o.optNullableString("note"),
-                    isLocked = o.optBoolean("isLocked", false)
+                    isLocked = o.optBoolean("isLocked", false),
+                    iconKey = o.optNullableString("iconKey"),
+                    templateId = o.optNullableInt("templateId")
                 )
             }
             dao.insertBudgets(list)
@@ -1344,6 +1446,110 @@ object ExportBackupManager {
                     )
                 }
                 cpDao.insertExpenses(list)
+                totalImported += list.size
+            }
+        }
+
+        templateAndInvestmentDao?.let { tiDao ->
+            data.optJSONArray("expenseTemplates")?.let { arr ->
+                val list = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    ExpenseTemplateEntity(
+                        id = o.optInt("id", 0),
+                        name = o.optString("name", "Template"),
+                        iconKey = o.optString("iconKey", "receipt").ifBlank { "receipt" },
+                        defaultAccountId = o.optNullableInt("defaultAccountId"),
+                        note = o.optNullableString("note"),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                    )
+                }
+                tiDao.insertExpenseTemplates(list)
+                totalImported += list.size
+            }
+            data.optJSONArray("expenseTemplateItems")?.let { arr ->
+                val list = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    ExpenseTemplateItemEntity(
+                        id = o.optInt("id", 0),
+                        templateId = o.optInt("templateId", 0),
+                        categoryId = o.optNullableInt("categoryId"),
+                        label = o.optString("label", "Item"),
+                        amountPaise = o.optLong("amountPaise", 0L).coerceAtLeast(0L),
+                        personId = o.optNullableInt("personId"),
+                        beneficiaryMemberId = o.optNullableInt("beneficiaryMemberId"),
+                        note = o.optNullableString("note"),
+                        sortOrder = o.optInt("sortOrder", 0)
+                    )
+                }
+                tiDao.insertExpenseTemplateItems(list)
+                totalImported += list.size
+            }
+            data.optJSONArray("budgetTemplates")?.let { arr ->
+                val list = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    BudgetTemplateEntity(
+                        id = o.optInt("id", 0),
+                        name = o.optString("name", "Budget Template"),
+                        iconKey = o.optString("iconKey", "folder").ifBlank { "folder" },
+                        period = o.optString("period", "monthly").ifBlank { "monthly" },
+                        isDefault = o.optBoolean("isDefault", false),
+                        note = o.optNullableString("note"),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                    )
+                }
+                tiDao.insertBudgetTemplates(list)
+                totalImported += list.size
+            }
+            data.optJSONArray("budgetTemplateItems")?.let { arr ->
+                val list = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    BudgetTemplateItemEntity(
+                        id = o.optInt("id", 0),
+                        templateId = o.optInt("templateId", 0),
+                        categoryId = o.optInt("categoryId", 0),
+                        defaultAmountPaise = o.optLong("defaultAmountPaise", 0L).coerceAtLeast(0L),
+                        sortOrder = o.optInt("sortOrder", 0)
+                    )
+                }
+                tiDao.insertBudgetTemplateItems(list)
+                totalImported += list.size
+            }
+            data.optJSONArray("investments")?.let { arr ->
+                val list = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    InvestmentEntity(
+                        id = o.optInt("id", 0),
+                        name = o.optString("name", "Investment"),
+                        assetType = o.optString("assetType", "mutual_fund").ifBlank { "mutual_fund" },
+                        linkedAccountId = o.optNullableInt("linkedAccountId"),
+                        recurringPaymentId = o.optNullableInt("recurringPaymentId"),
+                        unitsMilli = o.optLong("unitsMilli", 0L).coerceAtLeast(0L),
+                        investedPaise = o.optLong("investedPaise", 0L).coerceAtLeast(0L),
+                        currentValuePaise = o.optLong("currentValuePaise", 0L).coerceAtLeast(0L),
+                        lastValuationDate = o.optNullableString("lastValuationDate"),
+                        status = o.optString("status", "active").ifBlank { "active" },
+                        note = o.optNullableString("note"),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis()),
+                        updatedAt = o.optLong("updatedAt", System.currentTimeMillis())
+                    )
+                }
+                tiDao.insertInvestments(list)
+                totalImported += list.size
+            }
+            data.optJSONArray("investmentValuations")?.let { arr ->
+                val list = (0 until arr.length()).map { i ->
+                    val o = arr.getJSONObject(i)
+                    InvestmentValuationEntity(
+                        id = o.optInt("id", 0),
+                        investmentId = o.optInt("investmentId", 0),
+                        date = o.optString("date", FormatUtils.todayStr()).take(10),
+                        valuePaise = o.optLong("valuePaise", 0L).coerceAtLeast(0L),
+                        investedPaise = o.optLong("investedPaise", 0L).coerceAtLeast(0L),
+                        note = o.optNullableString("note"),
+                        createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                    )
+                }
+                tiDao.insertInvestmentValuations(list)
                 totalImported += list.size
             }
         }

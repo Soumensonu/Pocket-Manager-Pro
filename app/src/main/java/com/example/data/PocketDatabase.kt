@@ -43,14 +43,21 @@ import kotlinx.coroutines.sync.withLock
         ClientProjectEntity::class,
         ProjectPaymentEntity::class,
         ProjectExpenseEntity::class,
-        ProjectPartnerEntity::class
+        ProjectPartnerEntity::class,
+        ExpenseTemplateEntity::class,
+        ExpenseTemplateItemEntity::class,
+        BudgetTemplateEntity::class,
+        BudgetTemplateItemEntity::class,
+        InvestmentEntity::class,
+        InvestmentValuationEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 abstract class PocketDatabase : RoomDatabase() {
     abstract fun pocketDao(): PocketDao
     abstract fun clientProjectDao(): ClientProjectDao
+    abstract fun templateAndInvestmentDao(): TemplateAndInvestmentDao
 
     companion object {
         private const val SEED_PREFS_NAME = "pocket_db_seed_prefs"
@@ -379,6 +386,97 @@ abstract class PocketDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `expense_templates` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `iconKey` TEXT NOT NULL,
+                        `defaultAccountId` INTEGER,
+                        `note` TEXT,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `expense_template_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `templateId` INTEGER NOT NULL,
+                        `categoryId` INTEGER,
+                        `label` TEXT NOT NULL,
+                        `amountPaise` INTEGER NOT NULL,
+                        `personId` INTEGER,
+                        `beneficiaryMemberId` INTEGER,
+                        `note` TEXT,
+                        `sortOrder` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `budget_templates` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `iconKey` TEXT NOT NULL,
+                        `period` TEXT NOT NULL,
+                        `isDefault` INTEGER NOT NULL,
+                        `note` TEXT,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `budget_template_items` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `templateId` INTEGER NOT NULL,
+                        `categoryId` INTEGER NOT NULL,
+                        `defaultAmountPaise` INTEGER NOT NULL,
+                        `sortOrder` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `investments` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `assetType` TEXT NOT NULL,
+                        `linkedAccountId` INTEGER,
+                        `recurringPaymentId` INTEGER,
+                        `unitsMilli` INTEGER NOT NULL,
+                        `investedPaise` INTEGER NOT NULL,
+                        `currentValuePaise` INTEGER NOT NULL,
+                        `lastValuationDate` TEXT,
+                        `status` TEXT NOT NULL,
+                        `note` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `investment_valuations` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `investmentId` INTEGER NOT NULL,
+                        `date` TEXT NOT NULL,
+                        `valuePaise` INTEGER NOT NULL,
+                        `investedPaise` INTEGER NOT NULL,
+                        `note` TEXT,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("ALTER TABLE `recurring_payments` ADD COLUMN `toAccountId` INTEGER")
+                db.execSQL("ALTER TABLE `budgets` ADD COLUMN `iconKey` TEXT")
+                db.execSQL("ALTER TABLE `budgets` ADD COLUMN `templateId` INTEGER")
+            }
+        }
+
         val DEFAULT_FAMILY_MEMBER_SEEDS: List<Pair<String, String>> = listOf(
             "Myself" to "Myself",
             "Father" to "Father",
@@ -424,7 +522,8 @@ abstract class PocketDatabase : RoomDatabase() {
                         MIGRATION_9_10,
                         MIGRATION_10_11,
                         MIGRATION_11_12,
-                        MIGRATION_12_13
+                        MIGRATION_12_13,
+                        MIGRATION_13_14
                     )
                     .fallbackToDestructiveMigration()
                     .build()

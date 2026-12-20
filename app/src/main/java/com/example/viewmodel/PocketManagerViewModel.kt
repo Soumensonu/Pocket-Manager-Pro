@@ -57,11 +57,13 @@ enum class AppScreen(
     RECURRING("recurring", "Recurring Payments", "Subscriptions, EMIs, premiums", "Plan & Save", "Recurring"),
     BUDGETS("budgets", "Budgets", "Event & monthly plans", "Plan & Save", "Budgets"),
     GOALS("goals", "Goals", "Deposit, withdraw, spend", "Plan & Save", "Goals"),
+    INVESTMENTS("investments", "Investments", "Portfolio, SIPs & valuations", "Plan & Save", "Invest"),
     REMINDERS("reminders", "Reminders", "Calendar & alerts", "Personal", "Reminders"),
     CHECKLISTS("checklists", "Checklists", "Bazar, study & custom lists", "Personal", "Checklists"),
     TASKS("tasks", "To-do list", "Prioritised action list", "Personal", "To-do"),
     NOTES("notes", "Notes", "Quick capture & tags", "Personal", "Notes"),
     CATEGORIES("categories", "Categories", "Main & sub categories", "System", "Categories"),
+    EXPENSE_TEMPLATES("expense_templates", "Expense Templates", "Multi-item quick bundles", "Money", "Templates"),
     SETTINGS("settings", "Settings", "Profile, locale, backup", "System", "Settings");
 
     fun displayLabel(isBusinessWorkspace: Boolean): String = when (this) {
@@ -310,6 +312,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     internal fun activeProfileSnapshotInternal(): ProfileMetadata = _activeProfile.value
 
+    internal fun activeProfileFlowInternal(): StateFlow<ProfileMetadata> = _activeProfile.asStateFlow()
+
     internal fun setPendingDeleteTargetInternal(target: SmartDeleteTarget?) {
         _pendingDeleteTarget.value = target
     }
@@ -526,7 +530,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             val nowMs = System.currentTimeMillis()
             val deviceId = DriveSyncPrefs.getOrCreateDeviceId(context)
             val deviceModel = DriveSyncPrefs.getDeviceModel()
-            val jsonContent = ExportBackupManager.exportBackupJson(targetDao, targetDb.clientProjectDao())
+            val jsonContent = ExportBackupManager.exportBackupJson(
+                dao = targetDao,
+                clientProjectDao = targetDb.clientProjectDao(),
+                templateAndInvestmentDao = targetDb.templateAndInvestmentDao()
+            )
 
             val uploaded = GoogleDriveBackupManager.uploadProfileBackup(
                 context = context,
@@ -698,7 +706,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         dao = dao,
                         jsonContent = jsonContent,
                         isBusinessWorkspace = activeProf.isBusinessOrWorkWorkspace(),
-                        clientProjectDao = activeDatabaseInternal().clientProjectDao()
+                        clientProjectDao = activeDatabaseInternal().clientProjectDao(),
+                        templateAndInvestmentDao = activeDatabaseInternal().templateAndInvestmentDao()
                     )
                 }
 
@@ -3333,7 +3342,9 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         principalPaid: Double? = null,
         interestPaid: Double = 0.0,
         lateFeePaid: Double = 0.0,
-        paidOnBehalfOfBorrower: Boolean = false
+        paidOnBehalfOfBorrower: Boolean = false,
+        forwardToAccountId: Int? = null,
+        forwardAmount: Double? = null
     ) {
         val principalPaise = if (principalPaid != null) {
             MemberExpenseReportEngine.toMinorUnits(principalPaid)
@@ -3347,89 +3358,163 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             showToast("Enter a principal, interest, or late fee amount", ToastKind.ERROR)
             return
         }
+        val requestedForwardPaise = if (forwardToAccountId != null) {
+            if (forwardAmount != null) {
+                MemberExpenseReportEngine.toMinorUnits(forwardAmount)
+            } else {
+                totalCashPaise
+            }
+        } else {
+            0L
+        }
+        if (forwardToAccountId != null) {
+            if (accountId == null || accountId <= 0) {
+                showToast(getApplication<Application>().getString(com.example.R.string.forward_debt_no_source_account), ToastKind.ERROR)
+                return
+            }
+            if (forwardToAccountId == accountId) {
+                showToast(getApplication<Application>().getString(com.example.R.string.forward_debt_error_self_transfer), ToastKind.ERROR)
+                return
+            }
+            if (requestedForwardPaise <= 0L || requestedForwardPaise > totalCashPaise) {
+                showToast(getApplication<Application>().getString(com.example.R.string.forward_debt_error_invalid_amount), ToastKind.ERROR)
+                return
+            }
+        }
         viewModelScope.launch {
-            val debt = dao.getDebtById(debtId) ?: return@launch
+            val db = activeDatabaseInternal()
+            val txDao = db.pocketDao()
             val cleanDate = date.ifBlank { FormatUtils.todayStr() }
             val cleanNote = note.trim().ifBlank { null }?.let { capFirst(it) }
+            val appCtx = getApplication<Application>()
 
-            val isOnBehalf = paidOnBehalfOfBorrower && debt.kind == "payable"
-            // Exact double-entry rule:
-            // - On behalf of borrower (mediator loan): bank decreases by totalCashPaise inside debt_payments,
-            //   NO expense logged (Expense = ₹0), and linked borrower receivable absorbs interest + lateFee.
-            // - Normal loan: debt_payments stores ONLY principalPaise so account isn't double-deducted when
-            //   interest/lateFee are auto-logged as Loan Interest / Late Fee expense transactions!
-            val debtPayAmountStored = if (isOnBehalf) totalCashPaise / 100.0 else principalPaise / 100.0
+            var recordedIsOnBehalf = false
+            var recordedBorrowerName: String? = null
+            var forwardedOutcome: ForwardDebtToLoanHelper.Outcome.Forwarded? = null
 
-            dao.insertDebtPayment(
-                DebtPaymentEntity(
-                    debtId = debtId,
-                    amount = debtPayAmountStored,
-                    method = method,
-                    accountId = accountId,
-                    date = cleanDate,
-                    note = cleanNote,
-                    principalPaid = principalPaise / 100.0,
-                    interestPaid = interestPaise / 100.0,
-                    lateFeePaid = lateFeePaise / 100.0,
-                    paidOnBehalfOfBorrower = isOnBehalf
-                )
-            )
+            try {
+                db.withTransaction {
+                    val debt = txDao.getDebtById(debtId) ?: return@withTransaction
+                    val isOnBehalf = paidOnBehalfOfBorrower && debt.kind == "payable"
+                    recordedIsOnBehalf = isOnBehalf
+                    recordedBorrowerName = debt.borrowerName
+                    // Exact double-entry rule:
+                    // - On behalf of borrower (mediator loan): bank decreases by totalCashPaise inside debt_payments,
+                    //   NO expense logged (Expense = ₹0), and linked borrower receivable absorbs interest + lateFee.
+                    // - Normal loan: debt_payments stores ONLY principalPaise so account isn't double-deducted when
+                    //   interest/lateFee are auto-logged as Loan Interest / Late Fee expense transactions!
+                    val debtPayAmountStored = if (isOnBehalf) totalCashPaise / 100.0 else principalPaise / 100.0
 
-            if (!isOnBehalf && debt.kind == "payable" && accountId != null && accountId > 0) {
-                if (interestPaise > 0L) {
-                    val intCatId = ensureExpenseCategoryId(
-                        targetDao = dao,
-                        preferredNames = listOf("Loan Interest", "Interest Paid"),
-                        createName = "Loan Interest",
-                        colorHex = "#b45309",
-                        iconName = "percent"
-                    )
-                    dao.insertTransaction(
-                        TransactionEntity(
-                            type = "expense",
-                            amount = interestPaise / 100.0,
+                    txDao.insertDebtPayment(
+                        DebtPaymentEntity(
+                            debtId = debtId,
+                            amount = debtPayAmountStored,
+                            method = method,
                             accountId = accountId,
-                            categoryId = intCatId,
-                            personId = debt.personId,
-                            party = debt.partyName,
-                            note = "Loan Interest · ${debt.partyName}" + (cleanNote?.let { " · $it" } ?: ""),
                             date = cleanDate,
-                            feeKind = "loan_interest",
-                            linkedDebtId = debtId
+                            note = cleanNote,
+                            principalPaid = principalPaise / 100.0,
+                            interestPaid = interestPaise / 100.0,
+                            lateFeePaid = lateFeePaise / 100.0,
+                            paidOnBehalfOfBorrower = isOnBehalf
                         )
                     )
-                }
-                if (lateFeePaise > 0L) {
-                    val feeCatId = ensureExpenseCategoryId(
-                        targetDao = dao,
-                        preferredNames = listOf("Bank Charges & Tax", "Bank Charges & Fees", "Late Fees"),
-                        createName = "Bank Charges & Fees",
-                        colorHex = "#e2574c",
-                        iconName = "receipt"
-                    )
-                    dao.insertTransaction(
-                        TransactionEntity(
-                            type = "expense",
-                            amount = lateFeePaise / 100.0,
-                            accountId = accountId,
-                            categoryId = feeCatId,
-                            personId = debt.personId,
-                            party = debt.partyName,
-                            note = "Late Fee · ${debt.partyName}" + (cleanNote?.let { " · $it" } ?: ""),
-                            date = cleanDate,
-                            feeKind = "late_fee",
-                            linkedDebtId = debtId
+
+                    if (!isOnBehalf && debt.kind == "payable" && accountId != null && accountId > 0) {
+                        if (interestPaise > 0L) {
+                            val intCatId = ensureExpenseCategoryId(
+                                targetDao = txDao,
+                                preferredNames = listOf("Loan Interest", "Interest Paid"),
+                                createName = "Loan Interest",
+                                colorHex = "#b45309",
+                                iconName = "percent"
+                            )
+                            txDao.insertTransaction(
+                                TransactionEntity(
+                                    type = "expense",
+                                    amount = interestPaise / 100.0,
+                                    accountId = accountId,
+                                    categoryId = intCatId,
+                                    personId = debt.personId,
+                                    party = debt.partyName,
+                                    note = "Loan Interest · ${debt.partyName}" + (cleanNote?.let { " · $it" } ?: ""),
+                                    date = cleanDate,
+                                    feeKind = "loan_interest",
+                                    linkedDebtId = debtId
+                                )
+                            )
+                        }
+                        if (lateFeePaise > 0L) {
+                            val feeCatId = ensureExpenseCategoryId(
+                                targetDao = txDao,
+                                preferredNames = listOf("Bank Charges & Tax", "Bank Charges & Fees", "Late Fees"),
+                                createName = "Bank Charges & Fees",
+                                colorHex = "#e2574c",
+                                iconName = "receipt"
+                            )
+                            txDao.insertTransaction(
+                                TransactionEntity(
+                                    type = "expense",
+                                    amount = lateFeePaise / 100.0,
+                                    accountId = accountId,
+                                    categoryId = feeCatId,
+                                    personId = debt.personId,
+                                    party = debt.partyName,
+                                    note = "Late Fee · ${debt.partyName}" + (cleanNote?.let { " · $it" } ?: ""),
+                                    date = cleanDate,
+                                    feeKind = "late_fee",
+                                    linkedDebtId = debtId
+                                )
+                            )
+                        }
+                    }
+
+                    if (debt.kind == "receivable" && forwardToAccountId != null) {
+                        val notePrefix = appCtx.getString(
+                            com.example.R.string.forward_debt_transfer_note_prefix,
+                            debt.partyName
                         )
-                    )
+                        when (
+                            val outcome = ForwardDebtToLoanHelper.executeInsideTransaction(
+                                dao = txDao,
+                                debt = debt,
+                                sourceAccountId = accountId,
+                                targetAccountId = forwardToAccountId,
+                                forwardPaise = requestedForwardPaise,
+                                maxCollectedPaise = totalCashPaise,
+                                date = cleanDate,
+                                note = cleanNote,
+                                notePrefix = notePrefix
+                            )
+                        ) {
+                            is ForwardDebtToLoanHelper.Outcome.Forwarded -> {
+                                forwardedOutcome = outcome
+                            }
+                            is ForwardDebtToLoanHelper.Outcome.Rejected -> {
+                                throw ForwardTransferRollbackException(outcome.message)
+                            }
+                        }
+                    }
+
+                    recalculateDebtStatus(debtId)
+                    debt.linkedDebtId?.let { recalculateDebtStatus(it) }
                 }
+            } catch (e: ForwardTransferRollbackException) {
+                showToast(e.userMessage, ToastKind.ERROR)
+                return@launch
             }
 
-            recalculateDebtStatus(debtId)
-            debt.linkedDebtId?.let { recalculateDebtStatus(it) }
             PocketWidgetUpdater.refreshAllWidgets(getApplication())
 
+            val fwd = forwardedOutcome
             val toastMsg = when {
-                isOnBehalf -> "Paid ${MemberExpenseReportEngine.formatMinorUnits(totalCashPaise)} on behalf of ${debt.borrowerName ?: "borrower"} (Expense ₹0)"
+                fwd != null -> appCtx.getString(
+                    com.example.R.string.forward_debt_toast_forwarded,
+                    MemberExpenseReportEngine.formatMinorUnits(totalCashPaise),
+                    MemberExpenseReportEngine.formatMinorUnits(fwd.forwardedPaise),
+                    fwd.targetAccountName
+                )
+                recordedIsOnBehalf -> "Paid ${MemberExpenseReportEngine.formatMinorUnits(totalCashPaise)} on behalf of ${recordedBorrowerName ?: "borrower"} (Expense ₹0)"
                 interestPaise > 0L && principalPaise == 0L -> "Interest-only ${MemberExpenseReportEngine.formatMinorUnits(interestPaise)} logged as Loan Interest expense"
                 interestPaise > 0L -> "${MemberExpenseReportEngine.formatMinorUnits(principalPaise)} principal + ${MemberExpenseReportEngine.formatMinorUnits(interestPaise)} interest recorded"
                 else -> "${MemberExpenseReportEngine.formatMinorUnits(totalCashPaise)} payment recorded"
@@ -4098,33 +4183,98 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             return
         }
         viewModelScope.launch {
-            val plan = dao.getRecurringById(id) ?: return@launch
-            dao.insertTransaction(
-                TransactionEntity(
-                    type = "expense",
-                    amount = amount,
-                    accountId = accountId,
-                    categoryId = plan.categoryId,
-                    personId = plan.personId,
-                    recurringPaymentId = plan.id,
-                    party = plan.name,
-                    note = note.trim().ifBlank { "${plan.name} payment" },
-                    date = FormatUtils.todayStr()
+            val db = activeDatabaseInternal()
+            val tplDao = db.templateAndInvestmentDao()
+            val pocketDao = db.pocketDao()
+            val appCtx = appContextInternal()
+            val today = FormatUtils.todayStr()
+            val now = System.currentTimeMillis()
+            val amtPaise = MemberExpenseReportEngine.toMinorUnits(amount)
+
+            var toastText: String? = null
+            var didExecute = false
+
+            db.withTransaction {
+                val plan = pocketDao.getRecurringById(id) ?: return@withTransaction
+                val linkedInvestments = tplDao.getInvestmentsList().filter { it.recurringPaymentId == plan.id }
+                val targetAccountId = plan.toAccountId?.takeIf { it != accountId }
+                val isSipOrTransfer = targetAccountId != null || linkedInvestments.isNotEmpty()
+                val txNote = note.trim().ifBlank {
+                    if (isSipOrTransfer) "${plan.name} SIP / transfer" else "${plan.name} payment"
+                }
+
+                pocketDao.insertTransaction(
+                    TransactionEntity(
+                        type = if (isSipOrTransfer) "transfer" else "expense",
+                        amount = if (isSipOrTransfer) InvestmentEngine.paiseToExactDouble(amtPaise) else amount,
+                        accountId = accountId,
+                        toAccountId = targetAccountId,
+                        categoryId = if (isSipOrTransfer) null else plan.categoryId,
+                        personId = plan.personId,
+                        recurringPaymentId = plan.id,
+                        party = plan.name,
+                        note = txNote,
+                        date = today,
+                        createdAt = now
+                    )
                 )
-            )
-            val paidInstallments = plan.paidInstallments + 1
-            val complete = plan.totalInstallments != null && paidInstallments >= plan.totalInstallments
-            val nextDueDate = FormatUtils.advanceDate(plan.nextDueDate, plan.frequency, plan.intervalCount)
-            dao.updateRecurringPayment(
-                plan.copy(
-                    paidInstallments = paidInstallments,
-                    nextDueDate = nextDueDate,
-                    status = if (complete) "completed" else "active",
-                    isActive = !complete,
-                    updatedAt = System.currentTimeMillis()
+
+                if (linkedInvestments.isNotEmpty() && amtPaise > 0L) {
+                    linkedInvestments.forEach { inv ->
+                        val newInvested = inv.investedPaise + amtPaise
+                        val newValue = inv.currentValuePaise + amtPaise
+                        tplDao.updateInvestment(
+                            inv.copy(
+                                investedPaise = newInvested,
+                                currentValuePaise = newValue,
+                                lastValuationDate = today,
+                                updatedAt = now
+                            )
+                        )
+                        tplDao.insertInvestmentValuation(
+                            InvestmentValuationEntity(
+                                investmentId = inv.id,
+                                date = today,
+                                valuePaise = newValue,
+                                investedPaise = newInvested,
+                                note = txNote,
+                                createdAt = now
+                            )
+                        )
+                    }
+                }
+
+                val paidInstallments = plan.paidInstallments + 1
+                val complete = plan.totalInstallments != null && paidInstallments >= plan.totalInstallments
+                val nextDueDate = FormatUtils.advanceDate(plan.nextDueDate, plan.frequency, plan.intervalCount)
+                pocketDao.updateRecurringPayment(
+                    plan.copy(
+                        paidInstallments = paidInstallments,
+                        nextDueDate = nextDueDate,
+                        status = if (complete) "completed" else "active",
+                        isActive = !complete,
+                        updatedAt = now
+                    )
                 )
-            )
-            showToast(if (complete) "Final installment recorded — plan complete" else "Payment recorded as an expense")
+
+                toastText = when {
+                    linkedInvestments.isNotEmpty() -> appCtx.getString(
+                        com.example.R.string.inv_sip_recorded_toast,
+                        InvestmentEngine.formatPaise(amtPaise),
+                        linkedInvestments.first().name
+                    )
+                    targetAccountId != null && complete -> "Final transfer recorded — plan complete"
+                    targetAccountId != null -> "Transfer recorded without counting as expense"
+                    complete -> "Final installment recorded — plan complete"
+                    else -> "Payment recorded as an expense"
+                }
+                didExecute = true
+            }
+
+            if (didExecute) {
+                PocketWidgetUpdater.refreshAllWidgets(appCtx)
+                toastText?.let { showToast(it) }
+            }
         }
     }
 
@@ -4663,7 +4813,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     "backup" -> Triple(
                         "pocket-manager-backup-$today.json",
                         "application/json",
-                        ExportBackupManager.exportBackupJson(dao)
+                        ExportBackupManager.exportBackupJson(
+                            dao = dao,
+                            clientProjectDao = activeDatabaseInternal().clientProjectDao(),
+                            templateAndInvestmentDao = activeDatabaseInternal().templateAndInvestmentDao()
+                        )
                     )
                     else -> Triple(
                         "pocket-manager-transactions-$today.csv",
@@ -4763,7 +4917,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     fun writeBackupToUri(context: Context, uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val json = ExportBackupManager.exportBackupJson(dao, activeDatabaseInternal().clientProjectDao())
+                val json = ExportBackupManager.exportBackupJson(
+                    dao = dao,
+                    clientProjectDao = activeDatabaseInternal().clientProjectDao(),
+                    templateAndInvestmentDao = activeDatabaseInternal().templateAndInvestmentDao()
+                )
                 context.contentResolver.openOutputStream(uri)?.use { out ->
                     out.write(json.toByteArray(Charsets.UTF_8))
                 }
@@ -4789,7 +4947,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         dao = dao,
                         jsonContent = json,
                         isBusinessWorkspace = _activeProfile.value.isBusinessOrWorkWorkspace(),
-                        clientProjectDao = activeDatabaseInternal().clientProjectDao()
+                        clientProjectDao = activeDatabaseInternal().clientProjectDao(),
+                        templateAndInvestmentDao = activeDatabaseInternal().templateAndInvestmentDao()
                     )
                 }
                 syncRestoredReminderSettingsFromDao(dao)
@@ -4826,7 +4985,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                 val nowMs = System.currentTimeMillis()
                 val deviceId = DriveSyncPrefs.getOrCreateDeviceId(context)
                 val deviceModel = DriveSyncPrefs.getDeviceModel()
-                val jsonContent = ExportBackupManager.exportBackupJson(dao, activeDatabaseInternal().clientProjectDao())
+                val jsonContent = ExportBackupManager.exportBackupJson(
+                    dao = dao,
+                    clientProjectDao = activeDatabaseInternal().clientProjectDao(),
+                    templateAndInvestmentDao = activeDatabaseInternal().templateAndInvestmentDao()
+                )
                 val uploadedFile = GoogleDriveBackupManager.uploadProfileBackup(
                     context = context,
                     profileId = activeProf.id,
@@ -4944,7 +5107,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         dao = dao,
                         jsonContent = jsonContent,
                         isBusinessWorkspace = activeProf.isBusinessOrWorkWorkspace(),
-                        clientProjectDao = activeDatabaseInternal().clientProjectDao()
+                        clientProjectDao = activeDatabaseInternal().clientProjectDao(),
+                        templateAndInvestmentDao = activeDatabaseInternal().templateAndInvestmentDao()
                     )
                 }
                 val syncedTs = maxOf(

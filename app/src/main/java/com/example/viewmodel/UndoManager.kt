@@ -352,6 +352,27 @@ sealed class UndoableDeleteSnapshot {
         override val label: String,
         val partner: ProjectPartnerEntity
     ) : UndoableDeleteSnapshot()
+
+    data class ExpenseTemplate(
+        override val dbName: String,
+        override val label: String,
+        val template: ExpenseTemplateEntity,
+        val items: List<ExpenseTemplateItemEntity>
+    ) : UndoableDeleteSnapshot()
+
+    data class BudgetTemplate(
+        override val dbName: String,
+        override val label: String,
+        val template: BudgetTemplateEntity,
+        val items: List<BudgetTemplateItemEntity>
+    ) : UndoableDeleteSnapshot()
+
+    data class Investment(
+        override val dbName: String,
+        override val label: String,
+        val investment: InvestmentEntity,
+        val valuations: List<InvestmentValuationEntity>
+    ) : UndoableDeleteSnapshot()
 }
 
 data class PendingUndoEvent(
@@ -607,6 +628,30 @@ object UndoRestoreExecutor {
 
                 is UndoableDeleteSnapshot.ProjectPartner -> {
                     cpDao.insertPartner(snapshot.partner)
+                }
+
+                is UndoableDeleteSnapshot.ExpenseTemplate -> {
+                    val tplDao = db.templateAndInvestmentDao()
+                    tplDao.insertExpenseTemplate(snapshot.template)
+                    if (snapshot.items.isNotEmpty()) {
+                        tplDao.insertExpenseTemplateItems(snapshot.items)
+                    }
+                }
+
+                is UndoableDeleteSnapshot.BudgetTemplate -> {
+                    val tplDao = db.templateAndInvestmentDao()
+                    tplDao.insertBudgetTemplate(snapshot.template)
+                    if (snapshot.items.isNotEmpty()) {
+                        tplDao.insertBudgetTemplateItems(snapshot.items)
+                    }
+                }
+
+                is UndoableDeleteSnapshot.Investment -> {
+                    val tplDao = db.templateAndInvestmentDao()
+                    tplDao.insertInvestment(snapshot.investment)
+                    if (snapshot.valuations.isNotEmpty()) {
+                        tplDao.insertInvestmentValuations(snapshot.valuations)
+                    }
                 }
             }
         }

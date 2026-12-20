@@ -39,6 +39,7 @@ import com.example.ui.theme.PocketTheme
 import com.example.ui.theme.SoraFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.parseHexColor
+import com.example.viewmodel.AppScreen
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.QuickMode
@@ -432,6 +433,18 @@ fun QuickAddModal(
             },
             modifier = Modifier.fillMaxWidth()
         )
+
+        // Quick multi-item Expense Templates row (new individual expense only)
+        if (!isEditing && mode == QuickMode.EXPENSE && expenseScope == "individual") {
+            QuickTemplatesChipRow(
+                state = state,
+                viewModel = viewModel,
+                onManageClick = {
+                    onClose()
+                    viewModel.navigateTo(AppScreen.EXPENSE_TEMPLATES)
+                }
+            )
+        }
 
         // Individual vs Split with Group toggle when mode == EXPENSE (new entries)
         if (!isEditing && mode == QuickMode.EXPENSE && state.featureFlags.splitAndShare) {

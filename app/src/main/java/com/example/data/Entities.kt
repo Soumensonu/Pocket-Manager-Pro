@@ -82,7 +82,8 @@ data class RecurringPaymentEntity(
     val interestRateBps: Int = 0, // basis points (e.g. 7.5% = 750)
     val ratePeriod: String = "yearly", // monthly, yearly
     val autoPost: Boolean = false,
-    val lastPostedPeriodKey: String? = null // e.g. "2026-12"
+    val lastPostedPeriodKey: String? = null, // e.g. "2026-12"
+    val toAccountId: Int? = null
 )
 
 @Entity(tableName = "transactions")
@@ -118,7 +119,9 @@ data class BudgetEntity(
     val endDate: String, // YYYY-MM-DD
     val note: String? = null,
     val isLocked: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val iconKey: String? = null,
+    val templateId: Int? = null
 )
 
 @Entity(tableName = "budget_items")

@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -19,11 +20,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.domain.BudgetDetail
 import com.example.domain.CustomDropdownKeys
 import com.example.domain.FinanceEngine
@@ -324,6 +327,14 @@ fun RecurringScreen(
                             tone = if (p.overdue) BadgeTone.BAD else if (p.dueToday) BadgeTone.WARN else BadgeTone.GOOD
                         )
                         p.accountName?.let { PocketBadge(text = it) }
+                        p.entity.toAccountId?.let { targetId ->
+                            state.accounts.find { it.id == targetId }?.name?.let { targetName ->
+                                PocketBadge(
+                                    text = stringResource(R.string.recurring_sip_badge, targetName),
+                                    tone = BadgeTone.GOOD
+                                )
+                            }
+                        }
                         if (p.totalInstallments != null) {
                             PocketBadge(text = "${FormatUtils.bn(p.paidInstallments)}/${FormatUtils.bn(p.totalInstallments)} installments", tone = BadgeTone.BRAND)
                         }
@@ -433,6 +444,16 @@ fun BudgetsScreen(
     val c = PocketTheme.colors
     var filter by remember { mutableStateOf("all") } // all, active, event, over
     var modalOpen by remember { mutableStateOf(false) }
+    var templatesOpen by remember { mutableStateOf(false) }
+
+    if (templatesOpen) {
+        BudgetTemplatesScreen(
+            state = state,
+            viewModel = viewModel,
+            onClose = { templatesOpen = false }
+        )
+        return
+    }
 
     val expenseCats = remember(state.categories) { state.categories.filter { it.kind == "expense" } }
     var bName by remember { mutableStateOf("") }
@@ -536,16 +557,37 @@ fun BudgetsScreen(
             modifier = Modifier.fillMaxWidth()
         )
 
-        SegmentedControl(
-            value = filter,
-            onChange = { filter = it },
-            options = listOf(
-                SegmentOption("all", "All"),
-                SegmentOption("active", "Active"),
-                SegmentOption("event", "Event budget"),
-                SegmentOption("over", "Over limit")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SegmentedControl(
+                value = filter,
+                onChange = { filter = it },
+                options = listOf(
+                    SegmentOption("all", "All"),
+                    SegmentOption("active", "Active"),
+                    SegmentOption("event", "Event budget"),
+                    SegmentOption("over", "Over limit")
+                ),
+                modifier = Modifier.weight(1f)
             )
-        )
+            PocketBtn(
+                text = stringResource(R.string.budget_tpl_button),
+                size = BtnSize.SM,
+                variant = BtnVariant.OUTLINE,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Layers,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                },
+                onClick = { templatesOpen = true },
+                testTag = "budgets_open_templates_button"
+            )
+        }
 
         if (shown.isEmpty()) {
             Panel {
@@ -579,6 +621,27 @@ fun BudgetsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val iconKey = b.entity.iconKey
+                                    if (!iconKey.isNullOrBlank()) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(c.brand600.copy(alpha = if (c.isDark) 0.24f else 0.12f))
+                                                .border(1.dp, c.mint.copy(alpha = 0.28f), CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = budgetTemplateIcon(iconKey),
+                                                contentDescription = stringResource(
+                                                    R.string.budget_tpl_icon_badge_desc,
+                                                    stringResource(budgetTemplateIconLabelRes(iconKey))
+                                                ),
+                                                tint = if (c.isDark) c.mint else c.brand600,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
                                     Text(b.name, fontFamily = SoraFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, color = c.ink900)
                                     PocketBadge(
                                         text = FormatUtils.PERIOD_LABEL[b.period] ?: b.period,
@@ -586,8 +649,17 @@ fun BudgetsScreen(
                                     )
                                     if (over) PocketBadge(text = "Over limit", tone = BadgeTone.BAD)
                                 }
+                                val metaLine = if (b.items.isEmpty() && b.categoryName != null) {
+                                    stringResource(
+                                        R.string.budget_card_main_only_meta,
+                                        b.categoryName,
+                                        FormatUtils.relativeDay(b.endDate)
+                                    )
+                                } else {
+                                    "${b.categoryName?.let { "Main: $it · " } ?: ""}${FormatUtils.bn(b.items.size)} sub-buckets · ${FormatUtils.relativeDay(b.endDate)}"
+                                }
                                 Text(
-                                    text = "${b.categoryName?.let { "Main: $it · " } ?: ""}${FormatUtils.bn(b.items.size)} sub-buckets · ${FormatUtils.relativeDay(b.endDate)}",
+                                    text = metaLine,
                                     fontFamily = PlusJakartaFontFamily,
                                     fontSize = 11.5.sp,
                                     color = c.ink600
