@@ -45,12 +45,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.QuickMode
+import com.example.viewmodel.ToastKind
+import com.example.viewmodel.budgetPaiseToExactDouble
+import com.example.viewmodel.formatBudgetPaiseForInput
+import com.example.viewmodel.formatBudgetTemplatePaise
+import com.example.viewmodel.observeBudgetTemplatesWithItems
+import com.example.viewmodel.parseBudgetTemplateAmountPaise
 import com.example.viewmodel.postRecurringIncomeOrInterest
 import com.example.viewmodel.requestDeleteBudget
 import com.example.viewmodel.requestDeleteGoal
 import com.example.viewmodel.requestDeleteGoalTransaction
 import com.example.viewmodel.requestDeleteRecurringPayment
 import com.example.viewmodel.toggleRecurringAutoPost
+import com.example.viewmodel.updateBudgetLimit
+import java.math.BigDecimal
+import java.math.RoundingMode
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -436,6 +445,49 @@ fun RecurringScreen(
 // BUDGETS SCREEN
 // ============================================================================
 
+private data class BudgetGroupKey(
+    val templateId: Int,
+    val startDate: String,
+    val endDate: String
+)
+
+private sealed class BudgetListEntry {
+    data class Group(
+        val key: BudgetGroupKey,
+        val rows: List<BudgetDetail>
+    ) : BudgetListEntry()
+
+    data class Single(
+        val budget: BudgetDetail
+    ) : BudgetListEntry()
+}
+
+private fun doubleToExactPaise(amount: Double): Long {
+    if (!amount.isFinite()) return 0L
+    return runCatching {
+        BigDecimal.valueOf(amount)
+            .movePointRight(2)
+            .setScale(0, RoundingMode.HALF_UP)
+            .longValueExact()
+    }.getOrDefault(0L)
+}
+
+private fun deduplicatedSpentPaise(rows: List<BudgetDetail>): Long {
+    val byCat = mutableMapOf<Int, Long>()
+    var uncategorizedPaise = 0L
+    rows.forEach { row ->
+        val p = doubleToExactPaise(row.spent)
+        val cid = row.categoryId
+        if (cid == null) {
+            uncategorizedPaise += p
+        } else {
+            val prev = byCat[cid] ?: 0L
+            if (p > prev) byCat[cid] = p
+        }
+    }
+    return byCat.values.sum() + uncategorizedPaise
+}
+
 @Composable
 fun BudgetsScreen(
     state: AppUiState,
@@ -445,14 +497,16 @@ fun BudgetsScreen(
     var filter by remember { mutableStateOf("all") } // all, active, event, over
     var modalOpen by remember { mutableStateOf(false) }
     var templatesOpen by remember { mutableStateOf(false) }
+    var templatesInitialTab by remember { mutableStateOf("monthly") }
+    var expandedGroupKeys by remember { mutableStateOf<Set<BudgetGroupKey>>(emptySet()) }
+    var editingRowBudget by remember { mutableStateOf<BudgetDetail?>(null) }
+    var editRowName by remember { mutableStateOf("") }
+    var editRowAmount by remember { mutableStateOf("") }
 
-    if (templatesOpen) {
-        BudgetTemplatesScreen(
-            state = state,
-            viewModel = viewModel,
-            onClose = { templatesOpen = false }
-        )
-        return
+    val templatesFlow = remember(viewModel) { viewModel.observeBudgetTemplatesWithItems() }
+    val savedTemplates by templatesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val templatesById = remember(savedTemplates) {
+        savedTemplates.associateBy { it.template.id }
     }
 
     val expenseCats = remember(state.categories) { state.categories.filter { it.kind == "expense" } }
@@ -464,21 +518,6 @@ fun BudgetsScreen(
     var bEndDate by remember { mutableStateOf(FormatUtils.addDays("${FormatUtils.todayStr().take(7)}-01", 30)) }
     var bNote by remember { mutableStateOf("") }
     var bItems by remember { mutableStateOf<List<PocketManagerViewModel.BudgetItemInput>>(emptyList()) }
-
-    val total = state.budgets.sumOf { it.amount }
-    val spent = state.budgets.sumOf { it.spent }
-    val today = FormatUtils.todayStr()
-
-    val shown = remember(state.budgets, filter, today) {
-        when (filter) {
-            "active" -> state.budgets.filter { today in it.startDate..it.endDate }
-            "event" -> state.budgets.filter { it.period == "event" }
-            "over" -> state.budgets.filter { it.progress > 100.0 }
-            else -> state.budgets
-        }
-    }
-
-    val selectedMainCat = expenseCats.find { it.id == bCategoryId }
 
     fun openBudgetModal(periodPreset: String) {
         bName = ""
@@ -506,25 +545,92 @@ fun BudgetsScreen(
         modalOpen = true
     }
 
+    if (templatesOpen) {
+        BudgetTemplatesScreen(
+            state = state,
+            viewModel = viewModel,
+            initialTab = templatesInitialTab,
+            onOpenSingleCustom = {
+                templatesOpen = false
+                openBudgetModal(if (templatesInitialTab == "event") "event" else "monthly")
+            },
+            onClose = { templatesOpen = false }
+        )
+        return
+    }
+
+    val totalPaise = remember(state.budgets) {
+        state.budgets.sumOf { doubleToExactPaise(it.amount) }
+    }
+    val spentPaise = remember(state.budgets) {
+        val grouped = state.budgets.filter { it.entity.templateId != null }
+            .groupBy { BudgetGroupKey(it.entity.templateId!!, it.startDate, it.endDate) }
+            .values
+            .sumOf { deduplicatedSpentPaise(it) }
+        val standalone = state.budgets.filter { it.entity.templateId == null }
+            .sumOf { doubleToExactPaise(it.spent) }
+        grouped + standalone
+    }
+    val total = budgetPaiseToExactDouble(totalPaise)
+    val spent = budgetPaiseToExactDouble(spentPaise)
+    val today = FormatUtils.todayStr()
+
+    val shown = remember(state.budgets, filter, today) {
+        when (filter) {
+            "active" -> state.budgets.filter { today in it.startDate..it.endDate }
+            "event" -> state.budgets.filter { it.period == "event" }
+            "over" -> state.budgets.filter { it.progress > 100.0 }
+            else -> state.budgets
+        }
+    }
+
+    val displayEntries = remember(shown) {
+        val out = mutableListOf<BudgetListEntry>()
+        val emittedGroups = mutableSetOf<BudgetGroupKey>()
+        val groupMap = shown
+            .filter { it.entity.templateId != null }
+            .groupBy { BudgetGroupKey(it.entity.templateId!!, it.startDate, it.endDate) }
+        shown.forEach { b ->
+            val tid = b.entity.templateId
+            if (tid == null) {
+                out += BudgetListEntry.Single(b)
+            } else {
+                val key = BudgetGroupKey(tid, b.startDate, b.endDate)
+                if (emittedGroups.add(key)) {
+                    out += BudgetListEntry.Group(key, groupMap[key].orEmpty())
+                }
+            }
+        }
+        out
+    }
+
+    val selectedMainCat = expenseCats.find { it.id == bCategoryId }
+
     PocketSpeedDialFab(
         fabTestTag = "budgets_speed_dial_fab",
         contentDescription = "New budget plan",
         actions = listOf(
             SpeedDialAction(
                 label = "Monthly Budget",
-                subLabel = "Plan regular monthly category limits",
+                subLabel = stringResource(R.string.budget_tpl_fab_monthly_sub),
                 icon = Icons.Default.CalendarMonth,
                 accentColor = Color(0xFF0B6B54),
                 testTag = "new_budget_button",
-                onClick = { openBudgetModal("monthly") }
+                onClick = {
+                    templatesInitialTab = "monthly"
+                    templatesOpen = true
+                }
             ),
             SpeedDialAction(
                 label = "Event Budget",
-                subLabel = "Wedding, festival, trip or celebration",
+                subLabel = stringResource(R.string.budget_tpl_fab_event_sub),
                 icon = Icons.Default.Celebration,
                 accentColor = Color(0xFF7C3AED),
                 testTag = "new_event_budget_button",
-                onClick = { openBudgetModal("event") }
+                onClick = {
+                    templatesInitialTab = "event"
+                    templatesOpen = true
+                }
             )
         )
     )
@@ -544,16 +650,16 @@ fun BudgetsScreen(
             StatCard(
                 label = "Already spent",
                 value = FormatUtils.money(spent, compact = true),
-                sub = "Used ${FormatUtils.pct(if (total > 0) (spent / total) * 100.0 else 0.0)}",
+                sub = "Used ${FormatUtils.pct(if (totalPaise > 0L) (spentPaise.toDouble() / totalPaise.toDouble()) * 100.0 else 0.0)}",
                 tone = BadgeTone.WARN,
                 modifier = Modifier.weight(1f)
             )
         }
         StatCard(
             label = "Remaining",
-            value = FormatUtils.money(total - spent, compact = true),
+            value = formatBudgetTemplatePaise(totalPaise - spentPaise),
             sub = "Against plan",
-            tone = if (total - spent >= 0) BadgeTone.GOOD else BadgeTone.BAD,
+            tone = if (totalPaise - spentPaise >= 0L) BadgeTone.GOOD else BadgeTone.BAD,
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -584,51 +690,85 @@ fun BudgetsScreen(
                         modifier = Modifier.size(15.dp)
                     )
                 },
-                onClick = { templatesOpen = true },
+                onClick = {
+                    templatesInitialTab = if (filter == "event") "event" else "monthly"
+                    templatesOpen = true
+                },
                 testTag = "budgets_open_templates_button"
             )
         }
 
-        if (shown.isEmpty()) {
+        if (displayEntries.isEmpty()) {
             Panel {
                 EmptyStateBox(
                     title = "No budgets yet",
-                    sub = "Create an event budget (such as a wedding or trip) or a monthly household budget broken down by sub-categories.",
+                    sub = "Create an event budget (such as a wedding or festival) or a monthly household budget from ready-made templates.",
                     iconName = "folder"
                 )
             }
         } else {
-            shown.forEach { b ->
-                val over = b.progress > 100.0
-                Panel(padded = false) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        (if (over) c.coral else c.brand500).copy(alpha = 0.1f),
-                                        Color.Transparent
+            displayEntries.forEach { entry ->
+                when (entry) {
+                    is BudgetListEntry.Group -> {
+                        val rows = entry.rows
+                        val templateBundle = templatesById[entry.key.templateId]
+                        val groupTitle = templateBundle?.template?.name
+                            ?: stringResource(R.string.budget_tpl_default_group_name)
+                        val iconKey = templateBundle?.template?.iconKey
+                            ?: rows.firstOrNull()?.entity?.iconKey
+                            ?: "wallet"
+                        val period = rows.firstOrNull()?.period ?: "monthly"
+                        val groupPlannedPaise = rows.sumOf { doubleToExactPaise(it.amount) }
+                        val groupSpentPaise = deduplicatedSpentPaise(rows)
+                        val groupRemainingPaise = groupPlannedPaise - groupSpentPaise
+                        val groupProgress = if (groupPlannedPaise > 0L) {
+                            (groupSpentPaise.toDouble() / groupPlannedPaise.toDouble()) * 100.0
+                        } else 0.0
+                        val over = groupSpentPaise > groupPlannedPaise && groupPlannedPaise > 0L
+                        val expanded = entry.key in expandedGroupKeys
+                        val catCountLabel = if (rows.size == 1) {
+                            stringResource(R.string.budget_group_category_count_one)
+                        } else {
+                            stringResource(R.string.budget_group_category_count_many, rows.size)
+                        }
+
+                        Panel(padded = false) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                (if (over) c.coral else c.brand500).copy(alpha = 0.11f),
+                                                Color.Transparent
+                                            )
+                                        )
                                     )
-                                )
-                            )
-                            .padding(16.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    val iconKey = b.entity.iconKey
-                                    if (!iconKey.isNullOrBlank()) {
+                                    .clickable {
+                                        expandedGroupKeys = if (expanded) {
+                                            expandedGroupKeys - entry.key
+                                        } else {
+                                            expandedGroupKeys + entry.key
+                                        }
+                                    }
+                                    .padding(16.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
+                                                .size(38.dp)
+                                                .clip(RoundedCornerShape(12.dp))
                                                 .background(c.brand600.copy(alpha = if (c.isDark) 0.24f else 0.12f))
-                                                .border(1.dp, c.mint.copy(alpha = 0.28f), CircleShape),
+                                                .border(1.dp, c.mint.copy(alpha = 0.3f), RoundedCornerShape(12.dp)),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
@@ -638,100 +778,445 @@ fun BudgetsScreen(
                                                     stringResource(budgetTemplateIconLabelRes(iconKey))
                                                 ),
                                                 tint = if (c.isDark) c.mint else c.brand600,
-                                                modifier = Modifier.size(15.dp)
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = groupTitle,
+                                                    fontFamily = SoraFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 15.5.sp,
+                                                    color = c.ink900,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                PocketBadge(
+                                                    text = FormatUtils.PERIOD_LABEL[period] ?: period,
+                                                    tone = if (period == "event") BadgeTone.WARN else BadgeTone.BRAND
+                                                )
+                                                if (over) PocketBadge(text = "Over limit", tone = BadgeTone.BAD)
+                                            }
+                                            Text(
+                                                text = "$catCountLabel · ${FormatUtils.formatDate(entry.key.startDate)} – ${FormatUtils.formatDate(entry.key.endDate)}",
+                                                fontFamily = PlusJakartaFontFamily,
+                                                fontSize = 11.5.sp,
+                                                color = c.ink600,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
-                                    Text(b.name, fontFamily = SoraFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, color = c.ink900)
-                                    PocketBadge(
-                                        text = FormatUtils.PERIOD_LABEL[b.period] ?: b.period,
-                                        tone = if (b.period == "event") BadgeTone.WARN else BadgeTone.BRAND
-                                    )
-                                    if (over) PocketBadge(text = "Over limit", tone = BadgeTone.BAD)
-                                }
-                                val metaLine = if (b.items.isEmpty() && b.categoryName != null) {
-                                    stringResource(
-                                        R.string.budget_card_main_only_meta,
-                                        b.categoryName,
-                                        FormatUtils.relativeDay(b.endDate)
-                                    )
-                                } else {
-                                    "${b.categoryName?.let { "Main: $it · " } ?: ""}${FormatUtils.bn(b.items.size)} sub-buckets · ${FormatUtils.relativeDay(b.endDate)}"
-                                }
-                                Text(
-                                    text = metaLine,
-                                    fontFamily = PlusJakartaFontFamily,
-                                    fontSize = 11.5.sp,
-                                    color = c.ink600
-                                )
-                            }
-                            IconButton(onClick = { viewModel.requestDeleteBudget(b.id) }, modifier = Modifier.size(30.dp)) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete budget", tint = c.coral, modifier = Modifier.size(16.dp))
-                            }
-                        }
 
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            Column {
-                                Text("SPENT", fontSize = 9.5.sp, color = c.ink600, fontFamily = PlusJakartaFontFamily)
-                                Text(FormatUtils.money(b.spent), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = if (over) c.coral else c.ink900, fontFamily = SpaceGroteskFontFamily)
+                                    IconButton(
+                                        onClick = {
+                                            expandedGroupKeys = if (expanded) {
+                                                expandedGroupKeys - entry.key
+                                            } else {
+                                                expandedGroupKeys + entry.key
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            contentDescription = stringResource(
+                                                if (expanded) R.string.budget_group_collapse_desc
+                                                else R.string.budget_group_expand_desc
+                                            ),
+                                            tint = c.ink700,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = stringResource(R.string.budget_group_spent_label),
+                                            fontSize = 9.5.sp,
+                                            color = c.ink600,
+                                            fontFamily = PlusJakartaFontFamily
+                                        )
+                                        Text(
+                                            text = formatBudgetTemplatePaise(groupSpentPaise),
+                                            fontSize = 20.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (over) c.coral else c.ink900,
+                                            fontFamily = SpaceGroteskFontFamily
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = stringResource(R.string.budget_group_remaining_label),
+                                            fontSize = 9.5.sp,
+                                            color = c.ink600,
+                                            fontFamily = PlusJakartaFontFamily
+                                        )
+                                        Text(
+                                            text = formatBudgetTemplatePaise(abs(groupRemainingPaise)),
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (over) c.coral else if (c.isDark) c.mint else c.brand600,
+                                            fontFamily = SpaceGroteskFontFamily
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = stringResource(R.string.budget_group_planned_label),
+                                            fontSize = 9.5.sp,
+                                            color = c.ink600,
+                                            fontFamily = PlusJakartaFontFamily
+                                        )
+                                        Text(
+                                            text = formatBudgetTemplatePaise(groupPlannedPaise),
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = c.ink700,
+                                            fontFamily = SpaceGroteskFontFamily
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(8.dp))
+                                PocketBar(
+                                    value = min(groupProgress, 100.0),
+                                    color = if (over) c.coral else c.brand600,
+                                    height = 8.dp
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.budget_group_used_label, FormatUtils.pct(groupProgress)),
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 11.sp,
+                                        color = if (over) c.coral else c.ink600
+                                    )
+                                    Text(
+                                        text = if (over) {
+                                            stringResource(R.string.budget_group_over_label, formatBudgetTemplatePaise(groupSpentPaise - groupPlannedPaise))
+                                        } else {
+                                            stringResource(R.string.budget_group_left_label, formatBudgetTemplatePaise(groupRemainingPaise))
+                                        },
+                                        fontFamily = SpaceGroteskFontFamily,
+                                        fontSize = 11.sp,
+                                        color = if (over) c.coral else c.brand600
+                                    )
+                                }
                             }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text("BUDGET", fontSize = 9.5.sp, color = c.ink600, fontFamily = PlusJakartaFontFamily)
-                                Text(FormatUtils.money(b.amount), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.ink700, fontFamily = SpaceGroteskFontFamily)
+
+                            AnimatedVisibility(visible = expanded) {
+                                Column {
+                                    HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        rows.forEachIndexed { idx, b ->
+                                            val rowOver = b.progress > 100.0
+                                            val rowPlannedPaise = doubleToExactPaise(b.amount)
+                                            val rowSpentPaise = doubleToExactPaise(b.spent)
+                                            val rowRemPaise = rowPlannedPaise - rowSpentPaise
+                                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = b.name,
+                                                            fontFamily = SoraFontFamily,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontSize = 13.sp,
+                                                            color = c.ink900,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        if (b.categoryName != null && !b.categoryName.equals(b.name, ignoreCase = true)) {
+                                                            Text(
+                                                                text = b.categoryName,
+                                                                fontFamily = PlusJakartaFontFamily,
+                                                                fontSize = 10.5.sp,
+                                                                color = c.ink600
+                                                            )
+                                                        }
+                                                    }
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                editingRowBudget = b
+                                                                editRowName = b.name
+                                                                editRowAmount = formatBudgetPaiseForInput(rowPlannedPaise)
+                                                            }
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Edit,
+                                                                contentDescription = stringResource(R.string.budget_row_edit_desc),
+                                                                tint = if (c.isDark) c.mint else c.brand600,
+                                                                modifier = Modifier.size(17.dp)
+                                                            )
+                                                        }
+                                                        IconButton(onClick = { viewModel.requestDeleteBudget(b.id) }) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.DeleteOutline,
+                                                                contentDescription = stringResource(R.string.budget_row_delete_desc),
+                                                                tint = c.coral,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                PocketBar(
+                                                    value = min(b.progress, 100.0),
+                                                    color = if (rowOver) c.coral else c.brand600,
+                                                    height = 5.dp
+                                                )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        text = "${formatBudgetTemplatePaise(rowSpentPaise)} / ${formatBudgetTemplatePaise(rowPlannedPaise)}",
+                                                        fontFamily = SpaceGroteskFontFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 11.sp,
+                                                        color = if (rowOver) c.coral else c.ink800
+                                                    )
+                                                    Text(
+                                                        text = if (rowOver) {
+                                                            stringResource(R.string.budget_group_over_label, formatBudgetTemplatePaise(rowSpentPaise - rowPlannedPaise))
+                                                        } else {
+                                                            stringResource(R.string.budget_group_left_label, formatBudgetTemplatePaise(rowRemPaise))
+                                                        },
+                                                        fontFamily = SpaceGroteskFontFamily,
+                                                        fontSize = 11.sp,
+                                                        color = if (rowOver) c.coral else c.brand600
+                                                    )
+                                                }
+                                            }
+                                            if (idx < rows.lastIndex) {
+                                                HorizontalDivider(color = c.ink900.copy(alpha = 0.06f))
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        PocketBar(value = min(b.progress, 100.0), color = if (over) c.coral else c.brand600, height = 8.dp)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("${FormatUtils.pct(b.progress)} used", fontFamily = PlusJakartaFontFamily, fontSize = 11.sp, color = if (over) c.coral else c.ink600)
-                            Text(
-                                text = if (over) "${FormatUtils.money(b.spent - b.amount)} over" else "${FormatUtils.money(b.remaining)} left",
-                                fontFamily = SpaceGroteskFontFamily,
-                                fontSize = 11.sp,
-                                color = if (over) c.coral else c.brand600
-                            )
                         }
                     }
 
-                    if (b.items.isNotEmpty()) {
-                        HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text("SUB-CATEGORY BREAKDOWN", fontFamily = PlusJakartaFontFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = c.ink600)
-                            b.items.forEach { it ->
-                                val itemOver = it.actual > it.planned && it.planned > 0
-                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(it.label, fontFamily = PlusJakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = c.ink800)
+                    is BudgetListEntry.Single -> {
+                        val b = entry.budget
+                        val over = b.progress > 100.0
+                        Panel(padded = false) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                (if (over) c.coral else c.brand500).copy(alpha = 0.1f),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                                    .padding(16.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            val iconKey = b.entity.iconKey
+                                            if (!iconKey.isNullOrBlank()) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .background(c.brand600.copy(alpha = if (c.isDark) 0.24f else 0.12f))
+                                                        .border(1.dp, c.mint.copy(alpha = 0.28f), CircleShape),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = budgetTemplateIcon(iconKey),
+                                                        contentDescription = stringResource(
+                                                            R.string.budget_tpl_icon_badge_desc,
+                                                            stringResource(budgetTemplateIconLabelRes(iconKey))
+                                                        ),
+                                                        tint = if (c.isDark) c.mint else c.brand600,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(b.name, fontFamily = SoraFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, color = c.ink900)
+                                            PocketBadge(
+                                                text = FormatUtils.PERIOD_LABEL[b.period] ?: b.period,
+                                                tone = if (b.period == "event") BadgeTone.WARN else BadgeTone.BRAND
+                                            )
+                                            if (over) PocketBadge(text = "Over limit", tone = BadgeTone.BAD)
+                                        }
+                                        val metaLine = if (b.items.isEmpty() && b.categoryName != null) {
+                                            stringResource(
+                                                R.string.budget_card_main_only_meta,
+                                                b.categoryName,
+                                                FormatUtils.relativeDay(b.endDate)
+                                            )
+                                        } else {
+                                            "${b.categoryName?.let { "Main: $it · " } ?: ""}${FormatUtils.bn(b.items.size)} sub-buckets · ${FormatUtils.relativeDay(b.endDate)}"
+                                        }
                                         Text(
-                                            text = "${FormatUtils.money(it.actual)} / ${FormatUtils.money(it.planned)}",
-                                            fontFamily = SpaceGroteskFontFamily,
-                                            fontWeight = FontWeight.Bold,
+                                            text = metaLine,
+                                            fontFamily = PlusJakartaFontFamily,
                                             fontSize = 11.5.sp,
-                                            color = if (itemOver) c.coral else c.ink900
+                                            color = c.ink600
                                         )
                                     }
-                                    PocketBar(value = min(it.progress, 100.0), color = if (itemOver) c.coral else parseHexColor(it.color), height = 5.dp)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                editingRowBudget = b
+                                                editRowName = b.name
+                                                editRowAmount = formatBudgetPaiseForInput(doubleToExactPaise(b.amount))
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = stringResource(R.string.budget_row_edit_desc),
+                                                tint = if (c.isDark) c.mint else c.brand600,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                        IconButton(onClick = { viewModel.requestDeleteBudget(b.id) }) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = stringResource(R.string.budget_row_delete_desc),
+                                                tint = c.coral,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    Column {
+                                        Text("SPENT", fontSize = 9.5.sp, color = c.ink600, fontFamily = PlusJakartaFontFamily)
+                                        Text(FormatUtils.money(b.spent), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = if (over) c.coral else c.ink900, fontFamily = SpaceGroteskFontFamily)
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text("BUDGET", fontSize = 9.5.sp, color = c.ink600, fontFamily = PlusJakartaFontFamily)
+                                        Text(FormatUtils.money(b.amount), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.ink700, fontFamily = SpaceGroteskFontFamily)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                PocketBar(value = min(b.progress, 100.0), color = if (over) c.coral else c.brand600, height = 8.dp)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("${FormatUtils.pct(b.progress)} used", fontFamily = PlusJakartaFontFamily, fontSize = 11.sp, color = if (over) c.coral else c.ink600)
+                                    Text(
+                                        text = if (over) "${FormatUtils.money(b.spent - b.amount)} over" else "${FormatUtils.money(b.remaining)} left",
+                                        fontFamily = SpaceGroteskFontFamily,
+                                        fontSize = 11.sp,
+                                        color = if (over) c.coral else c.brand600
+                                    )
+                                }
+                            }
+
+                            if (b.items.isNotEmpty()) {
+                                HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("SUB-CATEGORY BREAKDOWN", fontFamily = PlusJakartaFontFamily, fontWeight = FontWeight.Bold, fontSize = 10.sp, color = c.ink600)
+                                    b.items.forEach { it ->
+                                        val itemOver = it.actual > it.planned && it.planned > 0
+                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(it.label, fontFamily = PlusJakartaFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = c.ink800)
+                                                Text(
+                                                    text = "${FormatUtils.money(it.actual)} / ${FormatUtils.money(it.planned)}",
+                                                    fontFamily = SpaceGroteskFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.5.sp,
+                                                    color = if (itemOver) c.coral else c.ink900
+                                                )
+                                            }
+                                            PocketBar(value = min(it.progress, 100.0), color = if (itemOver) c.coral else parseHexColor(it.color), height = 5.dp)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    // Edit Individual Budget Limit Modal (works for both grouped rows and standalone cards)
+    PocketModal(
+        open = editingRowBudget != null,
+        onClose = { editingRowBudget = null },
+        title = stringResource(R.string.budget_edit_modal_title),
+        sub = stringResource(R.string.budget_edit_modal_sub),
+        footer = {
+            PocketBtn(
+                text = stringResource(R.string.budget_tpl_cancel_button),
+                variant = BtnVariant.GHOST,
+                onClick = { editingRowBudget = null }
+            )
+            PocketBtn(
+                text = stringResource(R.string.budget_edit_save_button),
+                onClick = {
+                    val target = editingRowBudget ?: return@PocketBtn
+                    val parsedPaise = parseBudgetTemplateAmountPaise(editRowAmount) ?: 0L
+                    viewModel.updateBudgetLimit(
+                        budget = target.entity,
+                        newName = editRowName,
+                        newAmountPaise = parsedPaise,
+                        onSuccess = { editingRowBudget = null }
+                    )
+                },
+                testTag = "budget_edit_save_button"
+            )
+        }
+    ) {
+        PocketField(label = stringResource(R.string.budget_edit_name_label)) {
+            PocketInput(
+                value = editRowName,
+                onValueChange = { editRowName = it }
+            )
+        }
+        PocketField(label = stringResource(R.string.budget_edit_amount_label)) {
+            PocketMoneyInput(
+                value = editRowAmount,
+                onValueChange = { editRowAmount = it }
+            )
         }
     }
 

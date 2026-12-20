@@ -208,6 +208,103 @@
     <string name="budget_tpl_applied_many">Created %1$d budgets (%2$s total)</string>
     <string name="budget_card_main_only_meta">Main: %1$s · %2$s</string>
     <string name="budget_tpl_icon_badge_desc">Budget icon %1$s</string>
+    <string name="budget_tpl_tab_monthly">Monthly &amp; Custom</string>
+    <string name="budget_tpl_tab_event">Events</string>
+    <string name="budget_tpl_tab_all">All</string>
+    <string name="budget_tpl_single_custom_link">Single custom plan</string>
+    <string name="budget_tpl_subtitle_monthly">Monthly, weekly, yearly &amp; custom budget plans</string>
+    <string name="budget_tpl_subtitle_event">Ready-made event plans with smart % splits</string>
+    <string name="budget_tpl_preset_badge">Preset</string>
+    <string name="budget_tpl_filter_empty_title">No templates in this tab yet</string>
+    <string name="budget_tpl_filter_empty_body">Create a custom template or switch tabs to view all saved plans.</string>
+    <string name="budget_tpl_fab_monthly_sub">Plan from monthly or custom templates</string>
+    <string name="budget_tpl_fab_event_sub">Wedding, Birthday, Festival, Funeral &amp; more</string>
+
+    <!-- 5 System Event Templates -->
+    <string name="budget_tpl_event_general_name">General Event</string>
+    <string name="budget_tpl_event_wedding_name">Wedding</string>
+    <string name="budget_tpl_event_birthday_name">Birthday</string>
+    <string name="budget_tpl_event_festival_name">Festival</string>
+    <string name="budget_tpl_event_funeral_name">Funeral</string>
+
+    <string name="budget_tpl_item_venue_setup">Venue &amp; Setup</string>
+    <string name="budget_tpl_item_food_catering">Food &amp; Catering</string>
+    <string name="budget_tpl_item_decor_essentials">Decoration &amp; Essentials</string>
+    <string name="budget_tpl_item_gifts_clothing">Gifts &amp; Clothing</string>
+    <string name="budget_tpl_item_travel_guests">Travel &amp; Guests</string>
+    <string name="budget_tpl_item_misc">Misc</string>
+
+    <string name="budget_tpl_item_bridal_wear">Bridal Wear</string>
+    <string name="budget_tpl_item_groom_wear">Groom Wear</string>
+    <string name="budget_tpl_item_jewellery">Jewellery</string>
+    <string name="budget_tpl_item_cosmetics">Cosmetics</string>
+    <string name="budget_tpl_item_photography">Photography</string>
+    <string name="budget_tpl_item_videography">Videography</string>
+    <string name="budget_tpl_item_registration">Registration</string>
+    <string name="budget_tpl_item_reception">Reception</string>
+    <string name="budget_tpl_item_guests_procession">Guests/Procession</string>
+    <string name="budget_tpl_item_honeymoon">Honeymoon</string>
+    <string name="budget_tpl_item_wedding_gifts">Wedding Gifts</string>
+
+    <string name="budget_tpl_item_cake_food">Cake &amp; Food</string>
+    <string name="budget_tpl_item_decoration">Decoration</string>
+    <string name="budget_tpl_item_gifts">Gifts</string>
+    <string name="budget_tpl_item_venue">Venue</string>
+    <string name="budget_tpl_item_entertainment">Entertainment</string>
+
+    <string name="budget_tpl_item_festival_decor">Decorations/Idol/Setup</string>
+    <string name="budget_tpl_item_flowers_essentials">Flowers &amp; Essentials</string>
+    <string name="budget_tpl_item_food_sweets_prasad">Food/Sweets/Prasad</string>
+    <string name="budget_tpl_item_clothes_gifts">Clothes &amp; Gifts</string>
+    <string name="budget_tpl_item_cultural_events">Cultural/Events</string>
+
+    <string name="budget_tpl_item_rituals_arrangements">Rituals &amp; Arrangements</string>
+    <string name="budget_tpl_item_ceremony_venue">Ceremony/Venue</string>
+    <string name="budget_tpl_item_food_hospitality">Food &amp; Hospitality</string>
+    <string name="budget_tpl_item_travel">Travel</string>
+    <string name="budget_tpl_item_legal_misc">Legal/Misc</string>
+
+    <!-- Dual Rupee & % Allocation + Unsaved Changes Guard -->
+    <string name="budget_tpl_total_budget_label">Total Budget (%1$s) — optional</string>
+    <string name="budget_tpl_total_budget_placeholder">Enter total to split by %</string>
+    <string name="budget_tpl_autofill_percent_button">Auto-fill by suggested %</string>
+    <string name="budget_tpl_mode_percent">%</string>
+    <string name="budget_tpl_percent_placeholder">0</string>
+    <string name="budget_tpl_suggested_pct_tag">%1$s%%</string>
+    <string name="budget_tpl_alloc_summary_exact">Allocated: 100% • Balanced</string>
+    <string name="budget_tpl_alloc_summary_remaining">Allocated: %1$s%% • Remaining: %2$s</string>
+    <string name="budget_tpl_alloc_summary_over">Over by %1$s%% (%2$s)</string>
+    <string name="budget_tpl_alloc_summary_pct_over">Over by %1$s%%</string>
+    <string name="budget_tpl_alloc_summary_pct_only">Allocated: %1$s%%</string>
+    <string name="budget_tpl_alloc_row_pct_hint">%1$s%% of total</string>
+    <string name="budget_tpl_err_invalid_percent">Enter a valid non-negative percentage</string>
+    <string name="budget_tpl_discard_title">Discard unsaved changes?</string>
+    <string name="budget_tpl_discard_body">You have unsaved entries in this form. If you leave now, your changes will be lost.</string>
+    <string name="budget_tpl_keep_editing_button">Keep Editing</string>
+    <string name="budget_tpl_discard_button">Discard</string>
+
+    <!-- Grouped Budget Cards & Edit Limit -->
+    <string name="budget_group_category_count_one">1 category</string>
+    <string name="budget_group_category_count_many">%1$d categories</string>
+    <string name="budget_group_planned_label">PLANNED</string>
+    <string name="budget_group_spent_label">SPENT</string>
+    <string name="budget_group_remaining_label">REMAINING</string>
+    <string name="budget_group_over_label">%1$s over</string>
+    <string name="budget_group_left_label">%1$s left</string>
+    <string name="budget_group_used_label">%1$s used</string>
+    <string name="budget_group_expand_desc">Expand budget categories</string>
+    <string name="budget_group_collapse_desc">Collapse budget categories</string>
+    <string name="budget_row_edit_desc">Edit budget limit</string>
+    <string name="budget_row_delete_desc">Delete budget category</string>
+    <string name="budget_edit_modal_title">Edit Budget Limit</string>
+    <string name="budget_edit_modal_sub">Adjust the name or planned amount for this category</string>
+    <string name="budget_edit_name_label">Budget name</string>
+    <string name="budget_edit_amount_label">Planned limit</string>
+    <string name="budget_edit_save_button">Save Changes</string>
+    <string name="budget_edit_updated_toast">Updated “%1$s”</string>
+    <string name="budget_edit_err_invalid">Enter a valid name and amount greater than 0</string>
+    <string name="budget_tpl_default_group_name">Budget Plan</string>
+
 
     <!-- Investments & Valuation Insights -->
     <string name="inv_screen_title">Investments</string>
