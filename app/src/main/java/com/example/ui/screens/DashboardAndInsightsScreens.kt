@@ -25,16 +25,20 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.ProfileMetadata
 import com.example.domain.CategorySlice
 import com.example.domain.DashboardData
 import com.example.domain.FormatUtils
+import com.example.domain.InvestmentEngine
 import com.example.domain.MemberExpenseReportEngine
 import com.example.ui.components.*
 import com.example.ui.theme.PlusJakartaFontFamily
@@ -46,6 +50,7 @@ import com.example.viewmodel.AppScreen
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.QuickMode
+import com.example.viewmodel.observeInvestmentsWithValuations
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import kotlin.math.abs
@@ -133,7 +138,9 @@ fun DashboardScreen(
 
     val dash = state.dash ?: return
     val s = dash.summary
-    val expenseDelta = if (dash.prevExpense > 0) ((dash.monthExpense - dash.prevExpense) / dash.prevExpense) * 100.0 else 0.0
+    val invFlow = remember(viewModel) { viewModel.observeInvestmentsWithValuations() }
+    val invSummaries by invFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val invPortfolio = remember(invSummaries) { InvestmentEngine.computePortfolioSummary(invSummaries) }
 
     PocketModal(
         open = quickReminderOpen,
@@ -204,7 +211,7 @@ fun DashboardScreen(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Dashboard Top Header with Tactile 3D Profile Switcher Pill
         Row(
@@ -609,343 +616,107 @@ fun DashboardScreen(
             )
         }
 
-        // Quick-access Expense Attribution Report Card (Family Member Report / Staff & Asset Report)
-        MemberReportShortcutCard(
+        // Slim single-row Expense Attribution Report strip
+        CompactMemberReportStrip(
             state = state,
             testTag = "dashboard_member_report_card",
-            compact = false,
             onClick = { viewModel.navigateTo(AppScreen.MEMBER_REPORT) }
         )
 
-        // 6 Module Feature Cards
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SectionLabel(text = "Your modules at a glance")
-
-            ModuleFeatureCard(
-                title = "Accounts",
-                caption = "${FormatUtils.bn(dash.accounts.size)} accounts linked",
-                iconName = "wallet",
-                accentHex = "#0b6b54",
-                metrics = listOf(
-                    Triple("Net worth", FormatUtils.money(dash.totalBalance, compact = true), BadgeTone.GOOD),
-                    Triple("In this month", FormatUtils.money(dash.monthIncome, compact = true), BadgeTone.GOOD),
-                    Triple("Out this month", FormatUtils.money(dash.monthExpense, compact = true), BadgeTone.BAD)
-                ),
-                statusText = if (dash.totalBalance >= 0) "Healthy — all accounts in the green" else "One or more accounts are negative",
-                statusTone = if (dash.totalBalance >= 0) BadgeTone.GOOD else BadgeTone.BAD,
-                ctaLabel = "Manage accounts",
-                onClick = { viewModel.navigateTo(AppScreen.ACCOUNTS) }
-            )
-
-            ModuleFeatureCard(
-                title = "Transactions",
-                caption = "Income, expense & transfer ledger",
-                iconName = "arrow-left-right",
-                accentHex = "#0e7490",
-                metrics = listOf(
-                    Triple("Today in", FormatUtils.money(dash.todayIncome, compact = true), BadgeTone.GOOD),
-                    Triple("Today out", FormatUtils.money(dash.todayExpense, compact = true), BadgeTone.BAD),
-                    Triple("Net today", FormatUtils.money(dash.todayNet, sign = true, compact = true), if (dash.todayNet >= 0) BadgeTone.GOOD else BadgeTone.BAD)
-                ),
-                statusText = "${if (expenseDelta <= 0) "Spending is down" else "Spending is up"} ${FormatUtils.pct(abs(expenseDelta), 1)} vs last month",
-                statusTone = if (expenseDelta <= 0) BadgeTone.GOOD else BadgeTone.WARN,
-                progress = if (dash.monthIncome > 0) min(100.0, (dash.monthExpense / dash.monthIncome) * 100.0) else 0.0,
-                ctaLabel = "Open ledger",
-                onClick = { viewModel.navigateTo(AppScreen.TRANSACTIONS) }
-            )
-
-            if (state.featureFlags.goalsAndBudgets) {
-                ModuleFeatureCard(
-                    title = "Budgets",
-                    caption = "${FormatUtils.bn(dash.budgets.size)} active plans",
-                    iconName = "folder",
-                    accentHex = "#7c3aed",
-                    metrics = listOf(
-                        Triple("Planned", FormatUtils.money(s.budgetTotal, compact = true), BadgeTone.NEUTRAL),
-                        Triple("Spent", FormatUtils.money(s.budgetSpent, compact = true), if (s.budgetProgress > 90) BadgeTone.BAD else BadgeTone.WARN),
-                        Triple("Left", FormatUtils.money(max(0.0, s.budgetTotal - s.budgetSpent), compact = true), BadgeTone.GOOD)
-                    ),
-                    statusText = if (s.budgetProgress > 100) "Over budget — review your plans" else "${FormatUtils.pct(s.budgetProgress)} of the plan used",
-                    statusTone = if (s.budgetProgress > 100) BadgeTone.BAD else if (s.budgetProgress > 80) BadgeTone.WARN else BadgeTone.GOOD,
-                    progress = s.budgetProgress,
-                    ctaLabel = "Open planner",
-                    onClick = { viewModel.navigateTo(AppScreen.BUDGETS) }
-                )
-            }
-
-            if (state.featureFlags.splitAndShare) {
-                ModuleFeatureCard(
-                    title = "Split & Shares",
-                    caption = "${FormatUtils.bn(dash.groups.size)} group expenses",
-                    iconName = "users",
-                    accentHex = "#2f9e7d",
-                    metrics = listOf(
-                        Triple("Group spend", FormatUtils.money(dash.groups.sumOf { it.totalExpense }, compact = true), BadgeTone.NEUTRAL),
-                        Triple("You get back", FormatUtils.money(max(0.0, dash.groups.sumOf { it.myNet }), compact = true), BadgeTone.GOOD),
-                        Triple("Unsettled", FormatUtils.money(s.splitUnsettled, compact = true), if (s.splitUnsettled > 0) BadgeTone.WARN else BadgeTone.GOOD)
-                    ),
-                    statusText = if (s.splitUnsettled > 0.5) "Some members still owe their share" else "Everything settled up",
-                    statusTone = if (s.splitUnsettled > 0.5) BadgeTone.WARN else BadgeTone.GOOD,
-                    ctaLabel = "Open groups",
-                    onClick = { viewModel.navigateTo(AppScreen.SPLIT) }
-                )
-            }
-
-            if (state.featureFlags.debtsAndLoans) {
-                ModuleFeatureCard(
-                    title = "Debts & Dues",
-                    caption = "Lending, borrowing & SMS alerts",
-                    iconName = "banknote",
-                    accentHex = "#b83a55",
-                    metrics = listOf(
-                        Triple("You receive", FormatUtils.money(s.receivable, compact = true), BadgeTone.GOOD),
-                        Triple("You owe", FormatUtils.money(s.payable, compact = true), BadgeTone.BAD),
-                        Triple("Overdue", FormatUtils.bn(s.overdueCount), if (s.overdueCount > 0) BadgeTone.BAD else BadgeTone.NEUTRAL)
-                    ),
-                    statusText = if (s.netDebt >= 0) "Net position: you are owed ${FormatUtils.money(s.netDebt, compact = true)}"
-                    else "Net position: you owe ${FormatUtils.money(abs(s.netDebt), compact = true)}",
-                    statusTone = if (s.netDebt >= 0) BadgeTone.GOOD else BadgeTone.BAD,
-                    ctaLabel = "Manage dues",
-                    onClick = { viewModel.navigateTo(AppScreen.DEBTS) }
-                )
-            }
-
-            if (state.featureFlags.goalsAndBudgets) {
-                ModuleFeatureCard(
-                    title = "Savings Goals",
-                    caption = "${FormatUtils.bn(dash.goals.size)} goals in progress",
-                    iconName = "target",
-                    accentHex = "#e39a2c",
-                    metrics = listOf(
-                        Triple("Saved", FormatUtils.money(s.goalSaved, compact = true), BadgeTone.GOOD),
-                        Triple("Target", FormatUtils.money(s.goalTarget, compact = true), BadgeTone.NEUTRAL),
-                        Triple("To go", FormatUtils.money(max(0.0, s.goalTarget - s.goalSaved), compact = true), BadgeTone.WARN)
-                    ),
-                    statusText = "${FormatUtils.pct(s.goalProgress)} of all targets reached",
-                    statusTone = BadgeTone.GOOD,
-                    progress = s.goalProgress,
-                    ctaLabel = "Open goals",
-                    onClick = { viewModel.navigateTo(AppScreen.GOALS) }
-                )
-            }
+        // Compact 2x2 Bento Grid (removes redundant Accounts & Transactions cards)
+        val enabledBentoKeys = buildList {
+            if (state.featureFlags.goalsAndBudgets) add("budgets")
+            if (state.featureFlags.goalsAndBudgets) add("goals")
+            if (state.featureFlags.debtsAndLoans) add("debts")
+            if (state.featureFlags.splitAndShare) add("split")
+            if (state.featureFlags.investments) add("investments")
         }
 
-        // Last 14 Days Trend Chart
-        Panel {
-            PanelHead(
-                title = "Last 14 days",
-                sub = "Money in versus money out, day by day",
-                icon = { Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, tint = c.brand600, modifier = Modifier.size(18.dp)) },
-                right = {
-                    Text(
-                        text = "Full insights →",
-                        fontFamily = PlusJakartaFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.5.sp,
-                        color = c.brand600,
-                        modifier = Modifier.clickable { viewModel.navigateTo(AppScreen.INSIGHTS) }
-                    )
-                }
-            )
-            TrendChart(data = dash.trend)
-        }
+        if (enabledBentoKeys.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionLabel(text = stringResource(R.string.dash_modules_section))
 
-        // Where it went (Interactive Category Donut)
-        Panel {
-            val monthTotalPaise = remember(dash.monthExpense) {
-                MemberExpenseReportEngine.toMinorUnits(dash.monthExpense)
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = monthTotalPaise > 0L || dash.categorySplit.isNotEmpty()) {
-                        categorySheetSelection = CATEGORY_SHEET_ALL_ID
-                    }
-                    .testTag("where_it_went_header_btn")
-            ) {
-                PanelHead(
-                    title = "Where it went",
-                    sub = "This month by category · Tap to inspect",
-                    icon = { PocketIco(name = "folder", tint = c.brand600, size = 18.dp) },
-                    right = if (monthTotalPaise > 0L || dash.categorySplit.isNotEmpty()) {
-                        {
-                            Text(
-                                text = "All →",
-                                fontFamily = PlusJakartaFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp,
-                                color = c.brand600,
-                                modifier = Modifier.padding(top = 2.dp)
-                            )
-                        }
-                    } else null
-                )
-            }
-            if (dash.categorySplit.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { categorySheetSelection = CATEGORY_SHEET_ALL_ID }
-                        .padding(vertical = 4.dp)
-                        .testTag("where_it_went_donut_btn")
-                ) {
-                    DonutChart(
-                        data = dash.categorySplit,
-                        centerContent = {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = "SPENT",
-                                    fontFamily = PlusJakartaFontFamily,
-                                    fontSize = 9.5.sp,
-                                    color = c.ink600
-                                )
-                                Text(
-                                    text = MemberExpenseReportEngine.formatMinorUnits(monthTotalPaise, compact = true),
-                                    fontFamily = SpaceGroteskFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp,
-                                    color = c.ink900
-                                )
+                enabledBentoKeys.chunked(2).forEach { pair ->
+                    if (pair.size == 2) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            pair.forEach { key ->
+                                when (key) {
+                                    "budgets" -> BentoBudgetsCard(
+                                        dash = dash,
+                                        onClick = { viewModel.navigateTo(AppScreen.BUDGETS) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    "goals" -> BentoGoalsCard(
+                                        dash = dash,
+                                        onClick = { viewModel.navigateTo(AppScreen.GOALS) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    "debts" -> BentoDebtsCard(
+                                        dash = dash,
+                                        onClick = { viewModel.navigateTo(AppScreen.DEBTS) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    "split" -> BentoSplitCard(
+                                        dash = dash,
+                                        onClick = { viewModel.navigateTo(AppScreen.SPLIT) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    "investments" -> BentoInvestmentsCard(
+                                        portfolio = invPortfolio,
+                                        holdingCount = invSummaries.size,
+                                        wide = false,
+                                        onClick = { viewModel.navigateTo(AppScreen.INVESTMENTS) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    dash.categorySplit.take(5).forEach { slice ->
-                        val slicePaise = remember(slice.value) {
-                            MemberExpenseReportEngine.toMinorUnits(slice.value)
-                        }
-                        val sliceBp = remember(slicePaise, monthTotalPaise) {
-                            MemberExpenseReportEngine.shareBasisPoints(slicePaise, monthTotalPaise)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { categorySheetSelection = slice.id }
-                                .heightIn(min = 48.dp)
-                                .padding(horizontal = 6.dp, vertical = 6.dp)
-                                .testTag("where_it_went_cat_row_${slice.id}"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(parseHexColor(slice.color))
+                    } else {
+                        val soloKey = pair.first()
+                        when (soloKey) {
+                            "budgets" -> BentoBudgetsCard(
+                                dash = dash,
+                                onClick = { viewModel.navigateTo(AppScreen.BUDGETS) }
                             )
-                            Text(
-                                text = slice.name,
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 12.sp,
-                                color = c.ink700,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            "goals" -> BentoGoalsCard(
+                                dash = dash,
+                                onClick = { viewModel.navigateTo(AppScreen.GOALS) }
                             )
-                            Text(
-                                text = MemberExpenseReportEngine.formatMinorUnits(slicePaise, compact = true),
-                                fontFamily = SpaceGroteskFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = c.ink900
+                            "debts" -> BentoDebtsCard(
+                                dash = dash,
+                                onClick = { viewModel.navigateTo(AppScreen.DEBTS) }
                             )
-                            Text(
-                                text = MemberExpenseReportEngine.formatBasisPointsPct(sliceBp),
-                                fontFamily = SpaceGroteskFontFamily,
-                                fontSize = 10.5.sp,
-                                color = c.ink600,
-                                modifier = Modifier.width(42.dp),
-                                textAlign = TextAlign.End
+                            "split" -> BentoSplitCard(
+                                dash = dash,
+                                onClick = { viewModel.navigateTo(AppScreen.SPLIT) }
                             )
-                            Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = "Open ${slice.name} transactions",
-                                tint = c.ink600.copy(alpha = 0.6f),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                    if (dash.categorySplit.size > 5) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { categorySheetSelection = CATEGORY_SHEET_ALL_ID }
-                                .heightIn(min = 48.dp)
-                                .padding(horizontal = 6.dp, vertical = 6.dp)
-                                .testTag("where_it_went_all_cats_btn"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "View all ${FormatUtils.bn(dash.categorySplit.size)} categories",
-                                fontFamily = PlusJakartaFontFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp,
-                                color = c.brand600
-                            )
-                            Icon(
-                                imageVector = Icons.Default.ChevronRight,
-                                contentDescription = "View all categories",
-                                tint = c.brand600,
-                                modifier = Modifier.size(16.dp)
+                            "investments" -> BentoInvestmentsCard(
+                                portfolio = invPortfolio,
+                                holdingCount = invSummaries.size,
+                                wide = true,
+                                onClick = { viewModel.navigateTo(AppScreen.INVESTMENTS) }
                             )
                         }
                     }
                 }
-            } else if (monthTotalPaise > 0L) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { categorySheetSelection = CATEGORY_SHEET_ALL_ID }
-                        .heightIn(min = 48.dp)
-                        .padding(horizontal = 8.dp, vertical = 10.dp)
-                        .testTag("where_it_went_uncategorized_btn"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Uncategorized spending this month",
-                            fontFamily = PlusJakartaFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.5.sp,
-                            color = c.ink900
-                        )
-                        Text(
-                            text = "${MemberExpenseReportEngine.formatMinorUnits(monthTotalPaise)} · Tap to assign categories",
-                            fontFamily = PlusJakartaFontFamily,
-                            fontSize = 11.5.sp,
-                            color = c.ink600
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Default.ChevronRight,
-                        contentDescription = "Inspect uncategorized expenses",
-                        tint = c.brand600,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            } else {
-                EmptyStateBox(
-                    title = "No spending yet this month",
-                    sub = "Add an expense and the breakdown appears here",
-                    iconName = "folder"
-                )
             }
         }
 
-        // Recent Activity
+        // Single Tabbed Unified Insights Card ("Where it went" | "Last 14 days")
+        UnifiedInsightsCard(
+            dash = dash,
+            onSelectCategorySheet = { categorySheetSelection = it },
+            onOpenFullInsights = { viewModel.navigateTo(AppScreen.INSIGHTS) }
+        )
+
+        // Compact Recent Activity (latest 4 entries)
         Panel {
             PanelHead(
                 title = "Recent activity",
-                sub = "Your last 6 entries",
+                sub = stringResource(R.string.dash_recent_sub_count, 4),
                 icon = { PocketIco(name = "arrow-left-right", tint = c.brand600, size = 18.dp) },
                 right = {
                     Text(
@@ -960,7 +731,7 @@ fun DashboardScreen(
             )
             if (dash.recent.isNotEmpty()) {
                 Column {
-                    dash.recent.take(6).forEachIndexed { idx, t ->
+                    dash.recent.take(4).forEachIndexed { idx, t ->
                         if (idx > 0) {
                             HorizontalDivider(color = c.ink900.copy(alpha = 0.07f))
                         }
@@ -1125,19 +896,30 @@ private fun HeroCardSection(
             color = Color.White
         )
 
-        // Today pills
+        // Compact Today pills (tappable to open Transactions)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            HeroPill(label = "Today in", value = FormatUtils.money(dash.todayIncome), color = Color(0xFF4EE0B0))
-            HeroPill(label = "Today out", value = FormatUtils.money(dash.todayExpense), color = Color(0xFFFF8E80))
+            HeroPill(
+                label = "Today in",
+                value = FormatUtils.money(dash.todayIncome, compact = true),
+                color = Color(0xFF4EE0B0),
+                onClick = { onNavigate(AppScreen.TRANSACTIONS) }
+            )
+            HeroPill(
+                label = "Today out",
+                value = FormatUtils.money(dash.todayExpense, compact = true),
+                color = Color(0xFFFF8E80),
+                onClick = { onNavigate(AppScreen.TRANSACTIONS) }
+            )
             HeroPill(
                 label = "Net today",
-                value = FormatUtils.money(todayNet, sign = true),
-                color = if (todayNet >= 0) Color(0xFFF2B455) else Color(0xFFFF8E80)
+                value = FormatUtils.money(todayNet, sign = true, compact = true),
+                color = if (todayNet >= 0) Color(0xFFF2B455) else Color(0xFFFF8E80),
+                onClick = { onNavigate(AppScreen.TRANSACTIONS) }
             )
         }
 
@@ -1153,30 +935,30 @@ private fun HeroCardSection(
                     val accColor = parseHexColor(a.color, Color(0xFF4EE0B0))
                     Row(
                         modifier = Modifier
-                            .widthIn(min = 156.dp)
+                            .widthIn(min = 148.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color.White.copy(alpha = 0.08f))
                             .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
                             .clickable { onNavigate(AppScreen.ACCOUNTS) }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(30.dp)
                                 .clip(RoundedCornerShape(9.dp))
                                 .background(accColor.copy(alpha = 0.25f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            PocketIco(name = a.icon, size = 15.dp, tint = Color.White)
+                            PocketIco(name = a.icon, size = 14.dp, tint = Color.White)
                         }
                         Column {
                             Text(
                                 text = a.name,
                                 fontFamily = PlusJakartaFontFamily,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 color = Color(0xFFE2E9E1),
                                 maxLines = 1
                             )
@@ -1184,7 +966,7 @@ private fun HeroCardSection(
                                 text = FormatUtils.money(a.balance),
                                 fontFamily = SpaceGroteskFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 color = Color.White,
                                 maxLines = 1
                             )
@@ -1194,107 +976,24 @@ private fun HeroCardSection(
             }
         }
 
-        // Savings rate inset card
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color.White.copy(alpha = 0.07f))
-                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                PocketRing(
-                    value = max(0.0, rate),
-                    size = 76.dp,
-                    stroke = 7.dp,
-                    color = Color(0xFFE39A2C)
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "${FormatUtils.bn(rate.roundToInt())}%",
-                            fontFamily = SpaceGroteskFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = Color.White
-                        )
-                        Text(
-                            text = "SAVED",
-                            fontFamily = PlusJakartaFontFamily,
-                            fontSize = 8.5.sp,
-                            color = Color.White.copy(alpha = 0.6f)
-                        )
-                    }
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    HeroSummaryRow("Income this month", FormatUtils.money(dash.monthIncome), Color(0xFF4EE0B0))
-                    HeroSummaryRow("Spent this month", FormatUtils.money(dash.monthExpense), Color(0xFFFF8E80))
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
-                    HeroSummaryRow("Left over", FormatUtils.money(dash.monthNet), Color.White, bold = true)
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.06f))
-                        .padding(8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text("AVG DAILY SPEND", fontSize = 9.sp, color = Color.White.copy(alpha = 0.55f), fontFamily = PlusJakartaFontFamily)
-                    Text(
-                        text = FormatUtils.money(dash.summary.avgDailyExpense),
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        fontFamily = SpaceGroteskFontFamily
-                    )
-                }
-                val vsPrevText = if (dash.prevExpense > 0) {
-                    val diffPct = abs(((dash.monthExpense - dash.prevExpense) / dash.prevExpense) * 100.0)
-                    "${if (dash.monthExpense <= dash.prevExpense) "−" else "+"}${FormatUtils.pct(diffPct, 1)}"
-                } else "—"
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.06f))
-                        .padding(8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text("VS LAST MONTH", fontSize = 9.sp, color = Color.White.copy(alpha = 0.55f), fontFamily = PlusJakartaFontFamily)
-                    Text(
-                        text = vsPrevText,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (dash.monthExpense <= dash.prevExpense) Color(0xFF4EE0B0) else Color(0xFFFF8E80),
-                        fontFamily = SpaceGroteskFontFamily
-                    )
-                }
-            }
-        }
+        // Compact Monthly Summary inner card (replaces negative percentage ring)
+        MonthlySummaryInsetCard(
+            monthIncome = dash.monthIncome,
+            monthExpense = dash.monthExpense,
+            monthNet = dash.monthNet,
+            savingsRate = rate
+        )
     }
 }
 
 @Composable
-private fun HeroPill(label: String, value: String, color: Color) {
+private fun HeroPill(label: String, value: String, color: Color, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(11.dp))
             .background(Color.White.copy(alpha = 0.08f))
             .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(11.dp))
+            .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
