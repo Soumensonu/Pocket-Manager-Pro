@@ -20,6 +20,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -566,9 +567,11 @@ fun BudgetsScreen(
         val grouped = state.budgets.filter { it.entity.templateId != null }
             .groupBy { BudgetGroupKey(it.entity.templateId!!, it.startDate, it.endDate) }
             .values
-            .sumOf { deduplicatedSpentPaise(it) }
+            .sumOf { rows ->
+                deduplicatedSpentPaise(rows) + (rows.maxOfOrNull { it.unplannedSpentPaise } ?: 0L)
+            }
         val standalone = state.budgets.filter { it.entity.templateId == null }
-            .sumOf { doubleToExactPaise(it.spent) }
+            .sumOf { doubleToExactPaise(it.spent) + it.unplannedSpentPaise }
         grouped + standalone
     }
     val total = budgetPaiseToExactDouble(totalPaise)
@@ -719,7 +722,9 @@ fun BudgetsScreen(
                             ?: "wallet"
                         val period = rows.firstOrNull()?.period ?: "monthly"
                         val groupPlannedPaise = rows.sumOf { doubleToExactPaise(it.amount) }
-                        val groupSpentPaise = deduplicatedSpentPaise(rows)
+                        val groupUnplannedPaise = rows.maxOfOrNull { it.unplannedSpentPaise } ?: 0L
+                        val groupUnplannedCount = rows.maxOfOrNull { it.unplannedTxCount } ?: 0
+                        val groupSpentPaise = deduplicatedSpentPaise(rows) + groupUnplannedPaise
                         val groupRemainingPaise = groupPlannedPaise - groupSpentPaise
                         val groupProgress = if (groupPlannedPaise > 0L) {
                             (groupSpentPaise.toDouble() / groupPlannedPaise.toDouble()) * 100.0
@@ -1011,6 +1016,51 @@ fun BudgetsScreen(
                                                 HorizontalDivider(color = c.ink900.copy(alpha = 0.06f))
                                             }
                                         }
+                                        if (groupUnplannedPaise > 0L) {
+                                            HorizontalDivider(color = c.ink900.copy(alpha = 0.06f))
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(
+                                                        (if (c.isDark) Color(0xFFF2B455) else Color(0xFFD97706))
+                                                            .copy(alpha = if (c.isDark) 0.14f else 0.10f)
+                                                    )
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                    .testTag("budget_group_unplanned_row"),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = stringResource(R.string.budget_unplanned_tagged_label),
+                                                        fontFamily = PlusJakartaFontFamily,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 12.sp,
+                                                        color = if (c.isDark) Color(0xFFF2B455) else Color(0xFFB45309)
+                                                    )
+                                                    if (groupUnplannedCount > 0) {
+                                                        Text(
+                                                            text = if (groupUnplannedCount == 1) {
+                                                                stringResource(R.string.budget_unplanned_tagged_count_one, groupUnplannedCount)
+                                                            } else {
+                                                                stringResource(R.string.budget_unplanned_tagged_count_many, groupUnplannedCount)
+                                                            },
+                                                            fontFamily = PlusJakartaFontFamily,
+                                                            fontSize = 10.5.sp,
+                                                            color = c.ink600
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = formatBudgetTemplatePaise(groupUnplannedPaise),
+                                                    fontFamily = SpaceGroteskFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.5.sp,
+                                                    color = if (c.isDark) Color(0xFFF2B455) else Color(0xFFB45309)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1019,7 +1069,13 @@ fun BudgetsScreen(
 
                     is BudgetListEntry.Single -> {
                         val b = entry.budget
-                        val over = b.progress > 100.0
+                        val singlePlannedPaise = doubleToExactPaise(b.amount)
+                        val singleSpentPaise = doubleToExactPaise(b.spent) + b.unplannedSpentPaise
+                        val singleRemPaise = singlePlannedPaise - singleSpentPaise
+                        val singleProgress = if (singlePlannedPaise > 0L) {
+                            min(999.0, (singleSpentPaise.toDouble() / singlePlannedPaise.toDouble()) * 100.0)
+                        } else 0.0
+                        val over = singleProgress > 100.0
                         Panel(padded = false) {
                             Column(
                                 modifier = Modifier
@@ -1119,27 +1175,57 @@ fun BudgetsScreen(
                                 ) {
                                     Column {
                                         Text("SPENT", fontSize = 9.5.sp, color = c.ink600, fontFamily = PlusJakartaFontFamily)
-                                        Text(FormatUtils.money(b.spent), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = if (over) c.coral else c.ink900, fontFamily = SpaceGroteskFontFamily)
+                                        Text(formatBudgetTemplatePaise(singleSpentPaise), fontSize = 22.sp, fontWeight = FontWeight.Bold, color = if (over) c.coral else c.ink900, fontFamily = SpaceGroteskFontFamily)
                                     }
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text("BUDGET", fontSize = 9.5.sp, color = c.ink600, fontFamily = PlusJakartaFontFamily)
-                                        Text(FormatUtils.money(b.amount), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.ink700, fontFamily = SpaceGroteskFontFamily)
+                                        Text(formatBudgetTemplatePaise(singlePlannedPaise), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = c.ink700, fontFamily = SpaceGroteskFontFamily)
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
-                                PocketBar(value = min(b.progress, 100.0), color = if (over) c.coral else c.brand600, height = 8.dp)
+                                PocketBar(value = min(singleProgress, 100.0), color = if (over) c.coral else c.brand600, height = 8.dp)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("${FormatUtils.pct(b.progress)} used", fontFamily = PlusJakartaFontFamily, fontSize = 11.sp, color = if (over) c.coral else c.ink600)
+                                    Text("${FormatUtils.pct(singleProgress)} used", fontFamily = PlusJakartaFontFamily, fontSize = 11.sp, color = if (over) c.coral else c.ink600)
                                     Text(
-                                        text = if (over) "${FormatUtils.money(b.spent - b.amount)} over" else "${FormatUtils.money(b.remaining)} left",
+                                        text = if (over) "${formatBudgetTemplatePaise(singleSpentPaise - singlePlannedPaise)} over" else "${formatBudgetTemplatePaise(singleRemPaise)} left",
                                         fontFamily = SpaceGroteskFontFamily,
                                         fontSize = 11.sp,
                                         color = if (over) c.coral else c.brand600
                                     )
+                                }
+                                if (b.unplannedSpentPaise > 0L) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                (if (c.isDark) Color(0xFFF2B455) else Color(0xFFD97706))
+                                                    .copy(alpha = if (c.isDark) 0.14f else 0.10f)
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.budget_unplanned_tagged_label),
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.5.sp,
+                                            color = if (c.isDark) Color(0xFFF2B455) else Color(0xFFB45309)
+                                        )
+                                        Text(
+                                            text = formatBudgetTemplatePaise(b.unplannedSpentPaise),
+                                            fontFamily = SpaceGroteskFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            color = if (c.isDark) Color(0xFFF2B455) else Color(0xFFB45309)
+                                        )
+                                    }
                                 }
                             }
 

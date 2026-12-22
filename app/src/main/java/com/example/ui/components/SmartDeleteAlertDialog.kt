@@ -369,13 +369,32 @@ fun SmartDeleteAlertDialog(
                 }
 
                 is SmartDeleteTarget.Budget -> {
-                    ImpactSummaryBox(
-                        lines = listOf(
-                            "Budget" to target.name,
-                            "Sub-Buckets" to "${FormatUtils.bn(target.bucketCount)} bucket(s)",
-                            "Tracked Spend" to FormatUtils.money(target.spentAmount)
-                        )
-                    )
+                    val summaryLines = buildList {
+                        add("Budget" to target.name)
+                        add("Sub-Buckets" to "${FormatUtils.bn(target.bucketCount)} bucket(s)")
+                        add("Tracked Spend" to FormatUtils.money(target.spentAmount))
+                        if (target.linkedTaggedTxCount > 0) {
+                            add(
+                                androidx.compose.ui.res.stringResource(com.example.R.string.budget_delete_tagged_row_label) to
+                                    FormatUtils.bn(target.linkedTaggedTxCount)
+                            )
+                        }
+                    }
+                    ImpactSummaryBox(lines = summaryLines)
+                    if (target.linkedTaggedTxCount > 0) {
+                        val warningText = if (target.linkedTaggedTxCount == 1) {
+                            androidx.compose.ui.res.stringResource(
+                                com.example.R.string.budget_delete_tagged_warning_one,
+                                target.linkedTaggedTxCount
+                            )
+                        } else {
+                            androidx.compose.ui.res.stringResource(
+                                com.example.R.string.budget_delete_tagged_warning_many,
+                                target.linkedTaggedTxCount
+                            )
+                        }
+                        ImpactBanner(text = warningText, isWarning = true)
+                    }
                 }
 
                 is SmartDeleteTarget.GoalTxn -> {

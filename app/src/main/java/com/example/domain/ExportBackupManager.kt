@@ -383,6 +383,7 @@ object ExportBackupManager {
                     put("feeKind", t.feeKind ?: JSONObject.NULL)
                     put("linkedDebtId", t.linkedDebtId ?: JSONObject.NULL)
                     put("linkedNoteId", t.linkedNoteId ?: JSONObject.NULL)
+                    put("budgetPlanKey", t.budgetPlanKey ?: JSONObject.NULL)
                 })
             }
         })
@@ -1015,7 +1016,8 @@ object ExportBackupManager {
                     feeBearer = o.optNullableString("feeBearer"),
                     feeKind = o.optNullableString("feeKind"),
                     linkedDebtId = o.optNullableInt("linkedDebtId"),
-                    linkedNoteId = o.optNullableInt("linkedNoteId")
+                    linkedNoteId = o.optNullableInt("linkedNoteId"),
+                    budgetPlanKey = o.optNullableString("budgetPlanKey")
                 )
             }
             dao.insertTransactions(list)

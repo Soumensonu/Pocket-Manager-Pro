@@ -72,6 +72,7 @@ data class TxRow(
     val party: String? get() = entity.party
     val note: String? get() = entity.note
     val date: String get() = entity.date
+    val budgetPlanKey: String? get() = entity.budgetPlanKey
 }
 
 data class PersonRow(
@@ -219,7 +220,11 @@ data class BudgetDetail(
     val progress: Double,
     val totalPlanned: Double,
     val items: List<BudgetItemDetail>,
-    val txCount: Int
+    val txCount: Int,
+    val planKey: String = BudgetPlanKeys.planKeyFor(entity),
+    /** Plan-level tagged spend whose category fell outside every row's bucketIds; count once per planKey. */
+    val unplannedSpentPaise: Long = 0L,
+    val unplannedTxCount: Int = 0
 ) {
     val id: Int get() = entity.id
     val name: String get() = entity.name
@@ -459,7 +464,9 @@ data class DashboardSummary(
     val overBudgetCount: Int,
     val splitUnsettled: Double,
     val savingsRate: Double,
-    val avgDailyExpense: Double
+    val avgDailyExpense: Double,
+    val activeEventCount: Int = 0,
+    val budgetShowingEventsOnly: Boolean = false
 )
 
 data class DashboardData(
@@ -938,22 +945,81 @@ object FinanceEngine {
             isPaidBySelf && ge.affectAccountBalance && ge.accountId != null
         }
 
-        return budgets.map { b ->
-            val mine = items.filter { it.budgetId == b.id }
+        val itemsByBudgetId = items.groupBy { it.budgetId }
+        val childrenByParentId = cats.filter { it.parentId != null }.groupBy { it.parentId!! }
+
+        val bucketIdsByBudgetId = HashMap<Int, Set<Int>>(budgets.size)
+        budgets.forEach { b ->
+            val mine = itemsByBudgetId[b.id].orEmpty()
             val bucketIds = mutableSetOf<Int>()
             if (b.categoryId != null) {
                 bucketIds.add(b.categoryId)
-                cats.filter { it.parentId == b.categoryId }.forEach { bucketIds.add(it.id) }
+                childrenByParentId[b.categoryId]?.forEach { bucketIds.add(it.id) }
             }
             mine.forEach { i -> i.subCategoryId?.let { bucketIds.add(it) } }
+            bucketIdsByBudgetId[b.id] = bucketIds
+        }
 
-            val inRange = expenseTxs.filter { it.date in b.startDate..b.endDate }
-            val relevant = inRange.filter {
+        val taggedExpensesByPlanKey = expenseTxs
+            .filter { it.budgetPlanKey != null }
+            .groupBy { it.budgetPlanKey!! }
+
+        val unplannedByPlanKey = HashMap<String, Pair<Long, Int>>()
+        budgets.groupBy { BudgetPlanKeys.planKeyFor(it) }.forEach { (planKey, planRows) ->
+            val taggedForPlan = taggedExpensesByPlanKey[planKey].orEmpty()
+            if (taggedForPlan.isEmpty()) {
+                unplannedByPlanKey[planKey] = 0L to 0
+            } else {
+                val planStart = planRows.minOf { it.startDate }
+                val planEnd = planRows.maxOf { it.endDate }
+                var extraPaise = 0L
+                var extraCount = 0
+                taggedForPlan.forEach { tx ->
+                    if (tx.date in planStart..planEnd) {
+                        val covered = planRows.any { r ->
+                            if (tx.date !in r.startDate..r.endDate) {
+                                false
+                            } else {
+                                val rBuckets = bucketIdsByBudgetId[r.id].orEmpty()
+                                rBuckets.isEmpty() || (tx.categoryId != null && rBuckets.contains(tx.categoryId))
+                            }
+                        }
+                        if (!covered) {
+                            extraPaise += toPaise(tx.amount)
+                            extraCount += 1
+                        }
+                    }
+                }
+                unplannedByPlanKey[planKey] = extraPaise to extraCount
+            }
+        }
+
+        return budgets.map { b ->
+            val key = BudgetPlanKeys.planKeyFor(b)
+            val isEvent = BudgetPlanKeys.isEventBudget(b)
+            val mine = itemsByBudgetId[b.id].orEmpty()
+            val bucketIds = bucketIdsByBudgetId[b.id].orEmpty()
+
+            // Tagged expenses match ONLY their assigned planKey.
+            // Untagged expenses (and self-paid group expenses) match non-event plans only.
+            val eligibleInRange = expenseTxs.filter { tx ->
+                tx.date in b.startDate..b.endDate &&
+                    if (tx.budgetPlanKey != null) {
+                        tx.budgetPlanKey == key
+                    } else {
+                        !isEvent
+                    }
+            }
+            val relevant = eligibleInRange.filter {
                 if (bucketIds.isEmpty()) true else (it.categoryId != null && bucketIds.contains(it.categoryId))
             }
 
-            val gexpsInRange = accountGroupExps.filter { it.date in b.startDate..b.endDate }
-            val relevantGexps = gexpsInRange.filter {
+            val eligibleGexpsInRange = if (isEvent) {
+                emptyList()
+            } else {
+                accountGroupExps.filter { it.date in b.startDate..b.endDate }
+            }
+            val relevantGexps = eligibleGexpsInRange.filter {
                 if (bucketIds.isEmpty()) true else (it.categoryId != null && bucketIds.contains(it.categoryId))
             }
 
@@ -961,8 +1027,8 @@ object FinanceEngine {
             val budgetAmountPaise = toPaise(b.amount)
 
             val detailItems = mine.map { i ->
-                val txActualPaise = inRange.filter { it.categoryId == i.subCategoryId }.sumOf { toPaise(it.amount) }
-                val gexpActualPaise = gexpsInRange.filter { it.categoryId == i.subCategoryId }.sumOf { toPaise(it.amount) }
+                val txActualPaise = eligibleInRange.filter { it.categoryId == i.subCategoryId }.sumOf { toPaise(it.amount) }
+                val gexpActualPaise = eligibleGexpsInRange.filter { it.categoryId == i.subCategoryId }.sumOf { toPaise(it.amount) }
                 val actualPaise = txActualPaise + gexpActualPaise
                 val plannedPaise = toPaise(i.planned)
                 val subCat = i.subCategoryId?.let { catById[it] }
@@ -976,6 +1042,7 @@ object FinanceEngine {
             }
 
             val totalPlannedPaise = if (detailItems.isNotEmpty()) detailItems.sumOf { toPaise(it.planned) } else budgetAmountPaise
+            val (unplannedPaise, unplannedCount) = unplannedByPlanKey[key] ?: (0L to 0)
             BudgetDetail(
                 entity = b,
                 categoryName = b.categoryId?.let { catById[it]?.name },
@@ -984,7 +1051,10 @@ object FinanceEngine {
                 progress = if (budgetAmountPaise > 0L) round2(min(999.0, (spentTotalPaise.toDouble() / budgetAmountPaise.toDouble()) * 100.0)) else 0.0,
                 totalPlanned = fromPaise(totalPlannedPaise),
                 items = detailItems,
-                txCount = relevant.size + relevantGexps.size
+                txCount = relevant.size + relevantGexps.size,
+                planKey = key,
+                unplannedSpentPaise = unplannedPaise,
+                unplannedTxCount = unplannedCount
             )
         }
     }
@@ -1655,8 +1725,42 @@ object FinanceEngine {
         val goalSavedPaise = goals.sumOf { toPaise(it.saved) }
 
         val activeBudgets = budgets.filter { today in it.startDate..it.endDate }
-        val budgetTotalPaise = activeBudgets.sumOf { toPaise(it.amount) }
-        val budgetSpentPaise = activeBudgets.sumOf { toPaise(it.spent) }
+        val activeByPlan = activeBudgets.groupBy { it.planKey }
+        val regularPlans = activeByPlan.filterValues { rows ->
+            rows.none { BudgetPlanKeys.isEventBudget(it.entity) }
+        }
+        val eventPlans = activeByPlan.filterValues { rows ->
+            rows.any { BudgetPlanKeys.isEventBudget(it.entity) }
+        }
+        val showingEventsOnly = regularPlans.isEmpty() && eventPlans.isNotEmpty()
+        val ringPlans = if (regularPlans.isNotEmpty()) regularPlans else eventPlans
+
+        // Deduplicate rows sharing the same (planKey, categoryId) using exact Long paise math.
+        fun planDeduplicatedPaise(rows: List<BudgetDetail>, valueOf: (BudgetDetail) -> Long): Long {
+            val byCategory = mutableMapOf<Int, Long>()
+            var uncategorizedPaise = 0L
+            rows.forEach { row ->
+                val p = valueOf(row)
+                val cid = row.categoryId
+                if (cid == null) {
+                    uncategorizedPaise += p
+                } else {
+                    val prev = byCategory[cid] ?: Long.MIN_VALUE
+                    if (p > prev) byCategory[cid] = p
+                }
+            }
+            return byCategory.values.sum() + uncategorizedPaise
+        }
+
+        val budgetTotalPaise = ringPlans.values.sumOf { rows ->
+            planDeduplicatedPaise(rows) { toPaise(it.amount) }
+        }
+        val budgetSpentPaise = ringPlans.values.sumOf { rows ->
+            val rowsSpentPaise = planDeduplicatedPaise(rows) { toPaise(it.spent) }
+            val unplannedPaise = rows.maxOfOrNull { it.unplannedSpentPaise } ?: 0L
+            rowsSpentPaise + unplannedPaise
+        }
+        val activeEventCount = eventPlans.size
         val overBudgetCount = budgets.count { it.progress > 100.0 || it.items.any { item -> item.planned > 0 && item.actual > item.planned } }
         val splitUnsettledPaise = groups.sumOf { toPaise(it.unsettled) }
 
@@ -1698,7 +1802,9 @@ object FinanceEngine {
                 overBudgetCount = overBudgetCount,
                 splitUnsettled = fromPaise(splitUnsettledPaise),
                 savingsRate = if (monthIncomePaise > 0L) round2(((monthIncomePaise - monthExpensePaise).toDouble() / monthIncomePaise.toDouble()) * 100.0) else 0.0,
-                avgDailyExpense = if (monthExpensePaise > 0L) round2(fromPaise(monthExpensePaise) / dayOfMonth) else 0.0
+                avgDailyExpense = if (monthExpensePaise > 0L) round2(fromPaise(monthExpensePaise) / dayOfMonth) else 0.0,
+                activeEventCount = activeEventCount,
+                budgetShowingEventsOnly = showingEventsOnly
             )
         )
     }

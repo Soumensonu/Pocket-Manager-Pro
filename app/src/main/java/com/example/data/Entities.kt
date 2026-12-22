@@ -105,7 +105,8 @@ data class TransactionEntity(
     val feeBearer: String? = null, // "self" or "recoverable"
     val feeKind: String? = null, // "card_fee", "loan_interest", "late_fee", "card_bill_payment"
     val linkedDebtId: Int? = null,
-    val linkedNoteId: Int? = null
+    val linkedNoteId: Int? = null,
+    val budgetPlanKey: String? = null
 )
 
 @Entity(tableName = "budgets")

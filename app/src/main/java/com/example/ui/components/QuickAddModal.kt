@@ -5,7 +5,9 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -18,6 +20,7 @@ import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -32,8 +36,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.domain.BudgetPlanKeys
 import com.example.domain.FormatUtils
 import com.example.domain.SmartSmsParser
+import com.example.ui.screens.budgetTemplateIcon
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.PocketTheme
 import com.example.ui.theme.SoraFontFamily
@@ -45,6 +52,7 @@ import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.QuickMode
 import com.example.viewmodel.ToastKind
 import com.example.viewmodel.createNoteAndReturnId
+import com.example.viewmodel.observeBudgetTemplatesWithItems
 import kotlin.math.max
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -100,8 +108,18 @@ fun QuickAddModal(
     var showLinkNotePicker by remember(formKey) { mutableStateOf(false) }
     var showNoteCreator by remember(formKey) { mutableStateOf(false) }
     var date by remember(formKey) { mutableStateOf(editingTx?.date ?: FormatUtils.todayStr()) }
+    var selectedBudgetPlanKey by remember(formKey) { mutableStateOf<String?>(editingTx?.budgetPlanKey) }
     var addCategoryDialogOpen by remember(formKey) { mutableStateOf(false) }
     var newCategoryName by remember(formKey) { mutableStateOf("") }
+
+    val budgetTemplatesFlow = remember(viewModel) { viewModel.observeBudgetTemplatesWithItems() }
+    val savedBudgetTemplates by budgetTemplatesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val templateNamesById = remember(savedBudgetTemplates) {
+        savedBudgetTemplates.associate { it.template.id to it.template.name }
+    }
+    val templateIconsById = remember(savedBudgetTemplates) {
+        savedBudgetTemplates.associate { it.template.id to it.template.iconKey }
+    }
 
     // Expense scope: "individual" or "split" (new expense only)
     var expenseScope by remember(formKey, initialScope) {
@@ -158,18 +176,56 @@ fun QuickAddModal(
     val selectedAccountBalance = selectedAccountObj?.balance
     val isSelectedCard = selectedAccountObj?.isCreditCard == true
 
-    // Live Budget Impact Preview when entering an Expense
-    val matchingBudgetInfo: Triple<String, Double, Double>? = remember(mode, categoryId, amount, state.budgets, state.categories) {
+    val defaultGroupLabel = stringResource(R.string.budget_tpl_default_group_name)
+    val matchingPlanOptions = remember(date, state.budgets, templateNamesById, templateIconsById, defaultGroupLabel) {
+        if (!isValidYmdDate(date)) emptyList()
+        else BudgetPlanKeys.activePlanOptionsForDate(
+            budgets = state.budgets,
+            date = date,
+            templateNamesById = templateNamesById,
+            templateIconsById = templateIconsById,
+            defaultGroupLabel = defaultGroupLabel
+        )
+    }
+    val hasArchivedPlanSelection = remember(selectedBudgetPlanKey, matchingPlanOptions) {
+        selectedBudgetPlanKey != null && matchingPlanOptions.none { it.planKey == selectedBudgetPlanKey }
+    }
+    val showBudgetAssignRow = mode == QuickMode.EXPENSE &&
+        !isSplitExpenseMode &&
+        (matchingPlanOptions.any { it.isEvent } ||
+            matchingPlanOptions.size >= 2 ||
+            editingTx?.budgetPlanKey != null ||
+            selectedBudgetPlanKey != null)
+
+    // Live Budget Impact Preview when entering an Expense (strictly isolated by selectedBudgetPlanKey)
+    val matchingBudgetInfo: Triple<String, Double, Double>? = remember(
+        mode,
+        date,
+        categoryId,
+        amount,
+        selectedBudgetPlanKey,
+        state.budgets,
+        state.categories
+    ) {
         if (mode != QuickMode.EXPENSE) null
         else {
             val enteredAmt = amount.toDoubleOrNull() ?: 0.0
             val catId = categoryId
-            val matched = state.budgets.find { b ->
+            val eligible = state.budgets.filter { b ->
+                val inDate = if (isValidYmdDate(date)) date in b.startDate..b.endDate else true
+                if (!inDate) return@filter false
+                if (selectedBudgetPlanKey != null) {
+                    b.planKey == selectedBudgetPlanKey
+                } else {
+                    !BudgetPlanKeys.isEventBudget(b.entity)
+                }
+            }
+            val matched = eligible.find { b ->
                 if (catId == null) false
                 else b.categoryId == catId ||
                     state.categories.find { it.id == b.categoryId }?.children?.any { ch -> ch.id == catId } == true ||
                     b.items.any { item -> item.subCategoryId == catId }
-            } ?: state.budgets.firstOrNull()
+            } ?: eligible.firstOrNull()
 
             matched?.let { b ->
                 val matchingBucket = if (catId != null) {
@@ -283,6 +339,7 @@ fun QuickAddModal(
                             null
                         }
                         val targetEdit = editingTx
+                        val resolvedBudgetPlanKey = if (isIndividualExpense) selectedBudgetPlanKey else null
                         if (targetEdit != null) {
                             viewModel.updateTransaction(
                                 txId = targetEdit.id,
@@ -298,6 +355,8 @@ fun QuickAddModal(
                                 beneficiaryMemberId = resolvedBeneficiaryId,
                                 updateLinkedNote = true,
                                 linkedNoteId = linkedNoteId,
+                                updateBudgetPlanKey = true,
+                                budgetPlanKey = resolvedBudgetPlanKey,
                                 onSuccess = onClose
                             )
                         } else {
@@ -324,6 +383,7 @@ fun QuickAddModal(
                                 feeBearer = feeBearer,
                                 feePartyName = feePartyName.trim(),
                                 linkedNoteId = linkedNoteId,
+                                budgetPlanKey = resolvedBudgetPlanKey,
                                 onSuccess = onClose
                             )
                         }
@@ -1004,6 +1064,138 @@ fun QuickAddModal(
                         androidx.compose.ui.text.input.KeyboardCapitalization.Words
                     }
                 )
+            }
+        }
+
+        if (showBudgetAssignRow) {
+            PocketField(
+                label = stringResource(R.string.budget_assign_label),
+                hint = if (selectedBudgetPlanKey != null) {
+                    stringResource(R.string.budget_assign_hint_scoped)
+                } else {
+                    null
+                }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .testTag("quick_add_budget_assign_row"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val isRegularSelected = selectedBudgetPlanKey == null
+                    Row(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .background(
+                                if (isRegularSelected) {
+                                    c.brand600.copy(alpha = if (c.isDark) 0.28f else 0.14f)
+                                } else {
+                                    c.paper200.copy(alpha = 0.6f)
+                                }
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (isRegularSelected) c.brand600 else c.ink900.copy(alpha = 0.12f),
+                                shape = CircleShape
+                            )
+                            .clickable { selectedBudgetPlanKey = null }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("budget_assign_chip_regular"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.budget_assign_regular),
+                            fontFamily = PlusJakartaFontFamily,
+                            fontWeight = if (isRegularSelected) FontWeight.Bold else FontWeight.SemiBold,
+                            fontSize = 11.5.sp,
+                            color = if (isRegularSelected) (if (c.isDark) c.mint else c.brand700) else c.ink700,
+                            maxLines = 1
+                        )
+                    }
+
+                    matchingPlanOptions.forEach { option ->
+                        val isSelected = selectedBudgetPlanKey == option.planKey
+                        val chipAccent = if (option.isEvent) {
+                            if (c.isDark) Color(0xFFF2B455) else Color(0xFFB45309)
+                        } else {
+                            if (c.isDark) c.mint else c.brand600
+                        }
+                        Row(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) {
+                                        chipAccent.copy(alpha = if (c.isDark) 0.24f else 0.14f)
+                                    } else {
+                                        c.paper200.copy(alpha = 0.6f)
+                                    }
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isSelected) chipAccent else c.ink900.copy(alpha = 0.12f),
+                                    shape = CircleShape
+                                )
+                                .clickable { selectedBudgetPlanKey = option.planKey }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("budget_assign_chip_${option.planKey}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (!option.iconKey.isNullOrBlank()) {
+                                Icon(
+                                    imageVector = budgetTemplateIcon(option.iconKey),
+                                    contentDescription = null,
+                                    tint = if (isSelected) chipAccent else c.ink600,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Text(
+                                text = option.label,
+                                fontFamily = PlusJakartaFontFamily,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                fontSize = 11.5.sp,
+                                color = if (isSelected) chipAccent else c.ink800,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (hasArchivedPlanSelection) {
+                        Row(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .background(c.coral.copy(alpha = if (c.isDark) 0.22f else 0.12f))
+                                .border(1.dp, c.coral.copy(alpha = 0.6f), CircleShape)
+                                .clickable { selectedBudgetPlanKey = null }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("budget_assign_chip_archived"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.budget_assign_archived),
+                                fontFamily = PlusJakartaFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp,
+                                color = c.coral,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.budget_assign_remove_archived_desc),
+                                tint = c.coral,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 

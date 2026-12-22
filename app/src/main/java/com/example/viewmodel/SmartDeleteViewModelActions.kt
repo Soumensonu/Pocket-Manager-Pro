@@ -104,14 +104,20 @@ fun PocketManagerViewModel.requestDeleteRecurringPayment(id: Int) {
 
 fun PocketManagerViewModel.requestDeleteBudget(id: Int) {
     val budget = uiState.value.budgets.find { it.id == id } ?: return
-    setPendingDeleteTargetInternal(
-        SmartDeleteTarget.Budget(
-            id = budget.id,
-            name = budget.name,
-            bucketCount = budget.items.size,
-            spentAmount = budget.spent
+    val planKey = com.example.domain.BudgetPlanKeys.planKeyFor(budget.entity)
+    viewModelScope.launch {
+        val linkedCount = activeDatabaseInternal().pocketDao().countTransactionsByBudgetPlanKey(planKey)
+        setPendingDeleteTargetInternal(
+            SmartDeleteTarget.Budget(
+                id = budget.id,
+                name = budget.name,
+                bucketCount = budget.items.size,
+                spentAmount = budget.spent,
+                planKey = planKey,
+                linkedTaggedTxCount = linkedCount
+            )
         )
-    )
+    }
 }
 
 fun PocketManagerViewModel.requestDeleteNote(id: Int) {

@@ -513,6 +513,30 @@ fun BentoBudgetsCard(
                 alignEnd = true
             )
         }
+        if (s.activeEventCount > 0) {
+            val eventLabel = when {
+                s.budgetShowingEventsOnly && s.activeEventCount == 1 ->
+                    stringResource(R.string.dash_bento_event_only_one, s.activeEventCount)
+                s.budgetShowingEventsOnly ->
+                    stringResource(R.string.dash_bento_event_only_many, s.activeEventCount)
+                s.activeEventCount == 1 ->
+                    stringResource(R.string.dash_bento_event_badge_one, s.activeEventCount)
+                else ->
+                    stringResource(R.string.dash_bento_event_badge_many, s.activeEventCount)
+            }
+            Text(
+                text = eventLabel,
+                fontFamily = PlusJakartaFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 10.sp,
+                color = if (c.isDark) Color(0xFFF2B455) else Color(0xFFB45309),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("bento_budgets_event_badge")
+            )
+        }
         if (dash.budgets.isEmpty()) {
             BentoActionChip(
                 label = stringResource(R.string.dash_bento_set_budget),

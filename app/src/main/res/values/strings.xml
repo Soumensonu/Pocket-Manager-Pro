@@ -461,4 +461,19 @@
     <string name="dash_insights_open_cat_desc">Open %1$s transactions</string>
     <string name="dash_insights_spent_center">SPENT</string>
     <string name="dash_recent_sub_count">Your last %1$d entries</string>
+    <string name="dash_bento_event_badge_one">+%1$d event active</string>
+    <string name="dash_bento_event_badge_many">+%1$d events active</string>
+    <string name="dash_bento_event_only_one">%1$d event active</string>
+    <string name="dash_bento_event_only_many">%1$d events active</string>
+    <string name="budget_assign_label">Assign to Budget</string>
+    <string name="budget_assign_regular">Regular / Monthly</string>
+    <string name="budget_assign_archived">Archived plan</string>
+    <string name="budget_assign_hint_scoped">Counted only in this budget plan</string>
+    <string name="budget_assign_remove_archived_desc">Clear archived budget plan link</string>
+    <string name="budget_unplanned_tagged_label">Unplanned / Other tagged</string>
+    <string name="budget_unplanned_tagged_count_one">%1$d expense outside planned categories</string>
+    <string name="budget_unplanned_tagged_count_many">%1$d expenses outside planned categories</string>
+    <string name="budget_delete_tagged_row_label">Tagged Expenses</string>
+    <string name="budget_delete_tagged_warning_one">%1$d expense stays intact and keeps its bank balance and archived plan tag so it will not suddenly inflate your Monthly budget. Tap UNDO to restore the exact link.</string>
+    <string name="budget_delete_tagged_warning_many">%1$d expenses stay intact and keep their bank balances and archived plan tag so they will not suddenly inflate your Monthly budget. Tap UNDO to restore the exact links.</string>
 </resources>

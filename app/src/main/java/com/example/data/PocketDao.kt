@@ -297,6 +297,9 @@ interface PocketDao {
     @Query("UPDATE transactions SET linkedNoteId = NULL WHERE linkedNoteId = :noteId")
     suspend fun clearTransactionLinkedNoteId(noteId: Int)
 
+    @Query("SELECT COUNT(*) FROM transactions WHERE budgetPlanKey = :planKey")
+    suspend fun countTransactionsByBudgetPlanKey(planKey: String): Int
+
     @Query("SELECT * FROM budgets WHERE id = :id LIMIT 1")
     suspend fun getBudgetById(id: Int): BudgetEntity?
 

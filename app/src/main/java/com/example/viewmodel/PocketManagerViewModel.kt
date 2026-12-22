@@ -1882,6 +1882,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         feeBearer: String = "self",
         feePartyName: String = "",
         linkedNoteId: Int? = null,
+        budgetPlanKey: String? = null,
         onSuccess: () -> Unit = {}
     ) {
         if (amount <= 0) {
@@ -1956,7 +1957,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                         beneficiaryMemberId = if (type == "expense") beneficiaryMemberId else null,
                         feeAmount = if (feePaise > 0L) feePaise / 100.0 else 0.0,
                         feeBearer = if (feePaise > 0L) feeBearer else null,
-                        linkedNoteId = linkedNoteId
+                        linkedNoteId = linkedNoteId,
+                        budgetPlanKey = if (type == "expense") budgetPlanKey?.takeIf { it.isNotBlank() } else null
                     )
                 )
 
@@ -1979,7 +1981,12 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
                 // Check if this expense pushes any active budget over 80% or 100%
                 if (type == "expense") {
-                    checkBudgetThresholdAfterSpend(categoryId, amount, cleanDate)
+                    checkBudgetThresholdAfterSpend(
+                        categoryId = categoryId,
+                        addedAmount = amount,
+                        date = cleanDate,
+                        budgetPlanKey = budgetPlanKey?.takeIf { it.isNotBlank() }
+                    )
                 } else {
                     val msg = if (type == "income") {
                         "${FormatUtils.money(amount)} income recorded"
@@ -2008,6 +2015,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         beneficiaryMemberId: Int? = null,
         updateLinkedNote: Boolean = false,
         linkedNoteId: Int? = null,
+        updateBudgetPlanKey: Boolean = false,
+        budgetPlanKey: String? = null,
         onSuccess: () -> Unit = {}
     ) {
         if (amount <= 0) {
@@ -2028,6 +2037,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             val cleanParty = party.trim().ifBlank { null }?.let { capFirst(it) }
             val cleanNote = note.trim().ifBlank { null }?.let { capFirst(it) }
             val effectiveNoteId = if (updateLinkedNote) linkedNoteId else existing.linkedNoteId
+            val effectiveBudgetPlanKey = when {
+                type != "expense" -> null
+                updateBudgetPlanKey -> budgetPlanKey?.takeIf { it.isNotBlank() }
+                else -> existing.budgetPlanKey
+            }
 
             dao.updateTransaction(
                 existing.copy(
@@ -2041,7 +2055,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     note = cleanNote,
                     date = cleanDate,
                     beneficiaryMemberId = if (type == "expense") beneficiaryMemberId else null,
-                    linkedNoteId = effectiveNoteId
+                    linkedNoteId = effectiveNoteId,
+                    budgetPlanKey = effectiveBudgetPlanKey
                 )
             )
             refreshSelectedDetailTxNoteLink(txId, effectiveNoteId)
@@ -2050,9 +2065,21 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private fun checkBudgetThresholdAfterSpend(categoryId: Int?, addedAmount: Double, date: String) {
+    private fun checkBudgetThresholdAfterSpend(
+        categoryId: Int?,
+        addedAmount: Double,
+        date: String,
+        budgetPlanKey: String? = null
+    ) {
         val state = uiState.value
-        val activeBudgets = state.budgets.filter { date in it.startDate..it.endDate }
+        val activeBudgets = state.budgets.filter { b ->
+            if (date !in b.startDate..b.endDate) return@filter false
+            if (budgetPlanKey != null) {
+                b.planKey == budgetPlanKey
+            } else {
+                !com.example.domain.BudgetPlanKeys.isEventBudget(b.entity)
+            }
+        }
         for (b in activeBudgets) {
             val parentId = state.allCategoriesFlat.find { it.id == categoryId }?.parentId
             val matchesBudget = b.categoryId == null || b.categoryId == categoryId || b.categoryId == parentId ||

@@ -77,7 +77,9 @@ sealed class SmartDeleteTarget {
         val id: Int,
         val name: String,
         val bucketCount: Int,
-        val spentAmount: Double
+        val spentAmount: Double,
+        val planKey: String = "",
+        val linkedTaggedTxCount: Int = 0
     ) : SmartDeleteTarget()
 
     data class Note(
