@@ -6,9 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.Paint
-import android.view.View
+import android.net.Uri
 import android.widget.RemoteViews
 import com.example.R
 import com.example.data.PocketDatabase
@@ -50,11 +48,10 @@ class InteractiveChecklistWidgetProvider : AppWidgetProvider() {
                         val resolvedDbName = dbName?.takeIf { it.isNotBlank() }
                             ?: ProfileManager.getInstance(appCtx).getActiveProfile().dbName
                         val dao = PocketDatabase.getDatabase(appCtx, resolvedDbName).pocketDao()
-                        val item = dao.getChecklistItemsList().find { it.id == itemId }
+                        val item = dao.getChecklistItemById(itemId)
                         if (item != null) {
                             dao.updateChecklistItem(item.copy(isChecked = !item.isChecked))
-                            val parent = dao.getChecklistsList().find { it.id == item.checklistId }
-                            if (parent != null) {
+                            dao.getChecklistById(item.checklistId)?.let { parent ->
                                 dao.updateChecklist(parent.copy(updatedAt = System.currentTimeMillis()))
                             }
                         }
@@ -93,31 +90,6 @@ class InteractiveChecklistWidgetProvider : AppWidgetProvider() {
     companion object {
         private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-        private val rowIds = intArrayOf(
-            R.id.widget_cl_row_0,
-            R.id.widget_cl_row_1,
-            R.id.widget_cl_row_2,
-            R.id.widget_cl_row_3,
-            R.id.widget_cl_row_4,
-            R.id.widget_cl_row_5
-        )
-        private val iconIds = intArrayOf(
-            R.id.widget_cl_icon_0,
-            R.id.widget_cl_icon_1,
-            R.id.widget_cl_icon_2,
-            R.id.widget_cl_icon_3,
-            R.id.widget_cl_icon_4,
-            R.id.widget_cl_icon_5
-        )
-        private val textIds = intArrayOf(
-            R.id.widget_cl_text_0,
-            R.id.widget_cl_text_1,
-            R.id.widget_cl_text_2,
-            R.id.widget_cl_text_3,
-            R.id.widget_cl_text_4,
-            R.id.widget_cl_text_5
-        )
-
         suspend fun updateWidgetsSuspend(
             context: Context,
             appWidgetManager: AppWidgetManager,
@@ -128,14 +100,29 @@ class InteractiveChecklistWidgetProvider : AppWidgetProvider() {
                 context, WidgetContract.ACTION_OPEN_CHECKLISTS, 1300
             )
 
+            val toggleTemplateIntent = Intent(context, InteractiveChecklistWidgetProvider::class.java).apply {
+                action = WidgetContract.BROADCAST_TOGGLE_CHECKLIST_ITEM
+            }
+            // FLAG_MUTABLE is required on Android 12+ so ListView fill-in extras merge cleanly
+            val toggleTemplatePi = PendingIntent.getBroadcast(
+                context,
+                1305,
+                toggleTemplateIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            )
+
             for (widgetId in appWidgetIds) {
                 val views = RemoteViews(context.packageName, R.layout.widget_checklist)
                 views.setTextViewText(R.id.widget_checklist_title, data.title)
 
                 val progressLabel = if (data.totalCount > 0) {
-                    "${data.checkedCount}/${data.totalCount} done · Tap item to toggle"
+                    context.getString(
+                        R.string.widget_checklist_progress_done,
+                        data.checkedCount,
+                        data.totalCount
+                    )
                 } else {
-                    "Tap + to add a checklist"
+                    context.getString(R.string.widget_checklist_progress_empty)
                 }
                 views.setTextViewText(R.id.widget_checklist_progress, progressLabel)
 
@@ -143,57 +130,19 @@ class InteractiveChecklistWidgetProvider : AppWidgetProvider() {
                 views.setOnClickPendingIntent(R.id.widget_checklist_add_btn, openChecklistsPi)
                 views.setOnClickPendingIntent(R.id.widget_checklist_empty, openChecklistsPi)
 
-                if (data.visibleItems.isEmpty()) {
-                    views.setViewVisibility(R.id.widget_checklist_empty, View.VISIBLE)
-                    for (i in 0 until 6) {
-                        views.setViewVisibility(rowIds[i], View.GONE)
-                    }
-                } else {
-                    views.setViewVisibility(R.id.widget_checklist_empty, View.GONE)
-                    for (i in 0 until 6) {
-                        val item = data.visibleItems.getOrNull(i)
-                        if (item != null) {
-                            views.setViewVisibility(rowIds[i], View.VISIBLE)
-                            views.setImageViewResource(
-                                iconIds[i],
-                                if (item.isChecked) R.drawable.ic_widget_check_on else R.drawable.ic_widget_check_off
-                            )
-                            val label = if (item.quantity.isNotBlank()) {
-                                "${item.title} (${item.quantity})"
-                            } else {
-                                item.title
-                            }
-                            views.setTextViewText(textIds[i], label)
-                            views.setTextColor(
-                                textIds[i],
-                                if (item.isChecked) Color.parseColor("#6D9485") else Color.parseColor("#E9F7F1")
-                            )
-                            val flags = if (item.isChecked) {
-                                Paint.ANTI_ALIAS_FLAG or Paint.STRIKE_THRU_TEXT_FLAG
-                            } else {
-                                Paint.ANTI_ALIAS_FLAG
-                            }
-                            views.setInt(textIds[i], "setPaintFlags", flags)
-
-                            val toggleIntent = Intent(context, InteractiveChecklistWidgetProvider::class.java).apply {
-                                action = WidgetContract.BROADCAST_TOGGLE_CHECKLIST_ITEM
-                                putExtra(WidgetContract.EXTRA_CHECKLIST_ITEM_ID, item.id)
-                                putExtra(WidgetContract.EXTRA_WIDGET_DB_NAME, data.dbName)
-                            }
-                            val togglePi = PendingIntent.getBroadcast(
-                                context,
-                                1310 + item.id,
-                                toggleIntent,
-                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                            )
-                            views.setOnClickPendingIntent(rowIds[i], togglePi)
-                        } else {
-                            views.setViewVisibility(rowIds[i], View.GONE)
-                        }
-                    }
+                val serviceIntent = Intent(context, ChecklistWidgetService::class.java).apply {
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                    putExtra(WidgetContract.EXTRA_WIDGET_DB_NAME, data.dbName)
+                    setData(Uri.parse(toUri(Intent.URI_INTENT_SCHEME)))
                 }
+                @Suppress("DEPRECATION")
+                views.setRemoteAdapter(R.id.widget_cl_list, serviceIntent)
+                views.setEmptyView(R.id.widget_cl_list, R.id.widget_checklist_empty)
+                views.setPendingIntentTemplate(R.id.widget_cl_list, toggleTemplatePi)
 
                 appWidgetManager.updateAppWidget(widgetId, views)
+                @Suppress("DEPRECATION")
+                appWidgetManager.notifyAppWidgetViewDataChanged(widgetId, R.id.widget_cl_list)
             }
         }
     }

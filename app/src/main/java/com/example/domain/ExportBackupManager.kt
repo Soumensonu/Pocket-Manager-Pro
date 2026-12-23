@@ -548,11 +548,14 @@ object ExportBackupManager {
                     put("name", g.name)
                     put("targetAmount", g.targetAmount)
                     put("deadline", g.deadline ?: JSONObject.NULL)
+                    put("accountId", g.accountId ?: JSONObject.NULL)
                     put("color", g.color)
                     put("icon", g.icon)
                     put("fulfillmentPlan", g.fulfillmentPlan)
                     put("note", g.note ?: JSONObject.NULL)
+                    put("status", g.status)
                     put("isCompleted", g.isCompleted)
+                    put("createdAt", g.createdAt)
                 })
             }
         })
@@ -569,6 +572,7 @@ object ExportBackupManager {
                     put("categoryId", gt.categoryId ?: JSONObject.NULL)
                     put("note", gt.note ?: JSONObject.NULL)
                     put("date", gt.date)
+                    put("createdAt", gt.createdAt)
                 })
             }
         })
@@ -1228,16 +1232,21 @@ object ExportBackupManager {
         data.optJSONArray("goals")?.let { arr ->
             val list = (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
+                val completed = o.optBoolean("isCompleted", false)
+                val defaultStatus = if (completed) "achieved" else "active"
                 GoalEntity(
                     id = o.optInt("id", 0),
                     name = o.optString("name", "Goal"),
                     targetAmount = o.optDouble("targetAmount", 0.0),
                     deadline = o.optNullableString("deadline")?.take(10),
+                    accountId = o.optNullableInt("accountId"),
                     color = o.optString("color", "#b45309"),
                     icon = o.optString("icon", "target"),
                     fulfillmentPlan = o.optString("fulfillmentPlan", "goal_spend"),
                     note = o.optNullableString("note"),
-                    isCompleted = o.optBoolean("isCompleted", false)
+                    status = o.optString("status", defaultStatus).ifBlank { defaultStatus },
+                    isCompleted = completed,
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
                 )
             }
             dao.insertGoals(list)
@@ -1256,7 +1265,8 @@ object ExportBackupManager {
                     toAccountId = o.optNullableInt("toAccountId"),
                     categoryId = o.optNullableInt("categoryId"),
                     note = o.optNullableString("note"),
-                    date = o.optString("date", FormatUtils.todayStr()).take(10)
+                    date = o.optString("date", FormatUtils.todayStr()).take(10),
+                    createdAt = o.optLong("createdAt", System.currentTimeMillis())
                 )
             }
             dao.insertGoalTransactions(list)

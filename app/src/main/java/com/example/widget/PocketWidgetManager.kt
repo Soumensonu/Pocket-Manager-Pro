@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import com.example.MainActivity
+import com.example.R
 import com.example.data.ChecklistItemEntity
 import com.example.data.NoteEntity
 import com.example.data.PocketDatabase
@@ -39,6 +40,7 @@ object WidgetContract {
     const val BROADCAST_REFRESH_WIDGETS = "com.example.pocketmanager.widget.ACTION_REFRESH"
     const val BROADCAST_TOGGLE_CHECKLIST_ITEM = "com.example.pocketmanager.widget.ACTION_TOGGLE_CHECKLIST_ITEM"
     const val EXTRA_CHECKLIST_ITEM_ID = "extra_checklist_item_id"
+    const val EXTRA_CHECKLIST_ID = "extra_checklist_id"
     const val EXTRA_WIDGET_DB_NAME = "extra_widget_db_name"
 
     fun createDeepLinkPendingIntent(
@@ -110,7 +112,8 @@ data class ChecklistWidgetData(
     val title: String,
     val checkedCount: Int,
     val totalCount: Int,
-    val visibleItems: List<ChecklistItemEntity>
+    val visibleItems: List<ChecklistItemEntity>,
+    val trackCost: Boolean = true
 )
 
 data class PinnedNoteWidgetData(
@@ -286,10 +289,11 @@ object PocketWidgetDataLoader {
             return ChecklistWidgetData(
                 dbName = profile.dbName,
                 checklistId = null,
-                title = "No active checklist",
+                title = appCtx.getString(R.string.widget_checklist_no_active),
                 checkedCount = 0,
                 totalCount = 0,
-                visibleItems = emptyList()
+                visibleItems = emptyList(),
+                trackCost = false
             )
         }
 
@@ -313,7 +317,8 @@ object PocketWidgetDataLoader {
             title = selectedList.title,
             checkedCount = checkedCount,
             totalCount = listItems.size,
-            visibleItems = listItems.take(6)
+            visibleItems = listItems,
+            trackCost = selectedList.trackCost
         )
     }
 

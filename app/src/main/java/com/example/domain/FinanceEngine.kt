@@ -449,6 +449,15 @@ data class CategorySlice(
     val value: Double
 )
 
+data class PinnedGoalSummary(
+    val id: Int,
+    val name: String,
+    val saved: Double,
+    val target: Double,
+    val progress: Double,
+    val isPinned: Boolean
+)
+
 data class DashboardSummary(
     val receivable: Double,
     val payable: Double,
@@ -466,7 +475,11 @@ data class DashboardSummary(
     val savingsRate: Double,
     val avgDailyExpense: Double,
     val activeEventCount: Int = 0,
-    val budgetShowingEventsOnly: Boolean = false
+    val budgetShowingEventsOnly: Boolean = false,
+    val activeGoalCount: Int = 0,
+    val achievedGoalCount: Int = 0,
+    val pausedGoalCount: Int = 0,
+    val pinnedGoalSummary: PinnedGoalSummary? = null
 )
 
 data class DashboardData(
@@ -543,8 +556,8 @@ object FinanceEngine {
         }
     }
 
-    private fun toPaise(amount: Double): Long = MemberExpenseReportEngine.toMinorUnits(amount)
-    private fun fromPaise(paise: Long): Double = paise / 100.0
+    fun toPaise(amount: Double): Long = MemberExpenseReportEngine.toMinorUnits(amount)
+    fun fromPaise(paise: Long): Double = paise / 100.0
 
     fun computeChecklists(
         checklists: List<ChecklistEntity>,
@@ -1604,7 +1617,8 @@ object FinanceEngine {
         groups: List<GroupDetail>,
         cats: List<CategoryEntity>,
         gexps: List<GroupExpenseEntity> = emptyList(),
-        groupParts: List<GroupParticipantEntity> = emptyList()
+        groupParts: List<GroupParticipantEntity> = emptyList(),
+        pinnedGoalId: Int? = null
     ): DashboardData {
         val today = FormatUtils.todayStr()
         val monthStart = "${today.take(7)}-01"
@@ -1721,8 +1735,31 @@ object FinanceEngine {
         val payablePaise = debts.filter { it.kind == "payable" }.sumOf { toPaise(it.remaining) }
         val overdue = debts.filter { it.isOverdue }
         val overduePaise = overdue.sumOf { toPaise(it.remaining) }
-        val goalTargetPaise = goals.sumOf { toPaise(it.targetAmount) }
-        val goalSavedPaise = goals.sumOf { toPaise(it.saved) }
+        val activeGoals = goals.filter { it.status == "active" && !it.isCompleted }
+        val achievedGoalCount = goals.count { it.status == "achieved" || it.isCompleted }
+        val pausedGoalCount = goals.count { it.status == "paused" && !it.isCompleted }
+        val goalTargetPaise = activeGoals.sumOf { toPaise(it.targetAmount) }
+        val goalSavedPaise = activeGoals.sumOf { toPaise(it.saved) }
+        val clampedGoalProgress = if (goalTargetPaise > 0L) {
+            round2(((goalSavedPaise.toDouble() / goalTargetPaise.toDouble()) * 100.0).coerceIn(0.0, 100.0))
+        } else 0.0
+        val pinnedActiveGoal = pinnedGoalId?.let { pid -> activeGoals.find { it.id == pid } }
+        val featuredGoal = pinnedActiveGoal ?: if (activeGoals.size == 1) activeGoals.first() else null
+        val pinnedGoalSummary = featuredGoal?.let { g ->
+            val gTargetP = toPaise(g.targetAmount)
+            val gSavedP = toPaise(g.saved)
+            val gProg = if (gTargetP > 0L) {
+                round2(((gSavedP.toDouble() / gTargetP.toDouble()) * 100.0).coerceIn(0.0, 100.0))
+            } else 0.0
+            PinnedGoalSummary(
+                id = g.id,
+                name = g.name,
+                saved = fromPaise(gSavedP),
+                target = fromPaise(gTargetP),
+                progress = gProg,
+                isPinned = pinnedActiveGoal != null
+            )
+        }
 
         val activeBudgets = budgets.filter { today in it.startDate..it.endDate }
         val activeByPlan = activeBudgets.groupBy { it.planKey }
@@ -1795,7 +1832,7 @@ object FinanceEngine {
                 overdueAmount = fromPaise(overduePaise),
                 goalTarget = fromPaise(goalTargetPaise),
                 goalSaved = fromPaise(goalSavedPaise),
-                goalProgress = if (goalTargetPaise > 0L) round2((goalSavedPaise.toDouble() / goalTargetPaise.toDouble()) * 100.0) else 0.0,
+                goalProgress = clampedGoalProgress,
                 budgetTotal = fromPaise(budgetTotalPaise),
                 budgetSpent = fromPaise(budgetSpentPaise),
                 budgetProgress = if (budgetTotalPaise > 0L) round2((budgetSpentPaise.toDouble() / budgetTotalPaise.toDouble()) * 100.0) else 0.0,
@@ -1803,6 +1840,10 @@ object FinanceEngine {
                 splitUnsettled = fromPaise(splitUnsettledPaise),
                 savingsRate = if (monthIncomePaise > 0L) round2(((monthIncomePaise - monthExpensePaise).toDouble() / monthIncomePaise.toDouble()) * 100.0) else 0.0,
                 avgDailyExpense = if (monthExpensePaise > 0L) round2(fromPaise(monthExpensePaise) / dayOfMonth) else 0.0,
+                activeGoalCount = activeGoals.size,
+                achievedGoalCount = achievedGoalCount,
+                pausedGoalCount = pausedGoalCount,
+                pinnedGoalSummary = pinnedGoalSummary,
                 activeEventCount = activeEventCount,
                 budgetShowingEventsOnly = showingEventsOnly
             )

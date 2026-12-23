@@ -14,6 +14,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.InvalidationTracker
 import androidx.room.withTransaction
+import com.example.R
 import com.example.data.*
 import com.example.domain.*
 import com.example.widget.PocketWidgetUpdater
@@ -203,6 +204,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     private val _isAppUnlocked = MutableStateFlow(!_userAuth.value.appLockEnabled)
     val isAppUnlocked: StateFlow<Boolean> = _isAppUnlocked.asStateFlow()
+
+    private val _goalPinVersion = MutableStateFlow(0)
+    internal fun bumpGoalPinVersionInternal() {
+        _goalPinVersion.update { it + 1 }
+    }
 
     @Volatile
     private var lastBackgroundedElapsedMs: Long = 0L
@@ -1427,14 +1433,11 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private val uiMetaFlow = combine(
-        _toasts,
-        _profiles,
-        _activeProfile,
-        _userAuth,
-        _featureFlags
-    ) { toasts, profiles, active, auth, flags ->
-        UiMeta(toasts, profiles, active, auth, flags)
-    }
+        combine(_toasts, _profiles, _activeProfile, _userAuth, _featureFlags) { toasts, profiles, active, auth, flags ->
+            UiMeta(toasts, profiles, active, auth, flags)
+        },
+        _goalPinVersion
+    ) { meta, _ -> meta }
 
     val uiState: StateFlow<AppUiState> = combine(
         ledgerFlow,
@@ -1526,7 +1529,8 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             groups = groupsDetail,
             cats = ledger.categories,
             gexps = social.groupExps,
-            groupParts = social.groupParts
+            groupParts = social.groupParts,
+            pinnedGoalId = com.example.domain.GoalPinPrefs.getPinnedGoalId(getApplication(), activeProf.dbName)
         )
 
         AppUiState(
@@ -2713,6 +2717,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     )
                 )
                 showToast("Checklist updated")
+                PocketWidgetUpdater.refreshChecklistWidgets(getApplication())
             } else {
                 dao.insertChecklist(
                     ChecklistEntity(
@@ -2724,6 +2729,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     )
                 )
                 showToast("New checklist created")
+                PocketWidgetUpdater.refreshChecklistWidgets(getApplication())
             }
         }
     }
@@ -2732,6 +2738,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             dao.deleteItemsByChecklist(id)
             dao.deleteChecklist(id)
+            PocketWidgetUpdater.refreshChecklistWidgets(getApplication())
             showToast("Checklist deleted")
         }
     }
@@ -2755,34 +2762,85 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     estimatedCost = max(0.0, estimatedCost)
                 )
             )
+            dao.getChecklistById(checklistId)?.let { parent ->
+                dao.updateChecklist(parent.copy(updatedAt = System.currentTimeMillis()))
+            }
+            PocketWidgetUpdater.refreshChecklistWidgets(getApplication())
+        }
+    }
+
+    fun updateChecklistItem(
+        itemId: Int,
+        title: String,
+        quantity: String,
+        estimatedCostPaise: Long,
+        onSuccess: () -> Unit = {}
+    ) {
+        if (title.isBlank()) {
+            showToast(getApplication<Application>().getString(R.string.checklist_edit_item_name_err), ToastKind.ERROR)
+            return
+        }
+        viewModelScope.launch {
+            val existing = dao.getChecklistItemById(itemId) ?: return@launch
+            val safePaise = estimatedCostPaise.coerceAtLeast(0L)
+            dao.updateChecklistItem(
+                existing.copy(
+                    title = capFirst(title),
+                    quantity = quantity.trim(),
+                    estimatedCost = FinanceEngine.fromPaise(safePaise)
+                )
+            )
+            dao.getChecklistById(existing.checklistId)?.let { parent ->
+                dao.updateChecklist(parent.copy(updatedAt = System.currentTimeMillis()))
+            }
+            PocketWidgetUpdater.refreshChecklistWidgets(getApplication())
+            showToast(getApplication<Application>().getString(R.string.checklist_toast_item_updated))
+            onSuccess()
         }
     }
 
     fun toggleChecklistItem(item: ChecklistItemEntity) {
         viewModelScope.launch {
             dao.updateChecklistItem(item.copy(isChecked = !item.isChecked))
+            dao.getChecklistById(item.checklistId)?.let { parent ->
+                dao.updateChecklist(parent.copy(updatedAt = System.currentTimeMillis()))
+            }
+            PocketWidgetUpdater.refreshChecklistWidgets(getApplication())
         }
     }
 
     fun deleteChecklistItem(itemId: Int) {
         viewModelScope.launch {
+            val existing = dao.getChecklistItemById(itemId)
             dao.deleteChecklistItem(itemId)
+            if (existing != null) {
+                dao.getChecklistById(existing.checklistId)?.let { parent ->
+                    dao.updateChecklist(parent.copy(updatedAt = System.currentTimeMillis()))
+                }
+            }
+            PocketWidgetUpdater.refreshChecklistWidgets(getApplication())
         }
     }
 
     fun convertChecklistToExpense(
         checklist: ChecklistDetail,
         accountId: Int,
-        categoryId: Int?
+        categoryId: Int?,
+        overrideAmount: Double? = null
     ) {
-        val amount = if (checklist.checkedCost > 0) checklist.checkedCost else checklist.totalEstimatedCost
-        if (amount <= 0) {
+        val defaultPaise = if (FinanceEngine.toPaise(checklist.checkedCost) > 0L) {
+            FinanceEngine.toPaise(checklist.checkedCost)
+        } else {
+            FinanceEngine.toPaise(checklist.totalEstimatedCost)
+        }
+        val finalPaise = overrideAmount?.let { FinanceEngine.toPaise(it) } ?: defaultPaise
+        if (finalPaise <= 0L) {
             showToast("Add item prices first to record as an expense", ToastKind.WARN)
             return
         }
         addTransaction(
             type = "expense",
-            amount = amount,
+            amount = FinanceEngine.fromPaise(finalPaise),
             accountId = accountId,
             categoryId = categoryId,
             party = checklist.title,
@@ -3048,22 +3106,27 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    internal suspend fun recalculateGoalStatusInternal(goalId: Int) = recalculateGoalStatus(goalId)
+
     private suspend fun recalculateGoalStatus(goalId: Int) {
         val goal = dao.getGoalById(goalId) ?: return
+        // Preserve manually paused or completed goals instead of silently flipping them back to active.
+        if (goal.status == "paused" || goal.isCompleted) return
         val txns = dao.getGoalTransactionsByGoal(goalId)
-        val deposited = txns.filter { it.type == "deposit" }.sumOf { it.amount }
-        val withdrawn = txns.filter { it.type == "withdraw" }.sumOf { it.amount }
-        val spent = txns.filter { it.type == "spend" }.sumOf { it.amount }
-        val saved = FinanceEngine.round2(deposited - withdrawn - spent)
-        val achieved = goal.targetAmount > 0 && saved >= goal.targetAmount
-        val newStatus = when {
-            achieved -> "achieved"
-            goal.status == "achieved" -> "active"
-            else -> goal.status
-        }
-        val newCompleted = achieved
-        if (goal.status != newStatus || goal.isCompleted != newCompleted) {
-            dao.updateGoal(goal.copy(status = newStatus, isCompleted = newCompleted))
+        val depositedPaise = txns.filter { it.type == "deposit" }.sumOf { FinanceEngine.toPaise(it.amount) }
+        val withdrawnPaise = txns.filter { it.type == "withdraw" }.sumOf { FinanceEngine.toPaise(it.amount) }
+        val spentPaise = txns.filter { it.type == "spend" }.sumOf { FinanceEngine.toPaise(it.amount) }
+        val savedPaise = depositedPaise - withdrawnPaise - spentPaise
+        val targetPaise = FinanceEngine.toPaise(goal.targetAmount)
+        val achieved = targetPaise > 0L && savedPaise >= targetPaise
+        if (achieved) {
+            dao.updateGoal(goal.copy(status = "achieved", isCompleted = true))
+            com.example.domain.GoalPinPrefs.clearPinnedGoalIfMatches(
+                getApplication(),
+                _activeProfile.value.dbName,
+                goalId
+            )
+            bumpGoalPinVersionInternal()
         }
     }
 

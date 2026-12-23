@@ -120,6 +120,28 @@ fun PocketManagerViewModel.requestDeleteBudget(id: Int) {
     }
 }
 
+fun PocketManagerViewModel.requestDeleteBudgetGroup(
+    groupName: String,
+    rows: List<com.example.domain.BudgetDetail>,
+    totalSpentAmount: Double
+) {
+    if (rows.isEmpty()) return
+    val planKey = com.example.domain.BudgetPlanKeys.planKeyFor(rows.first().entity)
+    viewModelScope.launch {
+        val linkedCount = activeDatabaseInternal().pocketDao().countTransactionsByBudgetPlanKey(planKey)
+        setPendingDeleteTargetInternal(
+            SmartDeleteTarget.BudgetGroup(
+                groupName = groupName,
+                budgetIds = rows.map { it.id },
+                categoryCount = rows.size,
+                totalSpentAmount = totalSpentAmount,
+                planKey = planKey,
+                linkedTaggedTxCount = linkedCount
+            )
+        )
+    }
+}
+
 fun PocketManagerViewModel.requestDeleteNote(id: Int) {
     val note = uiState.value.notes.find { it.id == id } ?: return
     viewModelScope.launch {
@@ -262,6 +284,8 @@ fun PocketManagerViewModel.confirmGoalReturnToAccount(goalId: Int, targetAccount
             goalId = goalId,
             targetAccountId = targetAccountId
         ) ?: return@launch
+        com.example.domain.GoalPinPrefs.clearPinnedGoalIfMatches(appContextInternal(), profile.dbName, goalId)
+        bumpGoalPinVersionInternal()
         PocketWidgetUpdater.refreshAllWidgets(appContextInternal())
         emitPendingUndoEventInternal(
             PendingUndoEvent(
@@ -281,6 +305,8 @@ fun PocketManagerViewModel.confirmGoalDeleteWithoutTransfer(goalId: Int) {
             dbName = profile.dbName,
             goalId = goalId
         ) ?: return@launch
+        com.example.domain.GoalPinPrefs.clearPinnedGoalIfMatches(appContextInternal(), profile.dbName, goalId)
+        bumpGoalPinVersionInternal()
         PocketWidgetUpdater.refreshAllWidgets(appContextInternal())
         emitPendingUndoEventInternal(
             PendingUndoEvent(

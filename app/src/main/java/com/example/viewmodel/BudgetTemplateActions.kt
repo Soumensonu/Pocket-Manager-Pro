@@ -7,6 +7,8 @@ import com.example.data.BudgetEntity
 import com.example.data.BudgetTemplateEntity
 import com.example.data.BudgetTemplateItemEntity
 import com.example.data.PocketDatabase
+import com.example.domain.BudgetPlanKeys
+import com.example.domain.BudgetTemplatePctPrefs
 import com.example.domain.MemberExpenseReportEngine
 import com.example.widget.PocketWidgetUpdater
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +38,32 @@ val DEFAULT_BUDGET_TEMPLATE_CATEGORY_NAMES: List<String> = listOf(
     "Family & Education",
     "EMI, Tax & Others"
 )
+
+/**
+ * Realistic suggested percentage defaults (basis points, 10000 = 100%) for the default
+ * "Monthly Household" template, matched safely by normalized category name.
+ */
+val MONTHLY_HOUSEHOLD_SUGGESTED_BPS: Map<String, Int> = mapOf(
+    "housing & bills" to 3000,       // 30%
+    "food & dining" to 2500,         // 25%
+    "emi, tax & others" to 1500,     // 15%
+    "travel & vehicle" to 1000,      // 10%
+    "family & education" to 800,     // 8%
+    "shopping & personal" to 500,    // 5%
+    "health & medical" to 400,       // 4%
+    "events & celebrations" to 300   // 3%
+)
+
+fun monthlyHouseholdSuggestedBps(categoryName: String?): Int {
+    val key = categoryName?.trim()?.lowercase() ?: return 0
+    return MONTHLY_HOUSEHOLD_SUGGESTED_BPS[key] ?: 0
+}
+
+fun isMonthlyHouseholdTemplate(template: BudgetTemplateEntity): Boolean {
+    return template.isDefault &&
+        !template.period.equals("event", ignoreCase = true) &&
+        systemEventPresetFor(template) == null
+}
 
 private const val EXCLUDED_DEFAULT_CATEGORY_NAME = "Personal Expenses"
 const val SYSTEM_EVENT_PRESET_PREFIX = "system_preset:"
@@ -278,12 +306,10 @@ fun allocateTotalByBasisPoints(totalPaise: Long, basisPointsList: List<Int>): Li
     val sumBps = basisPointsList.sumOf { it.coerceAtLeast(0) }
 
     if (sumBps == 10_000) {
-        val leftover = (totalPaise - floors.sum()).toInt()
-        if (leftover > 0) {
-            remainders.indices
-                .sortedByDescending { remainders[it] }
-                .take(leftover)
-                .forEach { floors[it] = floors[it] + 1L }
+        val leftover = totalPaise - floors.sum()
+        if (leftover != 0L) {
+            val largestIdx = floors.indices.maxByOrNull { floors[it] } ?: 0
+            floors[largestIdx] = (floors[largestIdx] + leftover).coerceAtLeast(0L)
         }
     } else {
         val half = BigInteger.valueOf(5_000L)
@@ -292,6 +318,18 @@ fun allocateTotalByBasisPoints(totalPaise: Long, basisPointsList: List<Int>): Li
         }
     }
     return floors
+}
+
+/**
+ * Divides [totalPaise] evenly across [count] rows using exact Long paise math,
+ * placing any rounding remainder paise onto the first row so the sum matches [totalPaise] exactly.
+ */
+fun allocateEqualTotalPaise(totalPaise: Long, count: Int): List<Long> {
+    if (count <= 0) return emptyList()
+    if (totalPaise <= 0L) return List(count) { 0L }
+    val base = totalPaise / count.toLong()
+    val rem = totalPaise % count.toLong()
+    return List(count) { idx -> if (idx == 0) base + rem else base }
 }
 
 /**
@@ -449,6 +487,7 @@ fun PocketManagerViewModel.saveBudgetTemplate(
     selectedCategoryIds: List<Int>,
     existingDefaultsByCatId: Map<Int, Long> = emptyMap(),
     preservePresetNote: Boolean = false,
+    suggestedBpsByCatId: Map<Int, Int>? = null,
     onSuccess: () -> Unit = {}
 ) {
     val appCtx = appContextInternal()
@@ -512,11 +551,149 @@ fun PocketManagerViewModel.saveBudgetTemplate(
                 }
                 tplDao.insertBudgetTemplateItems(entities)
             }
+            if (suggestedBpsByCatId != null && !preservePresetNote) {
+                val validSet = distinctCatIds.toSet()
+                val filteredPct = suggestedBpsByCatId.filterKeys { it in validSet }.filterValues { it > 0 }
+                BudgetTemplatePctPrefs.saveSuggestedBpsMap(appCtx, profile.dbName, targetId, filteredPct)
+            }
         }
 
         withContext(Dispatchers.Main) {
             val msgRes = if (isUpdate) R.string.budget_tpl_updated_toast else R.string.budget_tpl_saved_toast
             showToast(appCtx.getString(msgRes, cleanName), ToastKind.SUCCESS)
+            onSuccess()
+        }
+    }
+}
+
+/**
+ * Editable row passed to [saveGroupedBudgetPlan] for atomic whole-plan edits.
+ */
+data class GroupedBudgetEditRow(
+    val existingBudget: BudgetEntity?,
+    val categoryId: Int,
+    val name: String,
+    val amountPaise: Long
+)
+
+/**
+ * Atomically updates a grouped budget plan:
+ * - Updates kept/modified [BudgetEntity] rows
+ * - Inserts newly added category rows matching templateId/period/iconKey/dates
+ * - Deletes removed rows
+ * - Renames `transactions.budgetPlanKey` if startDate or endDate changed so linked expenses stay attached
+ */
+fun PocketManagerViewModel.saveGroupedBudgetPlan(
+    originalRows: List<BudgetEntity>,
+    templateId: Int,
+    planTitle: String,
+    period: String,
+    iconKey: String?,
+    oldStartDate: String,
+    oldEndDate: String,
+    newStartDate: String,
+    newEndDate: String,
+    note: String?,
+    rows: List<GroupedBudgetEditRow>,
+    onSuccess: () -> Unit = {}
+) {
+    val appCtx = appContextInternal()
+    val cleanTitle = planTitle.trim().ifBlank { appCtx.getString(R.string.budget_tpl_default_group_name) }
+    val cleanStart = newStartDate.trim()
+    val cleanEnd = newEndDate.trim()
+    val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
+    val positiveRows = rows.filter { it.amountPaise > 0L && it.name.trim().isNotEmpty() }
+    if (positiveRows.isEmpty()) {
+        showToast(appCtx.getString(R.string.budget_tpl_err_no_positive_amount), ToastKind.WARN)
+        return
+    }
+    val profile = activeProfileSnapshotInternal()
+    val oldKey = BudgetPlanKeys.planKeyFor(
+        BudgetEntity(
+            id = 0,
+            name = cleanTitle,
+            period = period,
+            startDate = oldStartDate.trim(),
+            endDate = oldEndDate.trim(),
+            templateId = templateId
+        )
+    )
+    val newKey = BudgetPlanKeys.planKeyFor(
+        BudgetEntity(
+            id = 0,
+            name = cleanTitle,
+            period = period,
+            startDate = cleanStart,
+            endDate = cleanEnd,
+            templateId = templateId
+        )
+    )
+    val datesChanged = oldKey != newKey
+    val baseTime = System.currentTimeMillis()
+
+    viewModelScope.launch(Dispatchers.IO) {
+        val db = PocketDatabase.getDatabase(appCtx, profile.dbName)
+        val pocketDao = db.pocketDao()
+        var relinkedCount = 0
+
+        db.withTransaction {
+            val keptExistingIds = positiveRows.mapNotNull { it.existingBudget?.id }.toSet()
+            originalRows.forEach { oldRow ->
+                if (oldRow.id !in keptExistingIds) {
+                    pocketDao.deleteBudgetItemsByBudget(oldRow.id)
+                    pocketDao.deleteBudget(oldRow.id)
+                }
+            }
+
+            positiveRows.forEachIndexed { idx, row ->
+                val existing = row.existingBudget
+                if (existing != null) {
+                    pocketDao.insertBudget(
+                        existing.copy(
+                            name = row.name.trim(),
+                            period = period,
+                            categoryId = row.categoryId,
+                            amount = budgetPaiseToExactDouble(row.amountPaise),
+                            startDate = cleanStart,
+                            endDate = cleanEnd,
+                            note = cleanNote,
+                            iconKey = iconKey ?: existing.iconKey,
+                            templateId = templateId
+                        )
+                    )
+                } else {
+                    pocketDao.insertBudget(
+                        BudgetEntity(
+                            name = row.name.trim(),
+                            period = period,
+                            categoryId = row.categoryId,
+                            amount = budgetPaiseToExactDouble(row.amountPaise),
+                            startDate = cleanStart,
+                            endDate = cleanEnd,
+                            note = cleanNote,
+                            isLocked = false,
+                            createdAt = baseTime + idx,
+                            iconKey = iconKey,
+                            templateId = templateId
+                        )
+                    )
+                }
+            }
+
+            if (datesChanged) {
+                relinkedCount = pocketDao.renameTransactionBudgetPlanKey(oldKey, newKey)
+            }
+        }
+
+        PocketWidgetUpdater.refreshAllWidgets(appCtx)
+
+        withContext(Dispatchers.Main) {
+            val msg = if (relinkedCount > 0) {
+                appCtx.getString(R.string.budget_group_edit_relinked_toast, cleanTitle, relinkedCount)
+            } else {
+                appCtx.getString(R.string.budget_group_edit_updated_toast, cleanTitle, positiveRows.size)
+            }
+            showToast(msg, ToastKind.SUCCESS)
             onSuccess()
         }
     }
@@ -570,6 +747,7 @@ fun PocketManagerViewModel.deleteBudgetTemplateWithUndo(bundle: BudgetTemplateWi
             tplDao.deleteBudgetTemplate(bundle.template.id)
             existingItems
         }
+        BudgetTemplatePctPrefs.deleteTemplatePct(appCtx, profile.dbName, bundle.template.id)
 
         withContext(Dispatchers.Main) {
             emitPendingUndoEventInternal(

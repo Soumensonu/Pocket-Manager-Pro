@@ -1,32 +1,46 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.data.ChecklistItemEntity
 import com.example.domain.ChecklistDetail
 import com.example.domain.CustomDropdownKeys
+import com.example.domain.FinanceEngine
 import com.example.domain.FormatUtils
 import com.example.ui.components.*
 import com.example.ui.theme.PlusJakartaFontFamily
@@ -39,16 +53,17 @@ import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.requestDeleteChecklist
 import com.example.viewmodel.requestDeleteChecklistItem
 
-private val CHECKLIST_CATEGORIES = listOf(
-    "Shopping / Bazar" to "Shopping / Bazar",
-    "Study Plan" to "Study / Academic",
-    "Travel / Packing" to "Travel / Packing",
-    "Work / Project" to "Work / Project",
-    "Daily Routine" to "Daily Routine",
-    "General List" to "General List"
-)
-
 private val CHECKLIST_COLORS = listOf("#0b6b54", "#e39a2c", "#0e7490", "#7c3aed", "#dc4c3f", "#1d4ed8")
+
+@Composable
+private fun checklistCategoryOptions(): List<Pair<String, String>> = listOf(
+    "Shopping / Bazar" to stringResource(R.string.checklist_cat_shopping),
+    "Study Plan" to stringResource(R.string.checklist_cat_study),
+    "Travel / Packing" to stringResource(R.string.checklist_cat_travel),
+    "Work / Project" to stringResource(R.string.checklist_cat_work),
+    "Daily Routine" to stringResource(R.string.checklist_cat_routine),
+    "General List" to stringResource(R.string.checklist_cat_general)
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -57,12 +72,14 @@ fun ChecklistsScreen(
     viewModel: PocketManagerViewModel
 ) {
     val c = PocketTheme.colors
-    var selectedChecklistId by remember(state.checklists) {
-        mutableStateOf(state.checklists.firstOrNull()?.id)
-    }
-    val activeChecklist: ChecklistDetail? = state.checklists.find { it.id == selectedChecklistId }
-        ?: state.checklists.firstOrNull()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val catOptions = checklistCategoryOptions()
 
+    // In-screen Overview (null) vs Detail (non-null) navigation
+    var selectedChecklistId by remember { mutableStateOf<Int?>(null) }
+
+    // Create / Edit Checklist modal state
     var createModalOpen by remember { mutableStateOf(false) }
     var editId by remember { mutableStateOf<Int?>(null) }
     var title by remember { mutableStateOf("") }
@@ -70,170 +87,315 @@ fun ChecklistsScreen(
     var color by remember { mutableStateOf("#0b6b54") }
     var trackCost by remember { mutableStateOf(true) }
 
-    // Item input states
+    // Add item input states
     var newItemText by remember { mutableStateOf("") }
     var newItemQty by remember { mutableStateOf("") }
     var newItemCost by remember { mutableStateOf("") }
 
-    // Convert to expense modal
+    // Edit item modal state
+    var editingItem by remember { mutableStateOf<ChecklistItemEntity?>(null) }
+
+    // Convert to expense modal state
     var convertModalOpen by remember { mutableStateOf(false) }
     var convertAccountId by remember(state.accounts) { mutableStateOf(state.accounts.firstOrNull()?.id) }
     var convertCategoryId by remember { mutableStateOf<Int?>(null) }
+    var convertAmountInput by remember { mutableStateOf("") }
+    var convertAmountError by remember { mutableStateOf(false) }
 
-    val totalLists = state.checklists.size
-    val totalItemsCount = state.checklists.sumOf { it.totalCount }
-    val checkedItemsCount = state.checklists.sumOf { it.checkedCount }
-    val totalEstimatedBazar = state.checklists.filter { it.trackCost }.sumOf { it.totalEstimatedCost }
+    // Safely return to Overview if the currently open checklist is deleted
+    LaunchedEffect(state.checklists, selectedChecklistId) {
+        if (selectedChecklistId != null && state.checklists.none { it.id == selectedChecklistId }) {
+            selectedChecklistId = null
+            editingItem = null
+            convertModalOpen = false
+        }
+    }
+
+    val selectedChecklist: ChecklistDetail? = remember(state.checklists, selectedChecklistId) {
+        selectedChecklistId?.let { id -> state.checklists.find { it.id == id } }
+    }
+
+    // Intercept system back when inside Detail view
+    BackHandler(
+        enabled = selectedChecklistId != null &&
+            !createModalOpen &&
+            !convertModalOpen &&
+            editingItem == null
+    ) {
+        selectedChecklistId = null
+    }
+
+    val nonArchivedChecklists = remember(state.checklists) {
+        state.checklists.filter { !it.isArchived }
+    }
+    val activeChecklists = remember(nonArchivedChecklists) {
+        nonArchivedChecklists.filter { it.totalCount == 0 || it.checkedCount < it.totalCount }
+    }
+    val completedChecklists = remember(nonArchivedChecklists) {
+        nonArchivedChecklists.filter { it.totalCount > 0 && it.checkedCount == it.totalCount }
+    }
+
+    val activeItemsTotal = remember(activeChecklists) { activeChecklists.sumOf { it.totalCount } }
+    val activeItemsDone = remember(activeChecklists) { activeChecklists.sumOf { it.checkedCount } }
+    val activeEstimatedPaise = remember(activeChecklists) {
+        activeChecklists
+            .filter { it.trackCost }
+            .sumOf { FinanceEngine.toPaise(it.totalEstimatedCost) }
+    }
+
+    val openCreateModal: () -> Unit = {
+        editId = null
+        title = ""
+        category = "Shopping / Bazar"
+        color = "#0b6b54"
+        trackCost = true
+        createModalOpen = true
+    }
+
+    val openEditChecklistModal: (ChecklistDetail) -> Unit = { cl ->
+        editId = cl.id
+        title = cl.title
+        category = cl.category
+        color = cl.color
+        trackCost = cl.trackCost
+        createModalOpen = true
+    }
 
     PocketSpeedDialFab(
         fabTestTag = "new_checklist_button",
-        contentDescription = "New Checklist",
-        onDirectClick = {
-            editId = null
-            title = ""
-            category = "Shopping / Bazar"
-            color = "#0b6b54"
-            trackCost = true
-            createModalOpen = true
-        }
+        contentDescription = stringResource(R.string.checklist_new_cd),
+        onDirectClick = openCreateModal
     )
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatCard(
-                label = "Active checklists",
-                value = FormatUtils.bn(totalLists),
-                sub = "${FormatUtils.bn(checkedItemsCount)}/${FormatUtils.bn(totalItemsCount)} items done",
-                tone = BadgeTone.GOOD,
-                modifier = Modifier.weight(1f)
-            )
-            StatCard(
-                label = "Estimated bazar/cost",
-                value = FormatUtils.money(totalEstimatedBazar, compact = true),
-                sub = "Across cost-tracked lists",
-                tone = BadgeTone.WARN,
-                modifier = Modifier.weight(1f)
-            )
-        }
+        if (selectedChecklist == null) {
+            // ==================== OVERVIEW MODE ====================
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatCard(
+                    label = stringResource(R.string.checklist_stat_active_label),
+                    value = FormatUtils.bn(activeChecklists.size),
+                    sub = stringResource(
+                        R.string.checklist_stat_items_done,
+                        FormatUtils.bn(activeItemsDone),
+                        FormatUtils.bn(activeItemsTotal)
+                    ),
+                    tone = BadgeTone.GOOD,
+                    modifier = Modifier.weight(1f)
+                )
+                StatCard(
+                    label = stringResource(R.string.checklist_stat_est_label),
+                    value = FormatUtils.money(FinanceEngine.fromPaise(activeEstimatedPaise), compact = true),
+                    sub = stringResource(R.string.checklist_stat_est_sub),
+                    tone = BadgeTone.WARN,
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
-        // Horizontal Selector of Checklists
-        if (state.checklists.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                state.checklists.forEach { cl ->
-                    val selected = cl.id == activeChecklist?.id
-                    val accent = parseHexColor(cl.color)
-                    Column(
-                        modifier = Modifier
-                            .widthIn(min = 190.dp, max = 230.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (selected) accent.copy(alpha = 0.14f) else c.paper50)
-                            .border(
-                                width = if (selected) 2.dp else 1.dp,
-                                color = if (selected) accent else c.ink900.copy(alpha = 0.1f),
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            .clickable { selectedChecklistId = cl.id }
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+            if (nonArchivedChecklists.isEmpty()) {
+                Panel {
+                    EmptyStateBox(
+                        title = stringResource(R.string.checklist_empty_title),
+                        sub = stringResource(R.string.checklist_empty_sub)
+                    )
+                }
+            } else {
+                // Top Section: Active Checklists
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Text(
+                            text = stringResource(R.string.checklist_section_active),
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = c.ink900
+                        )
+                        PocketBadge(
+                            text = stringResource(R.string.checklist_section_active_count, activeChecklists.size),
+                            tone = if (activeChecklists.isNotEmpty()) BadgeTone.BRAND else BadgeTone.NEUTRAL
+                        )
+                    }
+
+                    if (activeChecklists.isEmpty()) {
+                        Panel {
+                            EmptyStateBox(
+                                title = stringResource(R.string.checklist_active_empty_title),
+                                sub = stringResource(R.string.checklist_active_empty_sub)
+                            )
+                        }
+                    } else {
+                        activeChecklists.forEach { cl ->
+                            ChecklistOverviewCard(
+                                checklist = cl,
+                                categoryLabel = catOptions.find { it.first == cl.category }?.second ?: cl.category,
+                                isCompleted = false,
+                                onOpen = {
+                                    newItemText = ""
+                                    newItemQty = ""
+                                    newItemCost = ""
+                                    selectedChecklistId = cl.id
+                                },
+                                onEdit = { openEditChecklistModal(cl) },
+                                onDelete = { viewModel.requestDeleteChecklist(cl.id) }
+                            )
+                        }
+                    }
+                }
+
+                // Bottom Section: Completed / Achieved Checklists
+                if (completedChecklists.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            PocketBadge(
-                                text = CHECKLIST_CATEGORIES.find { it.first == cl.category }?.second ?: cl.category,
-                                tone = if (selected) BadgeTone.BRAND else BadgeTone.NEUTRAL
-                            )
                             Text(
-                                text = "${cl.checkedCount}/${cl.totalCount}",
-                                fontFamily = SpaceGroteskFontFamily,
+                                text = stringResource(R.string.checklist_section_completed),
+                                fontFamily = SoraFontFamily,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 11.5.sp,
-                                color = accent
+                                fontSize = 15.sp,
+                                color = c.ink900
+                            )
+                            PocketBadge(
+                                text = stringResource(
+                                    R.string.checklist_section_completed_count,
+                                    completedChecklists.size
+                                ),
+                                tone = BadgeTone.GOOD
                             )
                         }
-                        Text(
-                            text = cl.title,
-                            fontFamily = SoraFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = c.ink900,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        PocketBar(value = cl.progress, color = accent, height = 5.dp)
-                        if (cl.trackCost) {
-                            Text(
-                                text = "Est: ${FormatUtils.money(cl.totalEstimatedCost)} · Checked: ${FormatUtils.money(cl.checkedCost)}",
-                                fontFamily = SpaceGroteskFontFamily,
-                                fontSize = 10.5.sp,
-                                color = c.ink600
+
+                        completedChecklists.forEach { cl ->
+                            ChecklistOverviewCard(
+                                checklist = cl,
+                                categoryLabel = catOptions.find { it.first == cl.category }?.second ?: cl.category,
+                                isCompleted = true,
+                                onOpen = {
+                                    newItemText = ""
+                                    newItemQty = ""
+                                    newItemCost = ""
+                                    selectedChecklistId = cl.id
+                                },
+                                onEdit = null,
+                                onDelete = { viewModel.requestDeleteChecklist(cl.id) }
                             )
                         }
                     }
                 }
             }
-        }
-
-        // Active Checklist Detail Panel
-        if (activeChecklist == null) {
-            Panel {
-                EmptyStateBox(
-                    title = "No checklists yet",
-                    sub = "Create separate checklists for Bazar/Groceries, Study sessions, Travel packing, or Daily routines."
-                )
-            }
         } else {
-            val accent = parseHexColor(activeChecklist.color)
-            Panel {
-                PanelHead(
-                    title = activeChecklist.title,
-                    sub = "${CHECKLIST_CATEGORIES.find { it.first == activeChecklist.category }?.second ?: activeChecklist.category} · ${activeChecklist.checkedCount} of ${activeChecklist.totalCount} completed",
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Default.Checklist,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    right = {
-                        Row {
-                            IconButton(
-                                onClick = {
-                                    editId = activeChecklist.id
-                                    title = activeChecklist.title
-                                    category = activeChecklist.category
-                                    color = activeChecklist.color
-                                    trackCost = activeChecklist.trackCost
-                                    createModalOpen = true
-                                },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit checklist", tint = c.ink600, modifier = Modifier.size(16.dp))
-                            }
-                            IconButton(
-                                onClick = { viewModel.requestDeleteChecklist(activeChecklist.id) },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete checklist", tint = c.coral, modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
+            // ==================== DETAIL MODE ====================
+            val accent = parseHexColor(selectedChecklist.color)
+            val isStudyList = selectedChecklist.category.contains("Study", ignoreCase = true)
+            val categoryLabel = catOptions.find { it.first == selectedChecklist.category }?.second
+                ?: selectedChecklist.category
+            val addNameFocus = remember { FocusRequester() }
+            val addQtyFocus = remember { FocusRequester() }
+            val addCostFocus = remember { FocusRequester() }
+
+            val submitAddItem: () -> Unit = {
+                val costPaise = if (selectedChecklist.trackCost) parseDecimalInputToPaise(newItemCost) else 0L
+                viewModel.addChecklistItem(
+                    checklistId = selectedChecklist.id,
+                    title = newItemText,
+                    quantity = newItemQty,
+                    estimatedCost = FinanceEngine.fromPaise(costPaise)
                 )
+                if (newItemText.isNotBlank()) {
+                    newItemText = ""
+                    newItemQty = ""
+                    newItemCost = ""
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                }
+            }
 
-                PocketBar(value = activeChecklist.progress, color = accent, height = 8.dp)
+            Panel {
+                // Detail Header with Back arrow, Title, Category badge, Edit & Delete (48dp touch targets)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { selectedChecklistId = null },
+                        modifier = Modifier.testTag("checklist_detail_back_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.checklist_back_cd),
+                            tint = c.ink900
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = selectedChecklist.title,
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            color = c.ink900,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PocketBadge(
+                                text = categoryLabel,
+                                tone = if (selectedChecklist.totalCount > 0 &&
+                                    selectedChecklist.checkedCount == selectedChecklist.totalCount
+                                ) BadgeTone.GOOD else BadgeTone.BRAND
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.checklist_detail_sub,
+                                categoryLabel,
+                                selectedChecklist.checkedCount,
+                                selectedChecklist.totalCount
+                            ),
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.5.sp,
+                            color = c.ink600
+                        )
+                    }
+                    IconButton(
+                        onClick = { openEditChecklistModal(selectedChecklist) },
+                        modifier = Modifier.testTag("checklist_detail_edit_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = stringResource(R.string.checklist_edit_cd),
+                            tint = c.ink600
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.requestDeleteChecklist(selectedChecklist.id) },
+                        modifier = Modifier.testTag("checklist_detail_delete_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = stringResource(R.string.checklist_delete_cd),
+                            tint = c.coral
+                        )
+                    }
+                }
 
-                if (activeChecklist.trackCost) {
+                Spacer(modifier = Modifier.height(8.dp))
+                PocketBar(value = selectedChecklist.progress, color = accent, height = 8.dp)
+
+                if (selectedChecklist.trackCost) {
+                    val estPaise = FinanceEngine.toPaise(selectedChecklist.totalEstimatedCost)
+                    val checkedPaise = FinanceEngine.toPaise(selectedChecklist.checkedCost)
                     Spacer(modifier = Modifier.height(10.dp))
                     WellBox(padding = 12.dp) {
                         Row(
@@ -241,27 +403,41 @@ fun ChecklistsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Total List Estimate: ${FormatUtils.money(activeChecklist.totalEstimatedCost)}",
+                                    text = stringResource(
+                                        R.string.checklist_total_estimate,
+                                        FormatUtils.money(FinanceEngine.fromPaise(estPaise))
+                                    ),
                                     fontFamily = SpaceGroteskFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.5.sp,
                                     color = c.ink900
                                 )
                                 Text(
-                                    text = "Checked items total: ${FormatUtils.money(activeChecklist.checkedCost)}",
+                                    text = stringResource(
+                                        R.string.checklist_checked_total,
+                                        FormatUtils.money(FinanceEngine.fromPaise(checkedPaise))
+                                    ),
                                     fontFamily = PlusJakartaFontFamily,
                                     fontSize = 11.5.sp,
                                     color = c.brand600
                                 )
                             }
-                            if (activeChecklist.checkedCost > 0 || activeChecklist.totalEstimatedCost > 0) {
+                            if (checkedPaise > 0L || estPaise > 0L) {
+                                Spacer(modifier = Modifier.width(8.dp))
                                 PocketBtn(
-                                    text = "Record as Expense",
+                                    text = stringResource(R.string.checklist_record_expense_cta),
                                     size = BtnSize.SM,
                                     variant = BtnVariant.AMBER,
-                                    onClick = { convertModalOpen = true }
+                                    onClick = {
+                                        val defaultPaise = if (checkedPaise > 0L) checkedPaise else estPaise
+                                        convertAmountInput = formatPaiseForDecimalInput(defaultPaise)
+                                        convertAmountError = false
+                                        convertAccountId = convertAccountId ?: state.accounts.firstOrNull()?.id
+                                        convertModalOpen = true
+                                    },
+                                    modifier = Modifier.testTag("checklist_record_expense_btn")
                                 )
                             }
                         }
@@ -270,10 +446,10 @@ fun ChecklistsScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Add New Item Row
+                // Add Item Box with Next -> Next -> Done Focus Chain
                 WellBox(padding = 12.dp) {
                     Text(
-                        text = "Add item to ${activeChecklist.title}",
+                        text = stringResource(R.string.checklist_add_item_title, selectedChecklist.title),
                         fontFamily = SoraFontFamily,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.5.sp,
@@ -283,7 +459,16 @@ fun ChecklistsScreen(
                     PocketInput(
                         value = newItemText,
                         onValueChange = { newItemText = it },
-                        placeholder = if (activeChecklist.category.contains("Study", ignoreCase = true)) "e.g. Revise Chapter 4 — Organic Chemistry" else "e.g. Basmati Rice / Fresh Milk"
+                        placeholder = if (isStudyList) {
+                            stringResource(R.string.checklist_item_name_study_ph)
+                        } else {
+                            stringResource(R.string.checklist_item_name_ph)
+                        },
+                        imeAction = ImeAction.Next,
+                        onImeAction = { runCatching { addQtyFocus.requestFocus() } },
+                        modifier = Modifier
+                            .focusRequester(addNameFocus)
+                            .testTag("checklist_add_item_name_input")
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
@@ -295,32 +480,52 @@ fun ChecklistsScreen(
                             PocketInput(
                                 value = newItemQty,
                                 onValueChange = { newItemQty = it },
-                                placeholder = if (activeChecklist.category.contains("Study", ignoreCase = true)) "Duration (e.g. 45m)" else "Qty (e.g. 2 kg)"
+                                placeholder = if (isStudyList) {
+                                    stringResource(R.string.checklist_item_duration_ph)
+                                } else {
+                                    stringResource(R.string.checklist_item_qty_ph)
+                                },
+                                imeAction = if (selectedChecklist.trackCost) ImeAction.Next else ImeAction.Done,
+                                onImeAction = {
+                                    if (selectedChecklist.trackCost) {
+                                        runCatching { addCostFocus.requestFocus() }
+                                    } else {
+                                        submitAddItem()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .focusRequester(addQtyFocus)
+                                    .testTag("checklist_add_item_qty_input")
                             )
                         }
-                        if (activeChecklist.trackCost) {
+                        if (selectedChecklist.trackCost) {
                             Box(modifier = Modifier.weight(1f)) {
                                 PocketMoneyInput(
                                     value = newItemCost,
                                     onValueChange = { newItemCost = it },
-                                    placeholder = "Est. price"
+                                    placeholder = stringResource(R.string.checklist_item_total_price_ph),
+                                    imeAction = ImeAction.Done,
+                                    onImeAction = submitAddItem,
+                                    modifier = Modifier
+                                        .focusRequester(addCostFocus)
+                                        .testTag("checklist_add_item_cost_input")
                                 )
                             }
                         }
                         PocketBtn(
-                            text = "Add",
+                            text = stringResource(R.string.checklist_add_btn),
                             size = BtnSize.MD,
-                            onClick = {
-                                viewModel.addChecklistItem(
-                                    checklistId = activeChecklist.id,
-                                    title = newItemText,
-                                    quantity = newItemQty,
-                                    estimatedCost = newItemCost.toDoubleOrNull() ?: 0.0
-                                )
-                                newItemText = ""
-                                newItemQty = ""
-                                newItemCost = ""
-                            }
+                            onClick = submitAddItem,
+                            modifier = Modifier.testTag("checklist_add_item_btn")
+                        )
+                    }
+                    if (selectedChecklist.trackCost) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = stringResource(R.string.checklist_item_total_price_hint),
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.sp,
+                            color = c.ink600
                         )
                     }
                 }
@@ -328,14 +533,14 @@ fun ChecklistsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // Checklist Items List
-                if (activeChecklist.items.isEmpty()) {
+                if (selectedChecklist.items.isEmpty()) {
                     EmptyStateBox(
-                        title = "Checklist is empty",
-                        sub = "Add items above and tick them off as you complete them"
+                        title = stringResource(R.string.checklist_items_empty_title),
+                        sub = stringResource(R.string.checklist_items_empty_sub)
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        activeChecklist.items.forEach { item ->
+                        selectedChecklist.items.forEach { item ->
                             val isDone = item.isChecked
                             Row(
                                 modifier = Modifier
@@ -343,17 +548,22 @@ fun ChecklistsScreen(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (isDone) c.paper200.copy(alpha = 0.5f) else c.paper50)
                                     .border(1.dp, c.ink900.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
-                                    .clickable { viewModel.toggleChecklistItem(item) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    .padding(start = 4.dp, end = 0.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Checkbox(
                                     checked = isDone,
                                     onCheckedChange = { viewModel.toggleChecklistItem(item) },
-                                    colors = CheckboxDefaults.colors(checkedColor = accent)
+                                    colors = CheckboxDefaults.colors(checkedColor = accent),
+                                    modifier = Modifier.testTag("checklist_item_toggle_${item.id}")
                                 )
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { editingItem = item }
+                                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                                ) {
                                     Text(
                                         text = item.title,
                                         fontFamily = PlusJakartaFontFamily,
@@ -364,27 +574,47 @@ fun ChecklistsScreen(
                                     )
                                     if (item.quantity.isNotBlank()) {
                                         Text(
-                                            text = "Qty / Note: ${item.quantity}",
+                                            text = if (isStudyList) {
+                                                stringResource(R.string.checklist_item_duration_prefix, item.quantity)
+                                            } else {
+                                                stringResource(R.string.checklist_item_qty_prefix, item.quantity)
+                                            },
                                             fontFamily = PlusJakartaFontFamily,
                                             fontSize = 11.sp,
                                             color = c.ink600
                                         )
                                     }
+                                    if (selectedChecklist.trackCost && item.estimatedCost > 0.0) {
+                                        Text(
+                                            text = FormatUtils.money(item.estimatedCost),
+                                            fontFamily = SpaceGroteskFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            color = if (isDone) c.brand600 else c.ink900
+                                        )
+                                    }
                                 }
-                                if (activeChecklist.trackCost && item.estimatedCost > 0) {
-                                    Text(
-                                        text = FormatUtils.money(item.estimatedCost),
-                                        fontFamily = SpaceGroteskFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        color = if (isDone) c.brand600 else c.ink900
+                                IconButton(
+                                    onClick = { editingItem = item },
+                                    modifier = Modifier.testTag("checklist_item_edit_${item.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = stringResource(R.string.checklist_item_edit_cd),
+                                        tint = c.ink600,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 IconButton(
                                     onClick = { viewModel.requestDeleteChecklistItem(item.id) },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.testTag("checklist_item_delete_${item.id}")
                                 ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Delete item", tint = c.ink600, modifier = Modifier.size(15.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.checklist_item_delete_cd),
+                                        tint = c.ink600,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
                         }
@@ -398,12 +628,20 @@ fun ChecklistsScreen(
     PocketModal(
         open = createModalOpen,
         onClose = { createModalOpen = false },
-        title = if (editId != null) "Edit Checklist" else "New Checklist",
-        sub = "Create a dedicated list for bazar/shopping, study topics, travel packing, or work",
+        title = if (editId != null) {
+            stringResource(R.string.checklist_modal_edit_title)
+        } else {
+            stringResource(R.string.checklist_modal_new_title)
+        },
+        sub = stringResource(R.string.checklist_modal_sub),
         footer = {
-            PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { createModalOpen = false })
             PocketBtn(
-                text = "Save Checklist",
+                text = stringResource(R.string.checklist_modal_cancel),
+                variant = BtnVariant.GHOST,
+                onClick = { createModalOpen = false }
+            )
+            PocketBtn(
+                text = stringResource(R.string.checklist_modal_save),
                 onClick = {
                     viewModel.saveChecklist(
                         editId = editId,
@@ -414,20 +652,27 @@ fun ChecklistsScreen(
                         trackCost = trackCost
                     )
                     createModalOpen = false
-                }
+                },
+                modifier = Modifier.testTag("checklist_save_btn")
             )
         }
     ) {
-        PocketField(label = "Checklist title") {
+        PocketField(label = stringResource(R.string.checklist_field_title)) {
             PocketInput(
                 value = title,
                 onValueChange = { title = it },
-                placeholder = "e.g. Friday Bazar List / Today's Study Plan"
+                placeholder = stringResource(R.string.checklist_field_title_ph),
+                imeAction = ImeAction.Done,
+                onImeAction = {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                },
+                modifier = Modifier.testTag("checklist_title_input")
             )
         }
-        PocketField(label = "Purpose / Type") {
+        PocketField(label = stringResource(R.string.checklist_field_type)) {
             val (clCatOptions, customClCats) = buildStringDropdownOptions(
-                standard = CHECKLIST_CATEGORIES,
+                standard = catOptions,
                 customValues = state.settings.customDropdownOptions[CustomDropdownKeys.CHECKLIST_CATEGORY].orEmpty(),
                 currentValue = category
             )
@@ -445,11 +690,11 @@ fun ChecklistsScreen(
                         category = "General List"
                     }
                 },
-                addActionLabel = "+ Add Custom",
-                addDialogTitle = "Add Checklist Type",
-                addDialogSubtitle = "Save a custom checklist category for reuse",
-                addInputLabel = "Checklist Type Name",
-                addInputPlaceholder = "e.g. Festival Prep, Home Maintenance",
+                addActionLabel = stringResource(R.string.checklist_add_custom),
+                addDialogTitle = stringResource(R.string.checklist_add_type_title),
+                addDialogSubtitle = stringResource(R.string.checklist_add_type_sub),
+                addInputLabel = stringResource(R.string.checklist_add_type_label),
+                addInputPlaceholder = stringResource(R.string.checklist_add_type_ph),
                 onAddCustom = { label, _ ->
                     viewModel.addCustomDropdownOption(CustomDropdownKeys.CHECKLIST_CATEGORY, label)?.let { created ->
                         category = created
@@ -458,23 +703,24 @@ fun ChecklistsScreen(
                 testTag = "checklist_category_dropdown"
             )
         }
-        PocketField(label = "Track item prices & total cost?") {
+        PocketField(label = stringResource(R.string.checklist_field_track_cost)) {
             SegmentedControl(
                 value = trackCost,
                 onChange = { trackCost = it },
                 options = listOf(
-                    SegmentOption(true, "Yes (Bazar / Shopping)"),
-                    SegmentOption(false, "No (Study / Tasks)")
+                    SegmentOption(true, stringResource(R.string.checklist_track_cost_yes)),
+                    SegmentOption(false, stringResource(R.string.checklist_track_cost_no))
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        PocketField(label = "Accent colour") {
+        PocketField(label = stringResource(R.string.checklist_field_color)) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CHECKLIST_COLORS.forEach { hex ->
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .minimumInteractiveComponentSize()
+                            .size(34.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(parseHexColor(hex))
                             .border(
@@ -489,49 +735,111 @@ fun ChecklistsScreen(
         }
     }
 
-    // Convert Checklist Cost to Ledger Expense Modal
-    if (activeChecklist != null) {
-        val defaultAmt = if (activeChecklist.checkedCost > 0) activeChecklist.checkedCost else activeChecklist.totalEstimatedCost
+    // Edit Checklist Item Bottom Sheet
+    val itemToEdit = editingItem
+    if (itemToEdit != null && selectedChecklist != null) {
+        EditChecklistItemModal(
+            item = itemToEdit,
+            trackCost = selectedChecklist.trackCost,
+            isStudyList = selectedChecklist.category.contains("Study", ignoreCase = true),
+            onDismiss = { editingItem = null },
+            onSave = { updatedTitle, updatedQty, updatedCostPaise ->
+                viewModel.updateChecklistItem(
+                    itemId = itemToEdit.id,
+                    title = updatedTitle,
+                    quantity = updatedQty,
+                    estimatedCostPaise = updatedCostPaise,
+                    onSuccess = { editingItem = null }
+                )
+            }
+        )
+    }
+
+    // Convert Checklist Cost to Ledger Expense Modal (with editable decimal amount)
+    if (selectedChecklist != null) {
+        val parsedOverridePaise = parseDecimalInputToPaise(convertAmountInput)
         PocketModal(
             open = convertModalOpen,
             onClose = { convertModalOpen = false },
-            title = "Record Checklist as Expense",
-            sub = "Deduct ${FormatUtils.money(defaultAmt)} for '${activeChecklist.title}' from an account",
+            title = stringResource(R.string.checklist_convert_title),
+            sub = stringResource(R.string.checklist_convert_sub, selectedChecklist.title),
             footer = {
-                PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { convertModalOpen = false })
                 PocketBtn(
-                    text = "Confirm Expense",
+                    text = stringResource(R.string.checklist_modal_cancel),
+                    variant = BtnVariant.GHOST,
+                    onClick = { convertModalOpen = false }
+                )
+                PocketBtn(
+                    text = stringResource(R.string.checklist_convert_confirm),
                     onClick = {
+                        if (parsedOverridePaise <= 0L) {
+                            convertAmountError = true
+                            return@PocketBtn
+                        }
                         val accId = convertAccountId ?: state.accounts.firstOrNull()?.id ?: 1
                         viewModel.convertChecklistToExpense(
-                            checklist = activeChecklist,
+                            checklist = selectedChecklist,
                             accountId = accId,
-                            categoryId = convertCategoryId
+                            categoryId = convertCategoryId,
+                            overrideAmount = FinanceEngine.fromPaise(parsedOverridePaise)
                         )
                         convertModalOpen = false
-                    }
+                    },
+                    modifier = Modifier.testTag("checklist_convert_confirm_btn")
                 )
             }
         ) {
-            PocketField(label = "Pay from account") {
+            PocketField(label = stringResource(R.string.checklist_convert_amount_label)) {
+                PocketMoneyInput(
+                    value = convertAmountInput,
+                    onValueChange = {
+                        convertAmountInput = it
+                        if (convertAmountError && parseDecimalInputToPaise(it) > 0L) {
+                            convertAmountError = false
+                        }
+                    },
+                    placeholder = stringResource(R.string.checklist_convert_amount_ph),
+                    imeAction = ImeAction.Done,
+                    onImeAction = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                    },
+                    modifier = Modifier.testTag("checklist_convert_amount_input")
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (convertAmountError) {
+                        stringResource(R.string.checklist_convert_amount_err)
+                    } else {
+                        stringResource(R.string.checklist_convert_amount_hint)
+                    },
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 11.sp,
+                    color = if (convertAmountError) c.coral else c.ink600
+                )
+            }
+            PocketField(label = stringResource(R.string.checklist_convert_account_label)) {
                 PocketSelect(
                     value = convertAccountId,
                     onValueChange = { convertAccountId = it },
-                    options = state.accounts.map { SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") }
+                    options = state.accounts.map {
+                        SelectOption(it.id, "${it.name} — ${FormatUtils.money(it.balance)}")
+                    }
                 )
             }
             val expCats = state.categories.filter { it.kind == "expense" }
-            PocketField(label = "Expense category") {
+            PocketField(label = stringResource(R.string.checklist_convert_category_label)) {
                 CustomizableDropdownField(
                     value = convertCategoryId,
                     onValueChange = { convertCategoryId = it },
-                    options = listOf(SelectOption<Int?>(null, "General / Shopping")) +
-                        expCats.map { SelectOption<Int?>(it.id, it.name) },
-                    addActionLabel = "+ Add Custom",
-                    addDialogTitle = "Add Expense Category",
-                    addDialogSubtitle = "Creates a new expense category and selects it",
-                    addInputLabel = "Category Name",
-                    addInputPlaceholder = "e.g. Groceries, Home Supplies",
+                    options = listOf(
+                        SelectOption<Int?>(null, stringResource(R.string.checklist_convert_cat_default))
+                    ) + expCats.map { SelectOption<Int?>(it.id, it.name) },
+                    addActionLabel = stringResource(R.string.checklist_add_custom),
+                    addDialogTitle = stringResource(R.string.checklist_convert_add_cat_title),
+                    addDialogSubtitle = stringResource(R.string.checklist_convert_add_cat_sub),
+                    addInputLabel = stringResource(R.string.checklist_convert_add_cat_label),
+                    addInputPlaceholder = stringResource(R.string.checklist_convert_add_cat_ph),
                     onAddCustom = { catName, _ ->
                         viewModel.addQuickCategory(
                             name = catName,
@@ -542,6 +850,131 @@ fun ChecklistsScreen(
                         }
                     },
                     testTag = "checklist_convert_category_dropdown"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChecklistOverviewCard(
+    checklist: ChecklistDetail,
+    categoryLabel: String,
+    isCompleted: Boolean,
+    onOpen: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onDelete: () -> Unit
+) {
+    val c = PocketTheme.colors
+    val accent = parseHexColor(checklist.color)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (isCompleted) c.paper100.copy(alpha = 0.85f) else c.paper50)
+            .border(
+                width = 1.dp,
+                color = if (isCompleted) c.brand400.copy(alpha = 0.25f) else c.ink900.copy(alpha = 0.1f),
+                shape = RoundedCornerShape(16.dp)
+            )
+            .clickable(onClick = onOpen)
+            .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp)
+            .testTag("checklist_card_${checklist.id}"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (isCompleted) Icons.Rounded.CheckCircle else Icons.Rounded.Checklist,
+                contentDescription = null,
+                tint = if (isCompleted) c.brand500 else accent,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PocketBadge(
+                        text = categoryLabel,
+                        tone = if (isCompleted) BadgeTone.GOOD else BadgeTone.BRAND
+                    )
+                    if (isCompleted) {
+                        PocketBadge(
+                            text = stringResource(R.string.checklist_completed_pill),
+                            tone = BadgeTone.GOOD
+                        )
+                    }
+                    Text(
+                        text = "${checklist.checkedCount}/${checklist.totalCount}",
+                        fontFamily = SpaceGroteskFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp,
+                        color = if (isCompleted) c.brand600 else accent
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = checklist.title,
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.5.sp,
+                    color = c.ink900,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (onEdit != null) {
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.testTag("checklist_card_edit_${checklist.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = stringResource(R.string.checklist_edit_cd),
+                        tint = c.ink600,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("checklist_card_delete_${checklist.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = stringResource(R.string.checklist_delete_cd),
+                    tint = c.coral,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PocketBar(
+                value = checklist.progress,
+                color = if (isCompleted) c.brand500 else accent,
+                height = 6.dp
+            )
+            if (checklist.trackCost) {
+                Text(
+                    text = stringResource(
+                        R.string.checklist_card_cost_summary,
+                        FormatUtils.money(checklist.totalEstimatedCost),
+                        FormatUtils.money(checklist.checkedCost)
+                    ),
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontSize = 11.5.sp,
+                    color = c.ink600
                 )
             }
         }

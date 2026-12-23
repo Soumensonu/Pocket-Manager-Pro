@@ -558,6 +558,20 @@ fun BentoGoalsCard(
     val c = PocketTheme.colors
     val s = dash.summary
     val amberAccent = if (c.isDark) Color(0xFFF2B455) else Color(0xFFD97706)
+    val featured = s.pinnedGoalSummary
+    val ringProgress = (featured?.progress ?: s.goalProgress).coerceIn(0.0, 100.0)
+    val displaySaved = featured?.saved ?: s.goalSaved
+    val displayTarget = featured?.target ?: s.goalTarget
+
+    val inactiveNote = when {
+        s.achievedGoalCount > 0 && s.pausedGoalCount > 0 ->
+            stringResource(R.string.dash_bento_goal_inactive_summary, s.achievedGoalCount, s.pausedGoalCount)
+        s.achievedGoalCount > 0 ->
+            stringResource(R.string.dash_bento_goal_done_summary, s.achievedGoalCount)
+        s.pausedGoalCount > 0 ->
+            stringResource(R.string.dash_bento_goal_paused_summary, s.pausedGoalCount)
+        else -> null
+    }
 
     BentoCardShell(
         title = stringResource(R.string.dash_bento_goals_title),
@@ -567,6 +581,32 @@ fun BentoGoalsCard(
         onClick = onClick,
         modifier = modifier
     ) {
+        if (featured != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (featured.isPinned) {
+                    Icon(
+                        imageVector = Icons.Default.PushPin,
+                        contentDescription = stringResource(R.string.dash_bento_goal_pinned_desc),
+                        tint = amberAccent,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+                Text(
+                    text = featured.name,
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                    color = c.ink900,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -574,7 +614,7 @@ fun BentoGoalsCard(
             contentAlignment = Alignment.Center
         ) {
             BentoCircularProgressRing(
-                progressPercent = s.goalProgress,
+                progressPercent = ringProgress,
                 ringColor = amberAccent,
                 centerLabel = stringResource(R.string.dash_bento_reached_label)
             )
@@ -585,23 +625,61 @@ fun BentoGoalsCard(
         ) {
             BentoPairStat(
                 label = stringResource(R.string.dash_bento_saved_label),
-                value = FormatUtils.money(s.goalSaved, compact = true),
+                value = FormatUtils.money(displaySaved, compact = true),
                 valueColor = amberAccent,
                 modifier = Modifier.weight(1f)
             )
             BentoPairStat(
                 label = stringResource(R.string.dash_bento_target_label),
-                value = FormatUtils.money(s.goalTarget, compact = true),
+                value = FormatUtils.money(displayTarget, compact = true),
                 valueColor = c.ink800,
                 modifier = Modifier.weight(1f),
                 alignEnd = true
             )
         }
-        if (dash.goals.isEmpty()) {
-            BentoActionChip(
-                label = stringResource(R.string.dash_bento_add_goal),
-                accentColor = amberAccent
-            )
+        when {
+            featured != null && featured.isPinned && s.activeGoalCount > 1 -> {
+                Text(
+                    text = stringResource(R.string.dash_bento_goal_more_active, s.activeGoalCount - 1),
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 10.sp,
+                    color = c.ink600,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            featured == null && s.activeGoalCount > 1 -> {
+                Text(
+                    text = buildString {
+                        append(stringResource(R.string.dash_bento_goal_active_count_many, s.activeGoalCount))
+                        if (!inactiveNote.isNullOrBlank()) {
+                            append(" · ")
+                            append(inactiveNote)
+                        }
+                    },
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 10.sp,
+                    color = c.ink600,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            s.activeGoalCount == 0 -> {
+                if (!inactiveNote.isNullOrBlank()) {
+                    Text(
+                        text = inactiveNote,
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 10.sp,
+                        color = c.ink600,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BentoActionChip(
+                    label = stringResource(R.string.dash_bento_add_goal),
+                    accentColor = amberAccent
+                )
+            }
         }
     }
 }

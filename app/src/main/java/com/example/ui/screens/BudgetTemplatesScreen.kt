@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -44,10 +45,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.domain.BudgetTemplatePctPrefs
 import com.example.domain.FormatUtils
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.BtnSize
 import com.example.ui.components.BtnVariant
+import com.example.ui.components.BudgetAllocationControlsRow
 import com.example.ui.components.Panel
 import com.example.ui.components.PocketBadge
 import com.example.ui.components.PocketBtn
@@ -69,6 +72,7 @@ import com.example.viewmodel.BudgetTemplateAllocationInput
 import com.example.viewmodel.BudgetTemplateWithItems
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.ToastKind
+import com.example.viewmodel.allocateEqualTotalPaise
 import com.example.viewmodel.allocateTotalByBasisPoints
 import com.example.viewmodel.amountPaiseFromPercentBps
 import com.example.viewmodel.applyBudgetTemplate
@@ -78,6 +82,8 @@ import com.example.viewmodel.formatBudgetBpsDisplay
 import com.example.viewmodel.formatBudgetBpsForInput
 import com.example.viewmodel.formatBudgetPaiseForInput
 import com.example.viewmodel.formatBudgetTemplatePaise
+import com.example.viewmodel.isMonthlyHouseholdTemplate
+import com.example.viewmodel.monthlyHouseholdSuggestedBps
 import com.example.viewmodel.observeBudgetTemplatesWithItems
 import com.example.viewmodel.parseBudgetPercentBps
 import com.example.viewmodel.parseBudgetTemplateAmountPaise
@@ -147,14 +153,35 @@ private fun defaultDateRangeForPeriod(period: String): Pair<String, String> {
 }
 
 /**
- * Evenly distributes 10000 bps (100%) across [count] rows so auto-fill works
- * on custom templates without preset percentages.
+ * Pre-filled payload used by 1-tap "Repeat" (Next Month) on BudgetsScreen to open
+ * [BudgetTemplateApplySheet] with the exact same categories, amounts, and next calendar month dates.
  */
-private fun equalBasisPoints(count: Int): List<Int> {
-    if (count <= 0) return emptyList()
-    val base = 10_000 / count
-    val rem = 10_000 % count
-    return List(count) { idx -> if (idx < rem) base + 1 else base }
+data class RepeatBudgetPrefill(
+    val period: String,
+    val startDate: String,
+    val endDate: String,
+    val note: String?,
+    val allocations: List<BudgetTemplateAllocationInput>
+)
+
+private fun resolveSuggestedBpsForTemplate(
+    context: android.content.Context,
+    dbName: String,
+    bundle: BudgetTemplateWithItems,
+    mainExpenseCats: List<com.example.domain.CategoryNode>
+): Map<Int, Int> {
+    val saved = BudgetTemplatePctPrefs.getSuggestedBpsMap(context, dbName, bundle.template.id)
+    if (saved.isNotEmpty()) return saved
+    if (isMonthlyHouseholdTemplate(bundle.template)) {
+        val result = LinkedHashMap<Int, Int>()
+        bundle.items.forEach { item ->
+            val cat = mainExpenseCats.find { it.id == item.categoryId }
+            val bps = monthlyHouseholdSuggestedBps(cat?.name)
+            if (bps > 0) result[item.categoryId] = bps
+        }
+        return result
+    }
+    return emptyMap()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -169,8 +196,10 @@ fun BudgetTemplatesScreen(
     BackHandler(onBack = onClose)
 
     val c = PocketTheme.colors
+    val context = LocalContext.current
     val templatesFlow = remember(viewModel) { viewModel.observeBudgetTemplatesWithItems() }
     val templates by templatesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    var pctPrefsVersion by remember { mutableIntStateOf(0) }
 
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
 
@@ -512,10 +541,20 @@ fun BudgetTemplatesScreen(
                                     }
                                 }
                             } else {
+                                val suggestedMap = remember(
+                                    bundle.template.id,
+                                    bundle.items,
+                                    mainExpenseCats,
+                                    state.activeProfile.dbName,
+                                    pctPrefsVersion
+                                ) {
+                                    resolveSuggestedBpsForTemplate(context, state.activeProfile.dbName, bundle, mainExpenseCats)
+                                }
                                 bundle.items.forEach { item ->
                                     val cat = mainExpenseCats.find { it.id == item.categoryId }
                                     if (cat != null) {
                                         val dotColor = parseHexColor(cat.color, c.brand600)
+                                        val itemBps = suggestedMap[cat.id] ?: 0
                                         Row(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(8.dp))
@@ -536,6 +575,18 @@ fun BudgetTemplatesScreen(
                                                 fontSize = 11.sp,
                                                 color = c.ink800
                                             )
+                                            if (itemBps > 0) {
+                                                Text(
+                                                    text = stringResource(
+                                                        R.string.budget_tpl_suggested_pct_tag,
+                                                        formatBudgetBpsDisplay(itemBps)
+                                                    ),
+                                                    fontFamily = SpaceGroteskFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 10.sp,
+                                                    color = dotColor
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -608,7 +659,7 @@ fun BudgetTemplatesScreen(
                 editorOpen = false
                 editingBundle = null
             },
-            onSave = { name, iconKey, period, selectedCatIds, preservePreset ->
+            onSave = { name, iconKey, period, selectedCatIds, preservePreset, suggestedBpsMap ->
                 val defaultsMap = editingBundle?.items?.associate { it.categoryId to it.defaultAmountPaise }
                     ?: emptyMap()
                 viewModel.saveBudgetTemplate(
@@ -619,7 +670,9 @@ fun BudgetTemplatesScreen(
                     selectedCategoryIds = selectedCatIds,
                     existingDefaultsByCatId = defaultsMap,
                     preservePresetNote = preservePreset,
+                    suggestedBpsByCatId = suggestedBpsMap,
                     onSuccess = {
+                        pctPrefsVersion += 1
                         editorOpen = false
                         editingBundle = null
                     }
@@ -781,11 +834,13 @@ private fun BudgetTemplateEditorSheet(
         iconKey: String,
         period: String,
         selectedCatIds: List<Int>,
-        preservePresetNote: Boolean
+        preservePresetNote: Boolean,
+        suggestedBpsByCatId: Map<Int, Int>?
     ) -> Unit,
     onValidationError: (String) -> Unit
 ) {
     val c = PocketTheme.colors
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val isEditing = editingBundle != null
@@ -801,19 +856,40 @@ private fun BudgetTemplateEditorSheet(
     val initialCatIds = remember(formKey, editingBundle) {
         editingBundle?.items?.map { it.categoryId }?.distinct() ?: emptyList()
     }
+    val initialPctBpsMap = remember(formKey, editingBundle, mainExpenseCats, state.activeProfile.dbName) {
+        if (editingBundle != null && editingBundle.preset == null) {
+            resolveSuggestedBpsForTemplate(context, state.activeProfile.dbName, editingBundle, mainExpenseCats)
+        } else {
+            emptyMap()
+        }
+    }
 
     var name by remember(formKey) { mutableStateOf(initialName) }
     var period by remember(formKey) { mutableStateOf(initialPeriod) }
     var iconKey by remember(formKey) { mutableStateOf(initialIconKey) }
     var selectedCatIds by remember(formKey) { mutableStateOf<List<Int>>(initialCatIds) }
+    var pctTextByCatId by remember(formKey, initialPctBpsMap) {
+        mutableStateOf(
+            initialPctBpsMap.mapValues { (_, bps) -> formatBudgetBpsForInput(bps) }
+        )
+    }
     var showDiscardDialog by remember { mutableStateOf(false) }
 
-    val hasUnsavedChanges by remember(name, period, iconKey, selectedCatIds, initialCatIds) {
+    val isSystemEventPreset = editingBundle?.preset != null
+    val errInvalidPercent = stringResource(R.string.budget_tpl_err_invalid_percent)
+
+    val hasUnsavedChanges by remember(name, period, iconKey, selectedCatIds, initialCatIds, pctTextByCatId, initialPctBpsMap) {
         derivedStateOf {
+            val pctChanged = !isSystemEventPreset && selectedCatIds.any { cid ->
+                val curBps = parseBudgetPercentBps(pctTextByCatId[cid] ?: "") ?: -1
+                val origBps = initialPctBpsMap[cid] ?: 0
+                curBps != origBps
+            }
             name != initialName ||
                 period != initialPeriod ||
                 iconKey != initialIconKey ||
-                selectedCatIds.distinct() != initialCatIds
+                selectedCatIds.distinct() != initialCatIds ||
+                pctChanged
         }
     }
 
@@ -870,11 +946,12 @@ private fun BudgetTemplateEditorSheet(
                         if (c.isDark) c.mint.copy(alpha = 0.22f) else c.ink900.copy(alpha = 0.08f),
                         RoundedCornerShape(24.dp)
                     )
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
                 // Header
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -906,16 +983,15 @@ private fun BudgetTemplateEditorSheet(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
-                Spacer(modifier = Modifier.height(10.dp))
 
                 // Scrollable Body (no swipe-to-dismiss gesture)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     PocketField(label = stringResource(R.string.budget_tpl_name_label)) {
@@ -1056,19 +1132,53 @@ private fun BudgetTemplateEditorSheet(
                                         color = c.ink900,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    if (isChecked && !isSystemEventPreset) {
+                                        PocketInput(
+                                            value = pctTextByCatId[cat.id] ?: "",
+                                            onValueChange = { nextPct ->
+                                                pctTextByCatId = pctTextByCatId.toMutableMap().apply {
+                                                    put(cat.id, nextPct)
+                                                }
+                                            },
+                                            placeholder = stringResource(R.string.budget_tpl_custom_pct_placeholder),
+                                            trailingIcon = {
+                                                Text(
+                                                    text = stringResource(R.string.budget_tpl_mode_percent),
+                                                    fontFamily = SpaceGroteskFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.5.sp,
+                                                    color = if (c.isDark) c.mint else c.brand700,
+                                                    modifier = Modifier.padding(end = 6.dp)
+                                                )
+                                            },
+                                            keyboardType = KeyboardType.Decimal,
+                                            autoCapitalize = false,
+                                            modifier = Modifier
+                                                .width(86.dp)
+                                                .testTag("budget_tpl_editor_pct_${cat.id}")
+                                        )
+                                    }
                                 }
+                            }
+                            if (!isSystemEventPreset && selectedCatIds.isNotEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.budget_tpl_custom_pct_helper),
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 10.5.sp,
+                                    color = c.ink600
+                                )
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                // Sticky Footer (outside scroll column)
                 HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Footer
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (c.isDark) Color(0xFF0E1B16) else c.paper50)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     PocketBtn(
@@ -1090,9 +1200,24 @@ private fun BudgetTemplateEditorSheet(
                                 onValidationError(errCatsEmpty)
                                 return@PocketBtn
                             }
+                            val parsedPctMap = if (!isSystemEventPreset) {
+                                val out = LinkedHashMap<Int, Int>()
+                                for (cid in selectedCatIds.distinct()) {
+                                    val raw = pctTextByCatId[cid].orEmpty()
+                                    if (raw.isNotBlank()) {
+                                        val bps = parseBudgetPercentBps(raw)
+                                        if (bps == null) {
+                                            onValidationError(errInvalidPercent)
+                                            return@PocketBtn
+                                        }
+                                        if (bps > 0) out[cid] = bps
+                                    }
+                                }
+                                out
+                            } else null
                             val catsUnchanged = selectedCatIds.distinct() == initialCatIds
                             val preservePreset = editingBundle?.preset != null && catsUnchanged
-                            onSave(cleanName, iconKey, period, selectedCatIds, preservePreset)
+                            onSave(cleanName, iconKey, period, selectedCatIds, preservePreset, parsedPctMap)
                         },
                         modifier = Modifier.weight(1.6f)
                     )
@@ -1133,9 +1258,10 @@ private data class AllocationRowDraft(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BudgetTemplateApplySheet(
+fun BudgetTemplateApplySheet(
     bundle: BudgetTemplateWithItems,
     state: AppUiState,
+    repeatPrefill: RepeatBudgetPrefill? = null,
     onDismiss: () -> Unit,
     onApply: (
         period: String,
@@ -1148,6 +1274,7 @@ private fun BudgetTemplateApplySheet(
     onValidationError: (String) -> Unit
 ) {
     val c = PocketTheme.colors
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val preset = bundle.preset
@@ -1156,19 +1283,54 @@ private fun BudgetTemplateApplySheet(
         state.categories.filter { it.kind.equals("expense", ignoreCase = true) }
     }
 
-    val initialDates = remember(bundle.template.id) { defaultDateRangeForPeriod(bundle.template.period) }
-    var period by remember(bundle.template.id) { mutableStateOf(bundle.template.period) }
-    var startDate by remember(bundle.template.id) { mutableStateOf(initialDates.first) }
-    var endDate by remember(bundle.template.id) { mutableStateOf(initialDates.second) }
-    var note by remember(bundle.template.id) { mutableStateOf("") }
-    var totalBudgetText by remember(bundle.template.id) { mutableStateOf("") }
+    val initialDates = remember(bundle.template.id, repeatPrefill) {
+        if (repeatPrefill != null) {
+            repeatPrefill.startDate to repeatPrefill.endDate
+        } else {
+            defaultDateRangeForPeriod(bundle.template.period)
+        }
+    }
+    val initialPeriod = repeatPrefill?.period ?: bundle.template.period
+    val initialNote = repeatPrefill?.note ?: ""
+    val initialRepeatTotalPaise = remember(repeatPrefill) {
+        repeatPrefill?.allocations?.sumOf { it.amountPaise } ?: 0L
+    }
+
+    var period by remember(bundle.template.id, repeatPrefill) { mutableStateOf(initialPeriod) }
+    var startDate by remember(bundle.template.id, repeatPrefill) { mutableStateOf(initialDates.first) }
+    var endDate by remember(bundle.template.id, repeatPrefill) { mutableStateOf(initialDates.second) }
+    var note by remember(bundle.template.id, repeatPrefill) { mutableStateOf(initialNote) }
+    var totalBudgetText by remember(bundle.template.id, repeatPrefill) {
+        mutableStateOf(formatBudgetPaiseForInput(initialRepeatTotalPaise))
+    }
+    var noSuggestedHint by remember { mutableStateOf<String?>(null) }
     var showDiscardDialog by remember { mutableStateOf(false) }
 
     // Resolve localized preset labels outside remember lambda
     val presetLabels: List<String> = preset?.lines?.map { stringResource(it.labelRes) } ?: emptyList()
 
-    var rows by remember(bundle.template.id, bundle.items, mainExpenseCats, presetLabels) {
-        val initialRows = if (preset != null) {
+    val templateSuggestedBpsMap = remember(bundle.template.id, bundle.items, mainExpenseCats, state.activeProfile.dbName) {
+        resolveSuggestedBpsForTemplate(context, state.activeProfile.dbName, bundle, mainExpenseCats)
+    }
+
+    var rows by remember(bundle.template.id, bundle.items, mainExpenseCats, presetLabels, repeatPrefill, templateSuggestedBpsMap) {
+        val initialRows = if (repeatPrefill != null) {
+            repeatPrefill.allocations.mapIndexed { idx, alloc ->
+                val cat = mainExpenseCats.find { it.id == alloc.categoryId }
+                val pctBps = percentBpsFromAmountPaise(initialRepeatTotalPaise, alloc.amountPaise)
+                AllocationRowDraft(
+                    rowKey = "repeat_${alloc.categoryId}_$idx",
+                    categoryId = alloc.categoryId,
+                    categoryName = alloc.categoryName,
+                    colorHex = cat?.color ?: "#0B6B54",
+                    amountText = formatBudgetPaiseForInput(alloc.amountPaise),
+                    percentText = formatBudgetBpsForInput(pctBps),
+                    suggestedBps = templateSuggestedBpsMap[alloc.categoryId] ?: 0,
+                    lastEdited = "amt",
+                    addedInline = false
+                )
+            }
+        } else if (preset != null) {
             val fallbackCat = mainExpenseCats.find {
                 it.name.trim().equals("Events & Celebrations", ignoreCase = true)
             } ?: mainExpenseCats.firstOrNull()
@@ -1191,7 +1353,6 @@ private fun BudgetTemplateApplySheet(
                 )
             }
         } else {
-            val eqBps = equalBasisPoints(bundle.items.size)
             bundle.items.mapIndexedNotNull { idx, item ->
                 val cat = mainExpenseCats.find { it.id == item.categoryId } ?: return@mapIndexedNotNull null
                 AllocationRowDraft(
@@ -1201,7 +1362,7 @@ private fun BudgetTemplateApplySheet(
                     colorHex = cat.color,
                     amountText = formatBudgetPaiseForInput(item.defaultAmountPaise),
                     percentText = "",
-                    suggestedBps = eqBps.getOrElse(idx) { 0 },
+                    suggestedBps = templateSuggestedBpsMap[cat.id] ?: 0,
                     lastEdited = "amt",
                     addedInline = false
                 )
@@ -1254,19 +1415,27 @@ private fun BudgetTemplateApplySheet(
     }
 
     val hasUnsavedChanges by remember(
-        totalBudgetText, note, rows, period, startDate, endDate, initialDates, bundle.template.period
+        totalBudgetText, note, rows, period, startDate, endDate, initialDates, initialPeriod, initialNote, initialRepeatTotalPaise, repeatPrefill
     ) {
         derivedStateOf {
-            totalBudgetText.isNotBlank() ||
-                note.isNotBlank() ||
-                period != bundle.template.period ||
-                startDate != initialDates.first ||
-                endDate != initialDates.second ||
-                rows.any { row ->
-                    val amt = parseBudgetTemplateAmountPaise(row.amountText) ?: 1L
-                    val pct = parseBudgetPercentBps(row.percentText) ?: 1
-                    row.addedInline || amt > 0L || pct > 0 || row.amountText.isNotBlank() || row.percentText.isNotBlank()
-                }
+            if (repeatPrefill != null) {
+                period != initialPeriod ||
+                    startDate != initialDates.first ||
+                    endDate != initialDates.second ||
+                    note != initialNote ||
+                    liveTotalPaise != initialRepeatTotalPaise
+            } else {
+                totalBudgetText.isNotBlank() ||
+                    note.isNotBlank() ||
+                    period != initialPeriod ||
+                    startDate != initialDates.first ||
+                    endDate != initialDates.second ||
+                    rows.any { row ->
+                        val amt = parseBudgetTemplateAmountPaise(row.amountText) ?: 1L
+                        val pct = parseBudgetPercentBps(row.percentText) ?: 1
+                        row.addedInline || amt > 0L || pct > 0 || row.amountText.isNotBlank() || row.percentText.isNotBlank()
+                    }
+            }
         }
     }
 
@@ -1285,6 +1454,7 @@ private fun BudgetTemplateApplySheet(
     val errInvalidAmount = stringResource(R.string.budget_tpl_err_invalid_amount)
     val errInvalidPercent = stringResource(R.string.budget_tpl_err_invalid_percent)
     val errNoPositive = stringResource(R.string.budget_tpl_err_no_positive_amount)
+    val noSuggestedMsg = stringResource(R.string.budget_tpl_alloc_no_suggested_hint)
     val currSymbol = FormatUtils.currencySymbol()
 
     val periodOptions = listOf(
@@ -1374,11 +1544,12 @@ private fun BudgetTemplateApplySheet(
                         if (c.isDark) c.mint.copy(alpha = 0.22f) else c.ink900.copy(alpha = 0.08f),
                         RoundedCornerShape(24.dp)
                     )
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
                 // Sheet Header
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1413,7 +1584,10 @@ private fun BudgetTemplateApplySheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = stringResource(R.string.budget_tpl_apply_subtitle),
+                                text = stringResource(
+                                    if (repeatPrefill != null) R.string.budget_tpl_repeat_subtitle
+                                    else R.string.budget_tpl_apply_subtitle
+                                ),
                                 fontFamily = PlusJakartaFontFamily,
                                 fontSize = 11.5.sp,
                                 color = c.ink600
@@ -1433,12 +1607,11 @@ private fun BudgetTemplateApplySheet(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
                 // Live Total & Non-Blocking Allocation Status Banner
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (c.isDark) Color(0xFF132A22) else c.brand50)
                         .border(1.dp, c.mint.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
@@ -1487,7 +1660,8 @@ private fun BudgetTemplateApplySheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     // Optional Total Budget + Auto-fill by suggested %
@@ -1530,23 +1704,17 @@ private fun BudgetTemplateApplySheet(
                             )
                         }
 
-                        PocketBtn(
-                            text = stringResource(R.string.budget_tpl_autofill_percent_button),
-                            variant = BtnVariant.AMBER,
-                            size = BtnSize.SM,
-                            block = true,
+                        BudgetAllocationControlsRow(
                             enabled = totalBudgetPaise > 0L && rows.isNotEmpty(),
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            },
-                            onClick = {
-                                if (totalBudgetPaise <= 0L || rows.isEmpty()) return@PocketBtn
-                                val rawWeights = rows.map { it.suggestedBps }
-                                val weights = if (rawWeights.any { it > 0 }) rawWeights else equalBasisPoints(rows.size)
+                            hasSuggestedHint = noSuggestedHint,
+                            onAutoFillSuggested = {
+                                if (totalBudgetPaise <= 0L || rows.isEmpty()) return@BudgetAllocationControlsRow
+                                val weights = rows.map { it.suggestedBps }
+                                if (weights.none { it > 0 }) {
+                                    noSuggestedHint = noSuggestedMsg
+                                    return@BudgetAllocationControlsRow
+                                }
+                                noSuggestedHint = null
                                 val allocatedPaise = allocateTotalByBasisPoints(totalBudgetPaise, weights)
                                 rows = rows.mapIndexed { idx, row ->
                                     val paise = allocatedPaise.getOrElse(idx) { 0L }
@@ -1558,7 +1726,26 @@ private fun BudgetTemplateApplySheet(
                                     )
                                 }
                             },
-                            testTag = "budget_tpl_autofill_button"
+                            onSplitEqually = {
+                                if (totalBudgetPaise <= 0L || rows.isEmpty()) return@BudgetAllocationControlsRow
+                                noSuggestedHint = null
+                                val allocatedPaise = allocateEqualTotalPaise(totalBudgetPaise, rows.size)
+                                rows = rows.mapIndexed { idx, row ->
+                                    val paise = allocatedPaise.getOrElse(idx) { 0L }
+                                    val bps = percentBpsFromAmountPaise(totalBudgetPaise, paise)
+                                    row.copy(
+                                        amountText = formatBudgetPaiseForInput(paise),
+                                        percentText = formatBudgetBpsForInput(bps),
+                                        lastEdited = "amt"
+                                    )
+                                }
+                            },
+                            onReset = {
+                                noSuggestedHint = null
+                                rows = rows.map { row ->
+                                    row.copy(amountText = "", percentText = "", lastEdited = "amt")
+                                }
+                            }
                         )
                     }
 
@@ -1633,7 +1820,7 @@ private fun BudgetTemplateApplySheet(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                if (row.suggestedBps > 0 && preset != null) {
+                                if (row.suggestedBps > 0) {
                                     Text(
                                         text = stringResource(
                                             R.string.budget_tpl_suggested_pct_tag,
@@ -1854,18 +2041,25 @@ private fun BudgetTemplateApplySheet(
                         PocketInput(
                             value = note,
                             onValueChange = { note = it },
-                            placeholder = stringResource(R.string.budget_tpl_apply_note_placeholder)
+                            placeholder = stringResource(
+                                if (period.equals("event", ignoreCase = true)) {
+                                    R.string.budget_tpl_apply_note_placeholder_event
+                                } else {
+                                    R.string.budget_tpl_apply_note_placeholder
+                                }
+                            )
                         )
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                // Sticky Footer Actions (outside scroll column, never clipped on gesture-nav devices)
                 HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Footer Actions (never blocked by % != 100%)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (c.isDark) Color(0xFF0E1B16) else c.paper50)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     PocketBtn(

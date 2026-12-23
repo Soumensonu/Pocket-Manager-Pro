@@ -397,6 +397,41 @@ fun SmartDeleteAlertDialog(
                     }
                 }
 
+                is SmartDeleteTarget.BudgetGroup -> {
+                    val summaryLines = buildList {
+                        add(
+                            androidx.compose.ui.res.stringResource(com.example.R.string.budget_group_delete_row_plan) to
+                                target.groupName
+                        )
+                        add(
+                            androidx.compose.ui.res.stringResource(com.example.R.string.budget_group_delete_row_categories) to
+                                FormatUtils.bn(target.categoryCount)
+                        )
+                        add("Tracked Spend" to FormatUtils.money(target.totalSpentAmount))
+                        if (target.linkedTaggedTxCount > 0) {
+                            add(
+                                androidx.compose.ui.res.stringResource(com.example.R.string.budget_delete_tagged_row_label) to
+                                    FormatUtils.bn(target.linkedTaggedTxCount)
+                            )
+                        }
+                    }
+                    ImpactSummaryBox(lines = summaryLines)
+                    if (target.linkedTaggedTxCount > 0) {
+                        val warningText = if (target.linkedTaggedTxCount == 1) {
+                            androidx.compose.ui.res.stringResource(
+                                com.example.R.string.budget_delete_tagged_warning_one,
+                                target.linkedTaggedTxCount
+                            )
+                        } else {
+                            androidx.compose.ui.res.stringResource(
+                                com.example.R.string.budget_delete_tagged_warning_many,
+                                target.linkedTaggedTxCount
+                            )
+                        }
+                        ImpactBanner(text = warningText, isWarning = true)
+                    }
+                }
+
                 is SmartDeleteTarget.GoalTxn -> {
                     ImpactSummaryBox(
                         lines = listOf(
@@ -852,6 +887,7 @@ private fun AccountChoiceSelector(
     }
 }
 
+@Composable
 private fun titleForTarget(target: SmartDeleteTarget): String = when (target) {
     is SmartDeleteTarget.Account -> "Delete Account \"${target.account.name}\"?"
     is SmartDeleteTarget.Transaction -> "Delete Transaction?"
@@ -864,6 +900,15 @@ private fun titleForTarget(target: SmartDeleteTarget): String = when (target) {
     is SmartDeleteTarget.SplitSettlement -> "Delete Settlement?"
     is SmartDeleteTarget.Recurring -> "Delete Recurring Schedule?"
     is SmartDeleteTarget.Budget -> "Delete Budget?"
+    is SmartDeleteTarget.BudgetGroup -> if (target.categoryCount == 1) {
+        androidx.compose.ui.res.stringResource(com.example.R.string.budget_group_delete_title_one, target.groupName)
+    } else {
+        androidx.compose.ui.res.stringResource(
+            com.example.R.string.budget_group_delete_title,
+            target.groupName,
+            target.categoryCount
+        )
+    }
     is SmartDeleteTarget.Note -> "Delete Note?"
     is SmartDeleteTarget.Checklist -> "Delete Checklist?"
     is SmartDeleteTarget.ChecklistItem -> "Remove Checklist Item?"
@@ -878,6 +923,7 @@ private fun titleForTarget(target: SmartDeleteTarget): String = when (target) {
     is SmartDeleteTarget.ProjectPartner -> "Remove Project Partner?"
 }
 
+@Composable
 private fun subtitleForTarget(target: SmartDeleteTarget): String = when (target) {
     is SmartDeleteTarget.Account -> "Review balance & linked entries before action"
     is SmartDeleteTarget.Transaction -> "${FormatUtils.formatDate(target.tx.date)} · ${target.tx.categoryName ?: target.tx.type.replaceFirstChar { it.uppercase() }}"
@@ -890,6 +936,10 @@ private fun subtitleForTarget(target: SmartDeleteTarget): String = when (target)
     is SmartDeleteTarget.SplitSettlement -> target.groupName
     is SmartDeleteTarget.Recurring -> "${target.plan.frequency.replaceFirstChar { it.uppercase() }} schedule"
     is SmartDeleteTarget.Budget -> "${target.bucketCount} budget sub-buckets"
+    is SmartDeleteTarget.BudgetGroup -> androidx.compose.ui.res.stringResource(
+        com.example.R.string.budget_group_delete_subtitle,
+        target.categoryCount
+    )
     is SmartDeleteTarget.Note -> if (target.linkedTransactionCount > 0) "Linked note warning" else "Personal Notes"
     is SmartDeleteTarget.Checklist -> "${target.itemCount} checklist item(s)"
     is SmartDeleteTarget.ChecklistItem -> target.checklistTitle

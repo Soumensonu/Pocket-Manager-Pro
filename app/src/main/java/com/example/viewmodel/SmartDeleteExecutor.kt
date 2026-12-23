@@ -479,6 +479,26 @@ object SmartDeleteExecutor {
                     )
                 }
 
+                is SmartDeleteTarget.BudgetGroup -> {
+                    val deletedBudgets = mutableListOf<BudgetEntity>()
+                    val deletedItems = mutableListOf<BudgetItemEntity>()
+                    target.budgetIds.distinct().forEach { budgetId ->
+                        val b = dao.getBudgetById(budgetId) ?: return@forEach
+                        val items = dao.getBudgetItemsByBudget(budgetId)
+                        deletedBudgets += b
+                        deletedItems += items
+                        dao.deleteBudgetItemsByBudget(budgetId)
+                        dao.deleteBudget(budgetId)
+                    }
+                    if (deletedBudgets.isEmpty()) return@withTransaction null
+                    UndoableDeleteSnapshot.BudgetGroup(
+                        dbName = dbName,
+                        label = "${target.groupName} (${deletedBudgets.size} categories)",
+                        budgets = deletedBudgets,
+                        items = deletedItems
+                    )
+                }
+
                 is SmartDeleteTarget.Note -> {
                     val note = dao.getNoteById(target.note.id) ?: return@withTransaction null
                     val linkedTxIds = dao.getTransactionsByLinkedNoteId(note.id).map { it.id }

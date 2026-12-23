@@ -4,15 +4,22 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,7 +35,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.BudgetTemplateEntity
+import com.example.data.BudgetTemplateItemEntity
 import com.example.domain.BudgetDetail
+import com.example.domain.BudgetPlanKeys
+import com.example.domain.BudgetTemplatePctPrefs
 import com.example.domain.CustomDropdownKeys
 import com.example.domain.FinanceEngine
 import com.example.domain.FormatUtils
@@ -44,23 +55,38 @@ import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.parseHexColor
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.viewmodel.AppUiState
+import com.example.viewmodel.BudgetTemplateAllocationInput
+import com.example.viewmodel.BudgetTemplateWithItems
 import com.example.viewmodel.PocketManagerViewModel
 import com.example.viewmodel.QuickMode
 import com.example.viewmodel.ToastKind
+import com.example.viewmodel.applyBudgetTemplate
 import com.example.viewmodel.budgetPaiseToExactDouble
 import com.example.viewmodel.formatBudgetPaiseForInput
 import com.example.viewmodel.formatBudgetTemplatePaise
+import com.example.viewmodel.isMonthlyHouseholdTemplate
+import com.example.viewmodel.monthlyHouseholdSuggestedBps
 import com.example.viewmodel.observeBudgetTemplatesWithItems
 import com.example.viewmodel.parseBudgetTemplateAmountPaise
+import com.example.viewmodel.pinGoalToDashboard
 import com.example.viewmodel.postRecurringIncomeOrInterest
 import com.example.viewmodel.requestDeleteBudget
+import com.example.viewmodel.requestDeleteBudgetGroup
 import com.example.viewmodel.requestDeleteGoal
 import com.example.viewmodel.requestDeleteGoalTransaction
 import com.example.viewmodel.requestDeleteRecurringPayment
+import com.example.viewmodel.saveGroupedBudgetPlan
+import com.example.viewmodel.setGoalCompleted
+import com.example.viewmodel.setGoalPaused
 import com.example.viewmodel.toggleRecurringAutoPost
+import com.example.viewmodel.transferBetweenGoals
+import com.example.viewmodel.unpinGoalFromDashboard
 import com.example.viewmodel.updateBudgetLimit
+import com.example.viewmodel.updateGoal
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.time.LocalDate
+import java.time.YearMonth
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -489,13 +515,36 @@ private fun deduplicatedSpentPaise(rows: List<BudgetDetail>): Long {
     return byCat.values.sum() + uncategorizedPaise
 }
 
+private fun nextMonthDateRange(startDate: String): Pair<String, String> {
+    val base = runCatching { LocalDate.parse(startDate) }.getOrElse { LocalDate.now() }
+    val nextMonth = YearMonth.from(base).plusMonths(1)
+    return nextMonth.atDay(1).toString() to nextMonth.atEndOfMonth().toString()
+}
+
+private data class EditingGroupTarget(
+    val templateId: Int,
+    val planTitle: String,
+    val iconKey: String?,
+    val period: String,
+    val rows: List<BudgetDetail>,
+    val suggestedBpsByCatId: Map<Int, Int>
+)
+
+private data class RepeatBudgetTarget(
+    val bundle: BudgetTemplateWithItems,
+    val prefill: RepeatBudgetPrefill,
+    val standaloneOriginal: BudgetDetail? = null
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BudgetsScreen(
     state: AppUiState,
     viewModel: PocketManagerViewModel
 ) {
     val c = PocketTheme.colors
-    var filter by remember { mutableStateOf("all") } // all, active, event, over
+    val context = LocalContext.current
+    var filter by remember { mutableStateOf("active") } // active, all, event, over, completed
     var modalOpen by remember { mutableStateOf(false) }
     var templatesOpen by remember { mutableStateOf(false) }
     var templatesInitialTab by remember { mutableStateOf("monthly") }
@@ -503,6 +552,8 @@ fun BudgetsScreen(
     var editingRowBudget by remember { mutableStateOf<BudgetDetail?>(null) }
     var editRowName by remember { mutableStateOf("") }
     var editRowAmount by remember { mutableStateOf("") }
+    var editingGroupTarget by remember { mutableStateOf<EditingGroupTarget?>(null) }
+    var repeatTarget by remember { mutableStateOf<RepeatBudgetTarget?>(null) }
 
     val templatesFlow = remember(viewModel) { viewModel.observeBudgetTemplatesWithItems() }
     val savedTemplates by templatesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -519,6 +570,23 @@ fun BudgetsScreen(
     var bEndDate by remember { mutableStateOf(FormatUtils.addDays("${FormatUtils.todayStr().take(7)}-01", 30)) }
     var bNote by remember { mutableStateOf("") }
     var bItems by remember { mutableStateOf<List<PocketManagerViewModel.BudgetItemInput>>(emptyList()) }
+
+    fun resolveGroupSuggestedBps(templateId: Int, rows: List<BudgetDetail>): Map<Int, Int> {
+        val saved = BudgetTemplatePctPrefs.getSuggestedBpsMap(context, state.activeProfile.dbName, templateId)
+        if (saved.isNotEmpty()) return saved
+        val bundle = templatesById[templateId]
+        if (bundle != null && isMonthlyHouseholdTemplate(bundle.template)) {
+            val map = LinkedHashMap<Int, Int>()
+            rows.forEach { row ->
+                val cid = row.categoryId ?: return@forEach
+                val catName = row.categoryName ?: expenseCats.find { it.id == cid }?.name
+                val bps = monthlyHouseholdSuggestedBps(catName)
+                if (bps > 0) map[cid] = bps
+            }
+            return map
+        }
+        return emptyMap()
+    }
 
     fun openBudgetModal(periodPreset: String) {
         bName = ""
@@ -560,28 +628,13 @@ fun BudgetsScreen(
         return
     }
 
-    val totalPaise = remember(state.budgets) {
-        state.budgets.sumOf { doubleToExactPaise(it.amount) }
-    }
-    val spentPaise = remember(state.budgets) {
-        val grouped = state.budgets.filter { it.entity.templateId != null }
-            .groupBy { BudgetGroupKey(it.entity.templateId!!, it.startDate, it.endDate) }
-            .values
-            .sumOf { rows ->
-                deduplicatedSpentPaise(rows) + (rows.maxOfOrNull { it.unplannedSpentPaise } ?: 0L)
-            }
-        val standalone = state.budgets.filter { it.entity.templateId == null }
-            .sumOf { doubleToExactPaise(it.spent) + it.unplannedSpentPaise }
-        grouped + standalone
-    }
-    val total = budgetPaiseToExactDouble(totalPaise)
-    val spent = budgetPaiseToExactDouble(spentPaise)
     val today = FormatUtils.todayStr()
 
     val shown = remember(state.budgets, filter, today) {
         when (filter) {
-            "active" -> state.budgets.filter { today in it.startDate..it.endDate }
-            "event" -> state.budgets.filter { it.period == "event" }
+            "active" -> state.budgets.filter { it.endDate >= today }
+            "completed" -> state.budgets.filter { it.endDate < today }
+            "event" -> state.budgets.filter { BudgetPlanKeys.isEventBudget(it.entity) }
             "over" -> state.budgets.filter { it.progress > 100.0 }
             else -> state.budgets
         }
@@ -605,6 +658,39 @@ fun BudgetsScreen(
             }
         }
         out
+    }
+
+    val completedCount = remember(state.budgets, today) {
+        val expired = state.budgets.filter { it.endDate < today }
+        val groupCount = expired.filter { it.entity.templateId != null }
+            .map { BudgetGroupKey(it.entity.templateId!!, it.startDate, it.endDate) }
+            .distinct()
+            .size
+        val singleCount = expired.count { it.entity.templateId == null }
+        groupCount + singleCount
+    }
+
+    val totalPaise = remember(shown) {
+        shown.sumOf { doubleToExactPaise(it.amount) }
+    }
+    val spentPaise = remember(shown) {
+        val grouped = shown.filter { it.entity.templateId != null }
+            .groupBy { BudgetGroupKey(it.entity.templateId!!, it.startDate, it.endDate) }
+            .values
+            .sumOf { rows ->
+                deduplicatedSpentPaise(rows) + (rows.maxOfOrNull { it.unplannedSpentPaise } ?: 0L)
+            }
+        val standalone = shown.filter { it.entity.templateId == null }
+            .sumOf { doubleToExactPaise(it.spent) + it.unplannedSpentPaise }
+        grouped + standalone
+    }
+    val total = budgetPaiseToExactDouble(totalPaise)
+    val spent = budgetPaiseToExactDouble(spentPaise)
+    val planCount = displayEntries.size
+    val planCountLabel = if (planCount == 1) {
+        stringResource(R.string.budget_plan_count_one)
+    } else {
+        stringResource(R.string.budget_plan_count_many, planCount)
     }
 
     val selectedMainCat = expenseCats.find { it.id == bCategoryId }
@@ -640,13 +726,13 @@ fun BudgetsScreen(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard(
                 label = "Total budget",
                 value = FormatUtils.money(total, compact = true),
-                sub = "${FormatUtils.bn(state.budgets.size)} plans",
+                sub = planCountLabel,
                 tone = BadgeTone.GOOD,
                 modifier = Modifier.weight(1f)
             )
@@ -658,28 +744,16 @@ fun BudgetsScreen(
                 modifier = Modifier.weight(1f)
             )
         }
-        StatCard(
-            label = "Remaining",
-            value = formatBudgetTemplatePaise(totalPaise - spentPaise),
-            sub = "Against plan",
-            tone = if (totalPaise - spentPaise >= 0L) BadgeTone.GOOD else BadgeTone.BAD,
-            modifier = Modifier.fillMaxWidth()
-        )
-
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SegmentedControl(
-                value = filter,
-                onChange = { filter = it },
-                options = listOf(
-                    SegmentOption("all", "All"),
-                    SegmentOption("active", "Active"),
-                    SegmentOption("event", "Event budget"),
-                    SegmentOption("over", "Over limit")
-                ),
+            StatCard(
+                label = "Remaining",
+                value = formatBudgetTemplatePaise(totalPaise - spentPaise),
+                sub = "Against plan",
+                tone = if (totalPaise - spentPaise >= 0L) BadgeTone.GOOD else BadgeTone.BAD,
                 modifier = Modifier.weight(1f)
             )
             PocketBtn(
@@ -701,13 +775,71 @@ fun BudgetsScreen(
             )
         }
 
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .testTag("budgets_filter_bar")
+        ) {
+            SegmentedControl(
+                value = filter,
+                onChange = { filter = it },
+                options = listOf(
+                    SegmentOption("active", stringResource(R.string.budget_filter_active)),
+                    SegmentOption("all", stringResource(R.string.budget_filter_all)),
+                    SegmentOption("event", stringResource(R.string.budget_filter_event)),
+                    SegmentOption("over", stringResource(R.string.budget_filter_over)),
+                    SegmentOption("completed", stringResource(R.string.budget_filter_completed))
+                )
+            )
+        }
+
         if (displayEntries.isEmpty()) {
             Panel {
-                EmptyStateBox(
-                    title = "No budgets yet",
-                    sub = "Create an event budget (such as a wedding or festival) or a monthly household budget from ready-made templates.",
-                    iconName = "folder"
-                )
+                if (filter == "active") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        EmptyStateBox(
+                            title = stringResource(R.string.budget_active_empty_title),
+                            sub = stringResource(R.string.budget_active_empty_sub),
+                            iconName = "folder"
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PocketBtn(
+                                text = stringResource(R.string.budget_active_empty_create_cta),
+                                size = BtnSize.SM,
+                                onClick = {
+                                    templatesInitialTab = "monthly"
+                                    templatesOpen = true
+                                },
+                                testTag = "budgets_empty_create_button"
+                            )
+                            if (completedCount > 0) {
+                                PocketBtn(
+                                    text = stringResource(R.string.budget_active_empty_completed_cta, completedCount),
+                                    size = BtnSize.SM,
+                                    variant = BtnVariant.OUTLINE,
+                                    onClick = { filter = "completed" },
+                                    testTag = "budgets_empty_view_completed_button"
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    EmptyStateBox(
+                        title = "No budgets yet",
+                        sub = "Create an event budget (such as a wedding or festival) or a monthly household budget from ready-made templates.",
+                        iconName = "folder"
+                    )
+                }
             }
         } else {
             displayEntries.forEach { entry ->
@@ -721,6 +853,8 @@ fun BudgetsScreen(
                             ?: rows.firstOrNull()?.entity?.iconKey
                             ?: "wallet"
                         val period = rows.firstOrNull()?.period ?: "monthly"
+                        val isEvent = period.equals("event", ignoreCase = true)
+                        val isExpired = entry.key.endDate < today
                         val groupPlannedPaise = rows.sumOf { doubleToExactPaise(it.amount) }
                         val groupUnplannedPaise = rows.maxOfOrNull { it.unplannedSpentPaise } ?: 0L
                         val groupUnplannedCount = rows.maxOfOrNull { it.unplannedTxCount } ?: 0
@@ -756,7 +890,7 @@ fun BudgetsScreen(
                                             expandedGroupKeys + entry.key
                                         }
                                     }
-                                    .padding(16.dp)
+                                    .padding(14.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -770,10 +904,10 @@ fun BudgetsScreen(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(38.dp)
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(11.dp))
                                                 .background(c.brand600.copy(alpha = if (c.isDark) 0.24f else 0.12f))
-                                                .border(1.dp, c.mint.copy(alpha = 0.3f), RoundedCornerShape(12.dp)),
+                                                .border(1.dp, c.mint.copy(alpha = 0.3f), RoundedCornerShape(11.dp)),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
@@ -783,58 +917,174 @@ fun BudgetsScreen(
                                                     stringResource(budgetTemplateIconLabelRes(iconKey))
                                                 ),
                                                 tint = if (c.isDark) c.mint else c.brand600,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = groupTitle,
+                                            fontFamily = SoraFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            color = c.ink900,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                editingGroupTarget = EditingGroupTarget(
+                                                    templateId = entry.key.templateId,
+                                                    planTitle = groupTitle,
+                                                    iconKey = iconKey,
+                                                    period = period,
+                                                    rows = rows,
+                                                    suggestedBpsByCatId = resolveGroupSuggestedBps(entry.key.templateId, rows)
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("budget_group_edit_button_${entry.key.templateId}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Edit,
+                                                contentDescription = stringResource(R.string.budget_group_edit_desc),
+                                                tint = if (c.isDark) c.mint else c.brand600,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                viewModel.requestDeleteBudgetGroup(
+                                                    groupName = groupTitle,
+                                                    rows = rows,
+                                                    totalSpentAmount = budgetPaiseToExactDouble(groupSpentPaise)
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("budget_group_delete_button_${entry.key.templateId}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = stringResource(R.string.budget_group_delete_desc),
+                                                tint = c.coral,
                                                 modifier = Modifier.size(19.dp)
                                             )
                                         }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = groupTitle,
-                                                    fontFamily = SoraFontFamily,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 15.5.sp,
-                                                    color = c.ink900,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false)
-                                                )
-                                                PocketBadge(
-                                                    text = FormatUtils.PERIOD_LABEL[period] ?: period,
-                                                    tone = if (period == "event") BadgeTone.WARN else BadgeTone.BRAND
-                                                )
-                                                if (over) PocketBadge(text = "Over limit", tone = BadgeTone.BAD)
-                                            }
-                                            Text(
-                                                text = "$catCountLabel · ${FormatUtils.formatDate(entry.key.startDate)} – ${FormatUtils.formatDate(entry.key.endDate)}",
-                                                fontFamily = PlusJakartaFontFamily,
-                                                fontSize = 11.5.sp,
-                                                color = c.ink600,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                        IconButton(
+                                            onClick = {
+                                                expandedGroupKeys = if (expanded) {
+                                                    expandedGroupKeys - entry.key
+                                                } else {
+                                                    expandedGroupKeys + entry.key
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("budget_group_expand_button_${entry.key.templateId}")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                                contentDescription = stringResource(
+                                                    if (expanded) R.string.budget_group_collapse_desc
+                                                    else R.string.budget_group_expand_desc
+                                                ),
+                                                tint = c.ink700,
+                                                modifier = Modifier.size(22.dp)
                                             )
                                         }
                                     }
+                                }
 
-                                    IconButton(
-                                        onClick = {
-                                            expandedGroupKeys = if (expanded) {
-                                                expandedGroupKeys - entry.key
-                                            } else {
-                                                expandedGroupKeys + entry.key
-                                            }
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                            contentDescription = stringResource(
-                                                if (expanded) R.string.budget_group_collapse_desc
-                                                else R.string.budget_group_expand_desc
+                                Spacer(modifier = Modifier.height(4.dp))
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    PocketBadge(
+                                        text = FormatUtils.PERIOD_LABEL[period] ?: period,
+                                        tone = if (isEvent) BadgeTone.WARN else BadgeTone.BRAND
+                                    )
+                                    if (isExpired) {
+                                        PocketBadge(
+                                            text = stringResource(
+                                                if (groupSpentPaise <= groupPlannedPaise) {
+                                                    R.string.budget_status_achieved
+                                                } else {
+                                                    R.string.budget_status_ended_over
+                                                }
                                             ),
-                                            tint = c.ink700,
-                                            modifier = Modifier.size(22.dp)
+                                            tone = if (groupSpentPaise <= groupPlannedPaise) BadgeTone.GOOD else BadgeTone.BAD
+                                        )
+                                    } else if (over) {
+                                        PocketBadge(text = "Over limit", tone = BadgeTone.BAD)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "$catCountLabel · ${FormatUtils.formatDate(entry.key.startDate)} – ${FormatUtils.formatDate(entry.key.endDate)}",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 11.5.sp,
+                                        color = c.ink600,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (!isEvent) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        PocketBtn(
+                                            text = stringResource(R.string.budget_repeat_button),
+                                            size = BtnSize.SM,
+                                            variant = BtnVariant.OUTLINE,
+                                            icon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.Replay,
+                                                    contentDescription = stringResource(R.string.budget_repeat_desc),
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                val (nextStart, nextEnd) = nextMonthDateRange(entry.key.startDate)
+                                                val allocs = rows.mapNotNull { r ->
+                                                    val cid = r.categoryId ?: return@mapNotNull null
+                                                    BudgetTemplateAllocationInput(
+                                                        categoryId = cid,
+                                                        categoryName = r.categoryName ?: r.name,
+                                                        amountPaise = doubleToExactPaise(r.amount)
+                                                    )
+                                                }
+                                                val fallbackBundle = templateBundle ?: BudgetTemplateWithItems(
+                                                    template = BudgetTemplateEntity(
+                                                        id = entry.key.templateId,
+                                                        name = groupTitle,
+                                                        iconKey = iconKey,
+                                                        period = period,
+                                                        isDefault = false
+                                                    ),
+                                                    items = allocs.mapIndexed { idx, a ->
+                                                        BudgetTemplateItemEntity(
+                                                            templateId = entry.key.templateId,
+                                                            categoryId = a.categoryId,
+                                                            defaultAmountPaise = a.amountPaise,
+                                                            sortOrder = idx
+                                                        )
+                                                    }
+                                                )
+                                                repeatTarget = RepeatBudgetTarget(
+                                                    bundle = fallbackBundle,
+                                                    prefill = RepeatBudgetPrefill(
+                                                        period = period,
+                                                        startDate = nextStart,
+                                                        endDate = nextEnd,
+                                                        note = rows.firstOrNull()?.note,
+                                                        allocations = allocs
+                                                    )
+                                                )
+                                            },
+                                            testTag = "budget_group_repeat_button_${entry.key.templateId}"
                                         )
                                     }
                                 }
@@ -968,7 +1218,7 @@ fun BudgetsScreen(
                                                             }
                                                         ) {
                                                             Icon(
-                                                                imageVector = Icons.Default.Edit,
+                                                                imageVector = Icons.Rounded.Edit,
                                                                 contentDescription = stringResource(R.string.budget_row_edit_desc),
                                                                 tint = if (c.isDark) c.mint else c.brand600,
                                                                 modifier = Modifier.size(17.dp)
@@ -976,7 +1226,7 @@ fun BudgetsScreen(
                                                         }
                                                         IconButton(onClick = { viewModel.requestDeleteBudget(b.id) }) {
                                                             Icon(
-                                                                imageVector = Icons.Default.DeleteOutline,
+                                                                imageVector = Icons.Rounded.DeleteOutline,
                                                                 contentDescription = stringResource(R.string.budget_row_delete_desc),
                                                                 tint = c.coral,
                                                                 modifier = Modifier.size(18.dp)
@@ -1069,6 +1319,8 @@ fun BudgetsScreen(
 
                     is BudgetListEntry.Single -> {
                         val b = entry.budget
+                        val isEvent = b.period.equals("event", ignoreCase = true)
+                        val isExpired = b.endDate < today
                         val singlePlannedPaise = doubleToExactPaise(b.amount)
                         val singleSpentPaise = doubleToExactPaise(b.spent) + b.unplannedSpentPaise
                         val singleRemPaise = singlePlannedPaise - singleSpentPaise
@@ -1095,7 +1347,7 @@ fun BudgetsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.Top
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             val iconKey = b.entity.iconKey
                                             if (!iconKey.isNullOrBlank()) {
@@ -1118,12 +1370,39 @@ fun BudgetsScreen(
                                                     )
                                                 }
                                             }
-                                            Text(b.name, fontFamily = SoraFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, color = c.ink900)
+                                            Text(
+                                                b.name,
+                                                fontFamily = SoraFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 15.5.sp,
+                                                color = c.ink900,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
                                             PocketBadge(
                                                 text = FormatUtils.PERIOD_LABEL[b.period] ?: b.period,
-                                                tone = if (b.period == "event") BadgeTone.WARN else BadgeTone.BRAND
+                                                tone = if (isEvent) BadgeTone.WARN else BadgeTone.BRAND
                                             )
-                                            if (over) PocketBadge(text = "Over limit", tone = BadgeTone.BAD)
+                                            if (isExpired) {
+                                                PocketBadge(
+                                                    text = stringResource(
+                                                        if (singleSpentPaise <= singlePlannedPaise) {
+                                                            R.string.budget_status_achieved
+                                                        } else {
+                                                            R.string.budget_status_ended_over
+                                                        }
+                                                    ),
+                                                    tone = if (singleSpentPaise <= singlePlannedPaise) BadgeTone.GOOD else BadgeTone.BAD
+                                                )
+                                            } else if (over) {
+                                                PocketBadge(text = "Over limit", tone = BadgeTone.BAD)
+                                            }
                                         }
                                         val metaLine = if (b.items.isEmpty() && b.categoryName != null) {
                                             stringResource(
@@ -1150,7 +1429,7 @@ fun BudgetsScreen(
                                             }
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Default.Edit,
+                                                imageVector = Icons.Rounded.Edit,
                                                 contentDescription = stringResource(R.string.budget_row_edit_desc),
                                                 tint = if (c.isDark) c.mint else c.brand600,
                                                 modifier = Modifier.size(17.dp)
@@ -1158,12 +1437,71 @@ fun BudgetsScreen(
                                         }
                                         IconButton(onClick = { viewModel.requestDeleteBudget(b.id) }) {
                                             Icon(
-                                                Icons.Default.Delete,
+                                                Icons.Rounded.DeleteOutline,
                                                 contentDescription = stringResource(R.string.budget_row_delete_desc),
                                                 tint = c.coral,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
+                                    }
+                                }
+
+                                if (!isEvent) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        PocketBtn(
+                                            text = stringResource(R.string.budget_repeat_button),
+                                            size = BtnSize.SM,
+                                            variant = BtnVariant.OUTLINE,
+                                            icon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.Replay,
+                                                    contentDescription = stringResource(R.string.budget_repeat_desc),
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                val (nextStart, nextEnd) = nextMonthDateRange(b.startDate)
+                                                val cid = b.categoryId ?: expenseCats.firstOrNull()?.id ?: return@PocketBtn
+                                                val alloc = BudgetTemplateAllocationInput(
+                                                    categoryId = cid,
+                                                    categoryName = b.categoryName ?: b.name,
+                                                    amountPaise = singlePlannedPaise
+                                                )
+                                                val wrapper = BudgetTemplateWithItems(
+                                                    template = BudgetTemplateEntity(
+                                                        id = 0,
+                                                        name = b.name,
+                                                        iconKey = b.entity.iconKey ?: "wallet",
+                                                        period = b.period,
+                                                        isDefault = false
+                                                    ),
+                                                    items = listOf(
+                                                        BudgetTemplateItemEntity(
+                                                            templateId = 0,
+                                                            categoryId = cid,
+                                                            defaultAmountPaise = singlePlannedPaise,
+                                                            sortOrder = 0
+                                                        )
+                                                    )
+                                                )
+                                                repeatTarget = RepeatBudgetTarget(
+                                                    bundle = wrapper,
+                                                    prefill = RepeatBudgetPrefill(
+                                                        period = b.period,
+                                                        startDate = nextStart,
+                                                        endDate = nextEnd,
+                                                        note = b.note,
+                                                        allocations = listOf(alloc)
+                                                    ),
+                                                    standaloneOriginal = b
+                                                )
+                                            },
+                                            testTag = "budget_single_repeat_button_${b.id}"
+                                        )
                                     }
                                 }
 
@@ -1263,6 +1601,112 @@ fun BudgetsScreen(
             }
         }
     }
+
+    // Whole-Plan Edit Sheet for grouped template budgets
+    editingGroupTarget?.let { target ->
+        EditGroupedBudgetSheet(
+            planTitle = target.planTitle,
+            iconKey = target.iconKey,
+            period = target.period,
+            rowsInput = target.rows,
+            suggestedBpsByCatId = target.suggestedBpsByCatId,
+            state = state,
+            onClose = { editingGroupTarget = null },
+            onSave = { newTitle, newStartDate, newEndDate, newNote, updatedRows ->
+                val first = target.rows.first()
+                viewModel.saveGroupedBudgetPlan(
+                    originalRows = target.rows.map { it.entity },
+                    templateId = target.templateId,
+                    planTitle = newTitle,
+                    period = target.period,
+                    iconKey = target.iconKey,
+                    oldStartDate = first.startDate,
+                    oldEndDate = first.endDate,
+                    newStartDate = newStartDate,
+                    newEndDate = newEndDate,
+                    note = newNote,
+                    rows = updatedRows,
+                    onSuccess = { editingGroupTarget = null }
+                )
+            },
+            onValidationError = { msg -> viewModel.showToast(msg, ToastKind.ERROR) }
+        )
+    }
+
+    // 1-Tap Repeat Sheet (next calendar month pre-fill)
+    repeatTarget?.let { target ->
+        BudgetTemplateApplySheet(
+            bundle = target.bundle,
+            state = state,
+            repeatPrefill = target.prefill,
+            onDismiss = { repeatTarget = null },
+            onApply = { newPeriod, newStartDate, newEndDate, newNote, allocations, addedCategoryIdsToSave ->
+                val standalone = target.standaloneOriginal
+                if (standalone != null) {
+                    val cleanNote = newNote.orEmpty()
+                    if (allocations.size == 1) {
+                        val alloc = allocations.first()
+                        val scaledItems = if (standalone.items.isNotEmpty() && standalone.amount > 0.0) {
+                            val origTotalPaise = doubleToExactPaise(standalone.amount)
+                            val newTotalPaise = alloc.amountPaise
+                            val mapped = standalone.items.map { item ->
+                                val itemPaise = doubleToExactPaise(item.planned)
+                                val scaledPaise = if (origTotalPaise > 0L) {
+                                    BigDecimal.valueOf(itemPaise)
+                                        .multiply(BigDecimal.valueOf(newTotalPaise))
+                                        .divide(BigDecimal.valueOf(origTotalPaise), 0, RoundingMode.HALF_UP)
+                                        .longValueExact()
+                                } else 0L
+                                PocketManagerViewModel.BudgetItemInput(
+                                    label = item.label,
+                                    subCategoryId = item.subCategoryId,
+                                    planned = budgetPaiseToExactDouble(scaledPaise)
+                                )
+                            }
+                            mapped
+                        } else emptyList()
+                        viewModel.createBudget(
+                            name = standalone.name,
+                            period = newPeriod,
+                            categoryId = alloc.categoryId,
+                            amount = budgetPaiseToExactDouble(alloc.amountPaise),
+                            startDate = newStartDate,
+                            endDate = newEndDate,
+                            note = cleanNote,
+                            items = scaledItems
+                        )
+                    } else {
+                        allocations.forEach { alloc ->
+                            viewModel.createBudget(
+                                name = alloc.categoryName,
+                                period = newPeriod,
+                                categoryId = alloc.categoryId,
+                                amount = budgetPaiseToExactDouble(alloc.amountPaise),
+                                startDate = newStartDate,
+                                endDate = newEndDate,
+                                note = cleanNote,
+                                items = emptyList()
+                            )
+                        }
+                    }
+                    repeatTarget = null
+                } else {
+                    viewModel.applyBudgetTemplate(
+                        template = target.bundle.template,
+                        period = newPeriod,
+                        startDate = newStartDate,
+                        endDate = newEndDate,
+                        note = newNote,
+                        allocations = allocations,
+                        addedCategoryIdsToSave = addedCategoryIdsToSave,
+                        onSuccess = { repeatTarget = null }
+                    )
+                }
+            },
+            onValidationError = { msg -> viewModel.showToast(msg, ToastKind.ERROR) }
+        )
+    }
+
 
     // Edit Individual Budget Limit Modal (works for both grouped rows and standalone cards)
     PocketModal(
@@ -1477,8 +1921,9 @@ fun GoalsScreen(
     viewModel: PocketManagerViewModel
 ) {
     val c = PocketTheme.colors
-    var tab by remember { mutableStateOf("all") } // all, active, done
+    var tab by remember { mutableStateOf("active") } // active, achieved, paused, all
     var expandedId by remember { mutableStateOf<Int?>(null) }
+    var openMenuGoalId by remember { mutableStateOf<Int?>(null) }
 
     // Create goal state
     var createOpen by remember { mutableStateOf(false) }
@@ -1493,12 +1938,11 @@ fun GoalsScreen(
     var gFromAcc by remember { mutableStateOf<Int?>(null) }
     var gNote by remember { mutableStateOf("") }
 
-    // Goal Tx Modal state
+    // Goal Sheet states
     var txGoal by remember { mutableStateOf<GoalDetail?>(null) }
-    var txMode by remember { mutableStateOf("deposit") } // deposit, withdraw, spend
-    var txAmount by remember { mutableStateOf("") }
-    var txAccountId by remember { mutableStateOf<Int?>(null) }
-    var txNote by remember { mutableStateOf("") }
+    var txInitialMode by remember { mutableStateOf("deposit") }
+    var editingGoal by remember { mutableStateOf<GoalDetail?>(null) }
+    var transferSourceGoal by remember { mutableStateOf<GoalDetail?>(null) }
 
     val searchOpenGoalId by viewModel.searchOpenGoalId.collectAsStateWithLifecycle()
     LaunchedEffect(searchOpenGoalId, state.goals) {
@@ -1506,22 +1950,39 @@ fun GoalsScreen(
         val goal = state.goals.find { it.id == targetId }
         if (goal != null) {
             txGoal = goal
-            txMode = "deposit"
-            txAmount = ""
-            txNote = ""
-            txAccountId = state.accounts.firstOrNull()?.id
+            txInitialMode = "deposit"
             viewModel.consumeSearchOpenGoalId()
         }
     }
 
-    val targetTotal = state.goals.sumOf { it.targetAmount }
-    val savedTotal = state.goals.sumOf { it.saved }
-    val spentTotal = state.goals.sumOf { it.spent }
+    val pinnedGoalId = state.dash?.summary?.pinnedGoalSummary?.takeIf { it.isPinned }?.id
+    val activeGoals = remember(state.goals) {
+        state.goals.filter { it.status == "active" && !it.isCompleted }
+    }
+    val achievedGoals = remember(state.goals) {
+        state.goals.filter { it.status == "achieved" || it.isCompleted }
+    }
+    val pausedGoals = remember(state.goals) {
+        state.goals.filter { it.status == "paused" && !it.isCompleted }
+    }
 
-    val shown = when (tab) {
-        "active" -> state.goals.filter { it.saved < it.targetAmount }
-        "done" -> state.goals.filter { it.saved >= it.targetAmount }
-        else -> state.goals
+    val activeTargetPaise = remember(activeGoals) {
+        activeGoals.sumOf { FinanceEngine.toPaise(it.targetAmount) }
+    }
+    val activeSavedPaise = remember(activeGoals) {
+        activeGoals.sumOf { FinanceEngine.toPaise(it.saved) }
+    }
+    val activeProgressPct = if (activeTargetPaise > 0L) {
+        ((activeSavedPaise.toDouble() / activeTargetPaise.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+    } else 0.0
+
+    val shown = remember(tab, activeGoals, achievedGoals, pausedGoals, state.goals) {
+        when (tab) {
+            "active" -> activeGoals
+            "achieved" -> achievedGoals
+            "paused" -> pausedGoals
+            else -> state.goals
+        }
     }
 
     PocketSpeedDialFab(
@@ -1548,13 +2009,10 @@ fun GoalsScreen(
                 accentColor = Color(0xFFD97706),
                 testTag = "quick_goal_deposit_button",
                 onClick = {
-                    val firstGoal = state.goals.firstOrNull { it.saved < it.targetAmount } ?: state.goals.firstOrNull()
+                    val firstGoal = activeGoals.firstOrNull() ?: state.goals.firstOrNull()
                     if (firstGoal != null) {
                         txGoal = firstGoal
-                        txMode = "deposit"
-                        txAmount = ""
-                        txNote = ""
-                        txAccountId = state.accounts.firstOrNull()?.id
+                        txInitialMode = "deposit"
                     } else {
                         viewModel.openQuickAdd(QuickMode.GOAL)
                     }
@@ -1565,156 +2023,435 @@ fun GoalsScreen(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard(
-                label = "Total target",
-                value = FormatUtils.money(targetTotal, compact = true),
-                sub = "${FormatUtils.bn(state.goals.size)} Goals",
-                modifier = Modifier.weight(1f)
+                label = stringResource(R.string.goal_summary_active_count_label),
+                value = FormatUtils.bn(activeGoals.size),
+                sub = if (activeGoals.size == 1) {
+                    stringResource(R.string.goal_summary_active_count_one)
+                } else {
+                    stringResource(R.string.goal_summary_active_count_many, activeGoals.size)
+                },
+                modifier = Modifier.weight(0.85f)
             )
             StatCard(
-                label = "Saved",
-                value = FormatUtils.money(savedTotal, compact = true),
-                sub = if (targetTotal > 0) "${FormatUtils.pct((savedTotal / targetTotal) * 100.0)} complete" else "—",
+                label = stringResource(R.string.goal_summary_reserved_label),
+                value = FormatUtils.money(FinanceEngine.fromPaise(activeSavedPaise), compact = true),
+                sub = stringResource(R.string.goal_summary_reserved_hint),
                 tone = BadgeTone.GOOD,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1.15f)
             )
         }
         StatCard(
-            label = "Spent on goal",
-            value = FormatUtils.money(spentTotal, compact = true),
-            sub = "Direct goal spend",
+            label = stringResource(R.string.goal_summary_progress_label),
+            value = FormatUtils.pct(activeProgressPct),
+            sub = stringResource(
+                R.string.goal_summary_progress_sub,
+                FormatUtils.money(FinanceEngine.fromPaise(activeSavedPaise), compact = true),
+                FormatUtils.money(FinanceEngine.fromPaise(activeTargetPaise), compact = true)
+            ),
             tone = BadgeTone.WARN,
             modifier = Modifier.fillMaxWidth()
         )
 
-        SegmentedControl(
-            value = tab,
-            onChange = { tab = it },
-            options = listOf(
-                SegmentOption("all", "All goals"),
-                SegmentOption("active", "Active"),
-                SegmentOption("done", "Completed")
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .testTag("goals_filter_bar")
+        ) {
+            SegmentedControl(
+                value = tab,
+                onChange = { tab = it },
+                options = listOf(
+                    SegmentOption("active", stringResource(R.string.goal_tab_active)),
+                    SegmentOption("achieved", stringResource(R.string.goal_tab_achieved)),
+                    SegmentOption("paused", stringResource(R.string.goal_tab_paused)),
+                    SegmentOption("all", stringResource(R.string.goal_tab_all))
+                )
             )
-        )
+        }
 
         if (shown.isEmpty()) {
             Panel {
-                EmptyStateBox(
-                    title = "No goals yet",
-                    sub = "Open a goal for a laptop, a trip, an emergency fund or a bike and deposit towards it regularly.",
-                    iconName = "target"
-                )
+                if (tab == "active") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        EmptyStateBox(
+                            title = stringResource(R.string.goal_empty_active_title),
+                            sub = stringResource(R.string.goal_empty_active_sub),
+                            iconName = "target"
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PocketBtn(
+                                text = stringResource(R.string.goal_empty_create_cta),
+                                size = BtnSize.SM,
+                                onClick = {
+                                    gName = ""; gTarget = ""; gDeadline = FormatUtils.addDays(FormatUtils.todayStr(), 90)
+                                    gColor = "#b45309"; gIcon = "target"; gPlan = "goal_spend"; gCategory = "Emergency Fund"
+                                    gInitDep = ""; gFromAcc = state.accounts.firstOrNull()?.id; gNote = ""
+                                    createOpen = true
+                                },
+                                testTag = "goals_empty_add_button"
+                            )
+                            if (achievedGoals.isNotEmpty()) {
+                                PocketBtn(
+                                    text = stringResource(R.string.goal_empty_view_achieved_cta, achievedGoals.size),
+                                    size = BtnSize.SM,
+                                    variant = BtnVariant.OUTLINE,
+                                    onClick = { tab = "achieved" },
+                                    testTag = "goals_empty_view_achieved_button"
+                                )
+                            }
+                            if (pausedGoals.isNotEmpty()) {
+                                PocketBtn(
+                                    text = stringResource(R.string.goal_empty_view_paused_cta, pausedGoals.size),
+                                    size = BtnSize.SM,
+                                    variant = BtnVariant.OUTLINE,
+                                    onClick = { tab = "paused" },
+                                    testTag = "goals_empty_view_paused_button"
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    EmptyStateBox(
+                        title = stringResource(R.string.goal_empty_filtered_title),
+                        sub = stringResource(R.string.goal_empty_filtered_sub),
+                        iconName = "target"
+                    )
+                }
             }
         } else {
             shown.forEach { g ->
-                val done = g.saved >= g.targetAmount && g.targetAmount > 0
+                val isAchieved = g.status == "achieved" || g.isCompleted
+                val isPaused = g.status == "paused" && !g.isCompleted
+                val isActive = !isAchieved && !isPaused
+                val isPinned = pinnedGoalId == g.id && isActive
                 val isOpen = expandedId == g.id
-                val gCol = parseHexColor(g.color)
+                val ringColor = goalAccentForStatus(g.status, g.isCompleted)
+                val savedPaise = FinanceEngine.toPaise(g.saved)
+                val targetPaise = FinanceEngine.toPaise(g.targetAmount)
+                val remainingPaise = max(0L, targetPaise - savedPaise)
+                val clampedProgress = if (targetPaise > 0L) {
+                    ((savedPaise.toDouble() / targetPaise.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+                } else 0.0
+                val ringLabel = when {
+                    isAchieved -> stringResource(R.string.goal_ring_reached)
+                    isPaused -> stringResource(R.string.goal_ring_paused)
+                    else -> stringResource(R.string.goal_ring_saved)
+                }
 
                 Panel {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        PocketRing(
-                            value = g.progress,
-                            size = 76.dp,
-                            stroke = 7.dp,
-                            color = gCol,
-                            trackColor = c.ink900.copy(alpha = 0.1f)
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        GoalCanvasProgressRing(
+                            progressPercent = clampedProgress,
+                            ringColor = ringColor,
+                            centerLabel = ringLabel,
+                            size = 74.dp,
+                            strokeWidth = 7.dp
+                        )
+
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = goalIconVector(g.icon),
+                                    contentDescription = stringResource(goalIconLabelRes(g.icon)),
+                                    tint = parseHexColor(g.color),
+                                    modifier = Modifier.size(15.dp)
+                                )
                                 Text(
-                                    text = "${FormatUtils.bn(g.progress.roundToInt())}%",
-                                    fontFamily = SpaceGroteskFontFamily,
+                                    text = g.name,
+                                    fontFamily = SoraFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    color = c.ink900
+                                    fontSize = 15.sp,
+                                    color = c.ink900,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                            }
+
+                            if (isPinned || isAchieved || isPaused) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (isPinned) {
+                                        PocketBadge(
+                                            text = stringResource(R.string.goal_badge_pinned),
+                                            tone = BadgeTone.WARN
+                                        )
+                                    }
+                                    if (isAchieved) {
+                                        PocketBadge(
+                                            text = stringResource(R.string.goal_badge_achieved),
+                                            tone = BadgeTone.GOOD
+                                        )
+                                    }
+                                    if (isPaused) {
+                                        PocketBadge(
+                                            text = stringResource(R.string.goal_badge_paused),
+                                            tone = BadgeTone.NEUTRAL
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (!g.deadline.isNullOrBlank()) {
+                                val deadlineText = buildString {
+                                    append(FormatUtils.relativeDay(g.deadline))
+                                    if (isActive && g.perDayNeeded > 0.0) {
+                                        append(" · ")
+                                        append(
+                                            stringResource(
+                                                R.string.goal_stat_per_day,
+                                                FormatUtils.money(g.perDayNeeded, compact = true)
+                                            )
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = if (done) "Reached" else "Saved",
+                                    text = deadlineText,
                                     fontFamily = PlusJakartaFontFamily,
-                                    fontSize = 8.5.sp,
-                                    color = c.ink600
+                                    fontSize = 11.sp,
+                                    color = c.ink600,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
 
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(g.name, fontFamily = SoraFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, color = c.ink900)
-                                if (done) PocketBadge(text = "Completed", tone = BadgeTone.GOOD)
+                        Box {
+                            IconButton(
+                                onClick = { openMenuGoalId = g.id },
+                                modifier = Modifier.testTag("goal_menu_button_${g.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = stringResource(R.string.goal_menu_desc),
+                                    tint = c.ink700,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
-                            Text(
-                                text = "Target ${FormatUtils.money(g.targetAmount)}${g.deadline?.let { " · ${FormatUtils.relativeDay(it)}" } ?: ""}",
-                                fontFamily = PlusJakartaFontFamily,
-                                fontSize = 11.5.sp,
-                                color = c.ink600
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                WellBox(modifier = Modifier.weight(1f), padding = 6.dp) {
-                                    Text("SAVED", fontSize = 8.5.sp, color = c.ink600)
-                                    Text(FormatUtils.money(g.saved, compact = true), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.brand600, fontFamily = SpaceGroteskFontFamily)
+                            DropdownMenu(
+                                expanded = openMenuGoalId == g.id,
+                                onDismissRequest = { openMenuGoalId = null }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.goal_menu_edit)) },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    },
+                                    onClick = {
+                                        openMenuGoalId = null
+                                        editingGoal = g
+                                    }
+                                )
+                                if (savedPaise > 0L && state.goals.size >= 2) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.goal_menu_transfer)) },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            openMenuGoalId = null
+                                            transferSourceGoal = g
+                                        }
+                                    )
                                 }
-                                WellBox(modifier = Modifier.weight(1f), padding = 6.dp) {
-                                    Text("LEFT", fontSize = 8.5.sp, color = c.ink600)
-                                    Text(FormatUtils.money(g.remaining, compact = true), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB4791B), fontFamily = SpaceGroteskFontFamily)
+                                if (isActive) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                stringResource(
+                                                    if (isPinned) R.string.goal_menu_unpin else R.string.goal_menu_pin
+                                                )
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.PushPin, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        },
+                                        onClick = {
+                                            openMenuGoalId = null
+                                            if (isPinned) {
+                                                viewModel.unpinGoalFromDashboard()
+                                            } else {
+                                                viewModel.pinGoalToDashboard(g.id, g.name)
+                                            }
+                                        }
+                                    )
                                 }
-                                WellBox(modifier = Modifier.weight(1f), padding = 6.dp) {
-                                    Text("PER DAY", fontSize = 8.5.sp, color = c.ink600)
-                                    Text(FormatUtils.money(g.perDayNeeded, compact = true), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = c.ink900, fontFamily = SpaceGroteskFontFamily)
+                                if (!isAchieved) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                stringResource(
+                                                    if (isPaused) R.string.goal_menu_resume else R.string.goal_menu_pause
+                                                )
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            openMenuGoalId = null
+                                            viewModel.setGoalPaused(g.id, paused = !isPaused)
+                                        }
+                                    )
                                 }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            stringResource(
+                                                if (isAchieved) R.string.goal_menu_reopen else R.string.goal_menu_complete
+                                            )
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (isAchieved) Icons.Default.Replay else Icons.Default.CheckCircleOutline,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        openMenuGoalId = null
+                                        viewModel.setGoalCompleted(g.id, completed = !isAchieved)
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            stringResource(R.string.goal_menu_delete),
+                                            color = c.coral
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = c.coral,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        openMenuGoalId = null
+                                        viewModel.requestDeleteGoal(g.id)
+                                    }
+                                )
                             }
-                        }
-
-                        IconButton(onClick = { viewModel.requestDeleteGoal(g.id) }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete goal", tint = c.coral, modifier = Modifier.size(16.dp))
                         }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
-                    PocketBar(value = min(g.progress, 100.0), color = gCol, height = 8.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        WellBox(modifier = Modifier.weight(1f), padding = 7.dp) {
+                            Text(stringResource(R.string.goal_stat_saved), fontSize = 8.5.sp, color = c.ink600)
+                            Text(
+                                FormatUtils.money(FinanceEngine.fromPaise(savedPaise), compact = true),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = ringColor,
+                                fontFamily = SpaceGroteskFontFamily
+                            )
+                        }
+                        WellBox(modifier = Modifier.weight(1f), padding = 7.dp) {
+                            Text(stringResource(R.string.goal_stat_target), fontSize = 8.5.sp, color = c.ink600)
+                            Text(
+                                FormatUtils.money(FinanceEngine.fromPaise(targetPaise), compact = true),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.ink900,
+                                fontFamily = SpaceGroteskFontFamily
+                            )
+                        }
+                        WellBox(modifier = Modifier.weight(1f), padding = 7.dp) {
+                            Text(stringResource(R.string.goal_stat_remaining), fontSize = 8.5.sp, color = c.ink600)
+                            Text(
+                                FormatUtils.money(FinanceEngine.fromPaise(remainingPaise), compact = true),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (remainingPaise == 0L && targetPaise > 0L) {
+                                    if (c.isDark) c.mint else c.brand600
+                                } else Color(0xFFB4791B),
+                                fontFamily = SpaceGroteskFontFamily
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    PocketBar(value = clampedProgress, color = ringColor, height = 6.dp)
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         PocketBtn(
-                            text = "Deposit",
+                            text = stringResource(R.string.goal_action_add_money),
                             size = BtnSize.SM,
                             onClick = {
-                                txGoal = g; txMode = "deposit"; txAmount = ""; txNote = ""
-                                txAccountId = state.accounts.firstOrNull()?.id
-                            }
+                                txGoal = g
+                                txInitialMode = "deposit"
+                            },
+                            testTag = "goal_add_money_button_${g.id}"
                         )
                         PocketBtn(
-                            text = "Withdraw",
+                            text = stringResource(R.string.goal_action_withdraw),
                             size = BtnSize.SM,
                             variant = BtnVariant.OUTLINE,
-                            enabled = g.saved > 0,
+                            enabled = savedPaise > 0L,
                             onClick = {
-                                txGoal = g; txMode = "withdraw"; txAmount = ""; txNote = ""
-                                txAccountId = state.accounts.firstOrNull()?.id
-                            }
+                                txGoal = g
+                                txInitialMode = "withdraw"
+                            },
+                            testTag = "goal_withdraw_button_${g.id}"
                         )
                         PocketBtn(
-                            text = "Goal spend",
+                            text = stringResource(R.string.goal_action_spend),
                             size = BtnSize.SM,
                             variant = BtnVariant.AMBER,
-                            enabled = g.saved > 0,
+                            enabled = savedPaise > 0L,
                             onClick = {
-                                txGoal = g; txMode = "spend"; txAmount = ""; txNote = ""
-                            }
+                                txGoal = g
+                                txInitialMode = "spend"
+                            },
+                            testTag = "goal_spend_button_${g.id}"
                         )
-                        Spacer(modifier = Modifier.weight(1f))
                         PocketBtn(
-                            text = if (isOpen) "Hide" else "Txns (${FormatUtils.bn(g.txns.size)})",
+                            text = if (isOpen) {
+                                stringResource(R.string.goal_action_hide)
+                            } else {
+                                stringResource(R.string.goal_action_txns, FormatUtils.bn(g.txns.size))
+                            },
                             size = BtnSize.XS,
                             variant = BtnVariant.GHOST,
-                            onClick = { expandedId = if (isOpen) null else g.id }
+                            onClick = { expandedId = if (isOpen) null else g.id },
+                            testTag = "goal_txns_toggle_${g.id}"
                         )
                     }
 
@@ -1727,25 +2464,42 @@ fun GoalsScreen(
                         ) {
                             HorizontalDivider(color = c.ink900.copy(alpha = 0.08f))
                             if (g.txns.isEmpty()) {
-                                Text("No deposits or withdrawals yet", fontFamily = PlusJakartaFontFamily, fontSize = 11.5.sp, color = c.ink600)
+                                Text(
+                                    text = stringResource(R.string.goal_txn_empty),
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 11.5.sp,
+                                    color = c.ink600
+                                )
                             } else {
+                                val fallbackAcc = stringResource(R.string.goal_txn_account_fallback)
                                 g.txns.reversed().forEach { t ->
+                                    val isInternalTransfer = t.entity.fromAccountId == null &&
+                                        t.entity.toAccountId == null &&
+                                        (t.type == "deposit" || t.type == "withdraw")
+                                    val entryLabel = when {
+                                        isInternalTransfer && t.type == "withdraw" ->
+                                            stringResource(R.string.goal_txn_internal_out)
+                                        isInternalTransfer && t.type == "deposit" ->
+                                            stringResource(R.string.goal_txn_internal_in)
+                                        t.type == "deposit" ->
+                                            stringResource(R.string.goal_txn_deposit_from, t.fromAccount ?: fallbackAcc)
+                                        t.type == "withdraw" ->
+                                            stringResource(R.string.goal_txn_withdraw_to, t.toAccount ?: fallbackAcc)
+                                        else ->
+                                            stringResource(R.string.goal_txn_spend)
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(c.paper100.copy(alpha = 0.6f))
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = when (t.type) {
-                                                    "deposit" -> "Deposit from ${t.fromAccount ?: "Account"}"
-                                                    "withdraw" -> "Withdraw to ${t.toAccount ?: "Account"}"
-                                                    else -> "Spent on goal"
-                                                },
+                                                text = entryLabel,
                                                 fontFamily = PlusJakartaFontFamily,
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 12.sp,
@@ -1760,24 +2514,25 @@ fun GoalsScreen(
                                         }
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             Text(
                                                 text = "${if (t.type == "deposit") "+" else "−"}${FormatUtils.money(t.amount)}",
                                                 fontFamily = SpaceGroteskFontFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 12.5.sp,
-                                                color = if (t.type == "deposit") c.brand600 else c.coral
+                                                color = if (t.type == "deposit") {
+                                                    if (c.isDark) c.mint else c.brand600
+                                                } else c.coral
                                             )
                                             IconButton(
-                                                onClick = { viewModel.requestDeleteGoalTransaction(txnId = t.id, goalId = g.id) },
-                                                modifier = Modifier.size(28.dp)
+                                                onClick = { viewModel.requestDeleteGoalTransaction(txnId = t.id, goalId = g.id) }
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Default.Delete,
-                                                    contentDescription = "Delete goal transaction",
+                                                    imageVector = Icons.Rounded.DeleteOutline,
+                                                    contentDescription = stringResource(R.string.goal_txn_delete_desc),
                                                     tint = c.coral,
-                                                    modifier = Modifier.size(15.dp)
+                                                    modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                         }
@@ -1791,82 +2546,69 @@ fun GoalsScreen(
         }
     }
 
-    // Goal Transaction Modal with Live Preview
-    PocketModal(
-        open = txGoal != null,
-        onClose = { txGoal = null },
-        title = txGoal?.let { "${it.name} · Transactions" } ?: "",
-        sub = txGoal?.let { "Saved ${FormatUtils.money(it.saved)} · Left ${FormatUtils.money(it.remaining)}" },
-        footer = {
-            PocketBtn(text = "Cancel", variant = BtnVariant.GHOST, onClick = { txGoal = null })
-            PocketBtn(
-                text = "Confirm",
-                onClick = {
-                    val g = txGoal ?: return@PocketBtn
-                    viewModel.recordGoalTransaction(
-                        goalId = g.id,
-                        mode = txMode,
-                        amount = txAmount.toDoubleOrNull() ?: 0.0,
-                        accountId = txAccountId,
-                        categoryId = null,
-                        date = FormatUtils.todayStr(),
-                        note = txNote,
-                        onSuccess = { txGoal = null }
-                    )
-                }
-            )
-        }
-    ) {
-        SegmentedControl(
-            value = txMode,
-            onChange = { txMode = it },
-            options = listOf(
-                SegmentOption("deposit", "Deposit"),
-                SegmentOption("withdraw", "Withdraw"),
-                SegmentOption("spend", "Goal spend")
-            )
-        )
-        PocketField(label = "Amount") {
-            PocketMoneyInput(value = txAmount, onValueChange = { txAmount = it })
-        }
-        if (txMode != "spend") {
-            PocketField(
-                label = if (txMode == "deposit") "Deposit from which account" else "Which account receives the money"
-            ) {
-                PocketSelect(
-                    value = txAccountId,
-                    onValueChange = { txAccountId = it },
-                    options = state.accounts.map { SelectOption<Int?>(it.id, "${it.name} — ${FormatUtils.money(it.balance)}") }
+    // Add Money / Withdraw / Spend Sheet (non-swipe-dismissible + sticky footer + discard guard)
+    txGoal?.let { target ->
+        GoalTxnSheet(
+            goal = target,
+            initialMode = txInitialMode,
+            state = state,
+            onClose = { txGoal = null },
+            onConfirm = { mode, amount, accountId, note ->
+                viewModel.recordGoalTransaction(
+                    goalId = target.id,
+                    mode = mode,
+                    amount = amount,
+                    accountId = accountId,
+                    categoryId = null,
+                    date = FormatUtils.todayStr(),
+                    note = note,
+                    onSuccess = { txGoal = null }
                 )
             }
-        }
-        PocketField(label = "Note") {
-            PocketInput(value = txNote, onValueChange = { txNote = it }, placeholder = "Reason...")
-        }
+        )
+    }
 
-        val previewAmt = txAmount.toDoubleOrNull() ?: 0.0
-        val currentGoal = txGoal
-        if (previewAmt > 0 && currentGoal != null) {
-            val previewAcc = state.accounts.find { it.id == txAccountId }
-            val nextSaved = if (txMode == "deposit") currentGoal.saved + previewAmt else max(0.0, currentGoal.saved - previewAmt)
-            WellBox(padding = 12.dp) {
-                Text("LIVE PREVIEW", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = c.ink600)
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column {
-                        Text("Saved after entry", fontSize = 11.sp, color = c.ink600)
-                        Text(FormatUtils.money(nextSaved), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = c.brand600, fontFamily = SpaceGroteskFontFamily)
-                    }
-                    if (txMode != "spend" && previewAcc != null) {
-                        val nextAccBal = if (txMode == "deposit") previewAcc.balance - previewAmt else previewAcc.balance + previewAmt
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text("${previewAcc.name} after", fontSize = 11.sp, color = c.ink600)
-                            Text(FormatUtils.money(nextAccBal), fontSize = 15.sp, fontWeight = FontWeight.Bold, color = c.ink900, fontFamily = SpaceGroteskFontFamily)
-                        }
-                    }
-                }
-            }
-        }
+    // Edit Goal Sheet
+    editingGoal?.let { target ->
+        EditGoalSheet(
+            goal = target,
+            state = state,
+            viewModel = viewModel,
+            onClose = { editingGoal = null },
+            onSave = { name, targetPaise, deadline, color, icon, plan, note ->
+                viewModel.updateGoal(
+                    goalId = target.id,
+                    name = name,
+                    targetAmountPaise = targetPaise,
+                    deadline = deadline,
+                    color = color,
+                    icon = icon,
+                    fulfillmentPlan = plan,
+                    note = note,
+                    onSuccess = { editingGoal = null }
+                )
+            },
+            onValidationError = { msg -> viewModel.showToast(msg, ToastKind.ERROR) }
+        )
+    }
+
+    // Move Between Goals Sheet (atomic paired transfer with null account IDs)
+    transferSourceGoal?.let { source ->
+        GoalTransferSheet(
+            sourceGoal = source,
+            allGoals = state.goals,
+            onClose = { transferSourceGoal = null },
+            onConfirm = { destId, amountPaise, note ->
+                viewModel.transferBetweenGoals(
+                    sourceGoalId = source.id,
+                    targetGoalId = destId,
+                    amountPaise = amountPaise,
+                    note = note,
+                    onSuccess = { transferSourceGoal = null }
+                )
+            },
+            onValidationError = { msg -> viewModel.showToast(msg, ToastKind.ERROR) }
+        )
     }
 
     // Create Goal Modal
@@ -1881,7 +2623,7 @@ fun GoalsScreen(
                 text = "Create goal",
                 onClick = {
                     if (gDeadline.isNotBlank() && !isValidYmdDate(gDeadline)) {
-                        viewModel.showToast("Please enter a valid deadline date (YYYY-MM-DD)", com.example.viewmodel.ToastKind.ERROR)
+                        viewModel.showToast("Please enter a valid deadline date (YYYY-MM-DD)", ToastKind.ERROR)
                         return@PocketBtn
                     }
                     val combinedNote = buildString {
@@ -1893,13 +2635,13 @@ fun GoalsScreen(
                     }
                     viewModel.createGoal(
                         name = gName,
-                        targetAmount = gTarget.toDoubleOrNull() ?: 0.0,
+                        targetAmount = parseBudgetTemplateAmountPaise(gTarget)?.let { FinanceEngine.fromPaise(it) } ?: 0.0,
                         deadline = gDeadline,
                         color = gColor,
                         icon = gIcon,
                         fulfillmentPlan = gPlan,
                         note = combinedNote,
-                        initialDeposit = gInitDep.toDoubleOrNull() ?: 0.0,
+                        initialDeposit = parseBudgetTemplateAmountPaise(gInitDep)?.let { FinanceEngine.fromPaise(it) } ?: 0.0,
                         fromAccountId = gFromAcc
                     )
                     createOpen = false
@@ -1917,7 +2659,7 @@ fun GoalsScreen(
                 )
             }
             PocketField(label = "Target amount", modifier = Modifier.weight(1f)) {
-                PocketMoneyInput(value = gTarget, onValueChange = { gTarget = it })
+                PocketMoneyInput(value = gTarget, onValueChange = { gTarget = it }, placeholder = "")
             }
         }
         PocketField(label = "Goal category / type") {
@@ -1991,9 +2733,10 @@ fun GoalsScreen(
         }
         PocketField(label = "Colour") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GOAL_COLORS.forEach { hex ->
+                MULTI_GOAL_COLORS.forEach { hex ->
                     Box(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .size(30.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(parseHexColor(hex))
@@ -2008,7 +2751,7 @@ fun GoalsScreen(
             Spacer(modifier = Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PocketField(label = "Amount", modifier = Modifier.weight(1f)) {
-                    PocketMoneyInput(value = gInitDep, onValueChange = { gInitDep = it })
+                    PocketMoneyInput(value = gInitDep, onValueChange = { gInitDep = it }, placeholder = "")
                 }
                 PocketField(label = "From account", modifier = Modifier.weight(1f)) {
                     PocketSelect(
@@ -2021,3 +2764,4 @@ fun GoalsScreen(
         }
     }
 }
+

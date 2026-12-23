@@ -82,6 +82,15 @@ sealed class SmartDeleteTarget {
         val linkedTaggedTxCount: Int = 0
     ) : SmartDeleteTarget()
 
+    data class BudgetGroup(
+        val groupName: String,
+        val budgetIds: List<Int>,
+        val categoryCount: Int,
+        val totalSpentAmount: Double,
+        val planKey: String,
+        val linkedTaggedTxCount: Int = 0
+    ) : SmartDeleteTarget()
+
     data class Note(
         val note: NoteEntity,
         val linkedTransactionCount: Int
@@ -264,6 +273,13 @@ sealed class UndoableDeleteSnapshot {
         override val dbName: String,
         override val label: String,
         val budget: BudgetEntity,
+        val items: List<BudgetItemEntity>
+    ) : UndoableDeleteSnapshot()
+
+    data class BudgetGroup(
+        override val dbName: String,
+        override val label: String,
+        val budgets: List<BudgetEntity>,
         val items: List<BudgetItemEntity>
     ) : UndoableDeleteSnapshot()
 
@@ -530,6 +546,15 @@ object UndoRestoreExecutor {
 
                 is UndoableDeleteSnapshot.Budget -> {
                     dao.insertBudget(snapshot.budget)
+                    if (snapshot.items.isNotEmpty()) {
+                        dao.insertBudgetItems(snapshot.items)
+                    }
+                }
+
+                is UndoableDeleteSnapshot.BudgetGroup -> {
+                    if (snapshot.budgets.isNotEmpty()) {
+                        dao.insertBudgets(snapshot.budgets)
+                    }
                     if (snapshot.items.isNotEmpty()) {
                         dao.insertBudgetItems(snapshot.items)
                     }
