@@ -1,7 +1,9 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -32,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
@@ -40,13 +44,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ChecklistItemEntity
+import com.example.domain.ChecklistPricing
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.PocketTheme
 import com.example.ui.theme.SoraFontFamily
+import com.example.ui.theme.SpaceGroteskFontFamily
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -73,6 +80,27 @@ fun parseDecimalInputToPaise(raw: String): Long {
     }.getOrDefault(0L)
 }
 
+fun sanitizeQtyDecimalInput(raw: String): String {
+    val sb = StringBuilder()
+    var hasDot = false
+    for (ch in raw) {
+        when {
+            ch.isDigit() -> sb.append(ch)
+            ch == '.' && !hasDot -> {
+                if (sb.isEmpty()) sb.append('0')
+                sb.append('.')
+                hasDot = true
+            }
+        }
+    }
+    val cleaned = sb.toString()
+    return if (cleaned.length >= 2 && cleaned[0] == '0' && cleaned[1] != '.') {
+        cleaned.trimStart('0').ifEmpty { "0" }
+    } else {
+        cleaned
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditChecklistItemModal(
@@ -86,28 +114,42 @@ fun EditChecklistItemModal(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    val initialTitle = remember(item.id) { item.title }
-    val initialQty = remember(item.id) { item.quantity }
-    val initialCostPaise = remember(item.id) {
-        parseDecimalInputToPaise(
-            BigDecimal.valueOf(item.estimatedCost).setScale(2, RoundingMode.HALF_UP).toPlainString()
-        )
+    val prefill = remember(item.id, item.quantity, item.estimatedCost, trackCost) {
+        if (trackCost) ChecklistPricing.resolveEditPrefill(item.quantity, item.estimatedCost)
+        else null
     }
-    val initialCostText = remember(item.id) { formatPaiseForDecimalInput(initialCostPaise) }
+
+    val initialTitle = remember(item.id) { item.title }
+    val initialQty = remember(item.id, trackCost) {
+        if (trackCost) prefill?.qtyText.orEmpty() else item.quantity
+    }
+    val initialPriceText = remember(item.id, trackCost) {
+        if (trackCost) prefill?.unitPriceText.orEmpty() else ""
+    }
 
     var itemTitle by remember(item.id) { mutableStateOf(initialTitle) }
-    var itemQty by remember(item.id) { mutableStateOf(initialQty) }
-    var itemCost by remember(item.id) { mutableStateOf(initialCostText) }
+    var itemQty by remember(item.id, trackCost) { mutableStateOf(initialQty) }
+    var itemUnitPrice by remember(item.id, trackCost) { mutableStateOf(initialPriceText) }
     var showNameError by remember(item.id) { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
 
     val nameFocus = remember { FocusRequester() }
     val qtyFocus = remember { FocusRequester() }
-    val costFocus = remember { FocusRequester() }
+    val priceFocus = remember { FocusRequester() }
+
+    val parsedQty = if (trackCost) ChecklistPricing.parseDecimal(itemQty) else null
+    val parsedUnitPrice = if (trackCost) ChecklistPricing.parseDecimal(itemUnitPrice) else null
+    val effectiveQty = parsedQty?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+    val unitPricePaise = parsedUnitPrice?.let { ChecklistPricing.toPaise(it) } ?: 0L
+    val computedTotalPaise = if (trackCost && unitPricePaise > 0L) {
+        ChecklistPricing.computeTotalPaise(effectiveQty, unitPricePaise)
+    } else {
+        0L
+    }
 
     val hasUnsavedChanges = itemTitle != initialTitle ||
         itemQty != initialQty ||
-        (trackCost && itemCost != initialCostText)
+        (trackCost && itemUnitPrice != initialPriceText)
 
     val attemptDismiss: () -> Unit = {
         focusManager.clearFocus()
@@ -127,8 +169,28 @@ fun EditChecklistItemModal(
         } else {
             focusManager.clearFocus()
             keyboardController?.hide()
-            val costPaise = if (trackCost) parseDecimalInputToPaise(itemCost) else initialCostPaise
-            onSave(trimmedTitle, itemQty.trim(), costPaise)
+            if (trackCost) {
+                val qtyVal = parsedQty?.takeIf { it > BigDecimal.ZERO }
+                val priceVal = parsedUnitPrice?.takeIf { it > BigDecimal.ZERO }
+                val (savedQty, savedTotalPaise) = when {
+                    priceVal != null && qtyVal != null -> {
+                        val totalP = ChecklistPricing.computeTotalPaise(qtyVal, ChecklistPricing.toPaise(priceVal))
+                        ChecklistPricing.encodeUnitPricing(qtyVal, priceVal) to totalP
+                    }
+                    priceVal != null -> {
+                        val totalP = ChecklistPricing.computeTotalPaise(BigDecimal.ONE, ChecklistPricing.toPaise(priceVal))
+                        "" to totalP
+                    }
+                    else -> {
+                        itemQty.trim() to 0L
+                    }
+                }
+                onSave(trimmedTitle, savedQty, savedTotalPaise)
+            } else {
+                onSave(trimmedTitle, itemQty.trim(), parseDecimalInputToPaise(
+                    BigDecimal.valueOf(item.estimatedCost).setScale(2, RoundingMode.HALF_UP).toPlainString()
+                ))
+            }
         }
     }
 
@@ -231,53 +293,112 @@ fun EditChecklistItemModal(
                     }
                 }
 
-                PocketField(
-                    label = if (isStudyList) {
-                        stringResource(R.string.checklist_edit_item_duration_label)
-                    } else {
-                        stringResource(R.string.checklist_edit_item_qty_label)
-                    }
-                ) {
-                    PocketInput(
-                        value = itemQty,
-                        onValueChange = { itemQty = it },
-                        placeholder = if (isStudyList) {
-                            stringResource(R.string.checklist_item_duration_ph)
-                        } else {
-                            stringResource(R.string.checklist_item_qty_ph)
-                        },
-                        imeAction = if (trackCost) ImeAction.Next else ImeAction.Done,
-                        onImeAction = {
-                            if (trackCost) {
-                                runCatching { costFocus.requestFocus() }
-                            } else {
-                                submitSave()
-                            }
-                        },
-                        modifier = Modifier
-                            .focusRequester(qtyFocus)
-                            .testTag("checklist_edit_item_qty_input")
-                    )
-                }
-
                 if (trackCost) {
-                    PocketField(label = stringResource(R.string.checklist_item_total_price_label)) {
-                        PocketMoneyInput(
-                            value = itemCost,
-                            onValueChange = { itemCost = it },
-                            placeholder = stringResource(R.string.checklist_item_total_price_ph),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(modifier = Modifier.weight(0.42f)) {
+                            PocketField(label = stringResource(R.string.checklist_qty_label)) {
+                                PocketInput(
+                                    value = itemQty,
+                                    onValueChange = { itemQty = sanitizeQtyDecimalInput(it) },
+                                    placeholder = stringResource(R.string.checklist_qty_ph),
+                                    keyboardType = KeyboardType.Decimal,
+                                    autoCapitalize = false,
+                                    imeAction = ImeAction.Next,
+                                    onImeAction = { runCatching { priceFocus.requestFocus() } },
+                                    modifier = Modifier
+                                        .focusRequester(qtyFocus)
+                                        .testTag("checklist_edit_item_qty_input")
+                                )
+                            }
+                        }
+                        Box(modifier = Modifier.weight(0.58f)) {
+                            PocketField(label = stringResource(R.string.checklist_unit_price_label)) {
+                                PocketMoneyInput(
+                                    value = itemUnitPrice,
+                                    onValueChange = { itemUnitPrice = it },
+                                    placeholder = stringResource(R.string.checklist_unit_price_ph),
+                                    imeAction = ImeAction.Done,
+                                    onImeAction = submitSave,
+                                    modifier = Modifier
+                                        .focusRequester(priceFocus)
+                                        .testTag("checklist_edit_item_cost_input")
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.checklist_unit_price_hint),
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 11.sp,
+                        color = c.ink600
+                    )
+
+                    if (unitPricePaise > 0L && parsedUnitPrice != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(c.brand500.copy(alpha = 0.12f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = ChecklistPricing.formatPreview(
+                                    qty = effectiveQty,
+                                    unitPrice = parsedUnitPrice,
+                                    totalPaise = computedTotalPaise
+                                ),
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = c.brand600
+                            )
+                        }
+                    }
+
+                    prefill?.legacySavedTotalPaise?.let { legacyTotal ->
+                        Text(
+                            text = stringResource(
+                                R.string.checklist_legacy_saved_total,
+                                ChecklistPricing.formatMoneyTotal(legacyTotal)
+                            ),
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.sp,
+                            color = c.ink600.copy(alpha = 0.85f)
+                        )
+                    }
+                    prefill?.legacyQtyNote?.let { note ->
+                        Text(
+                            text = stringResource(R.string.checklist_legacy_qty_note, note),
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 11.sp,
+                            color = c.ink600.copy(alpha = 0.85f)
+                        )
+                    }
+                } else {
+                    PocketField(
+                        label = if (isStudyList) {
+                            stringResource(R.string.checklist_edit_item_duration_label)
+                        } else {
+                            stringResource(R.string.checklist_edit_item_qty_label)
+                        }
+                    ) {
+                        PocketInput(
+                            value = itemQty,
+                            onValueChange = { itemQty = it },
+                            placeholder = if (isStudyList) {
+                                stringResource(R.string.checklist_item_duration_ph)
+                            } else {
+                                stringResource(R.string.checklist_item_qty_ph)
+                            },
                             imeAction = ImeAction.Done,
                             onImeAction = submitSave,
                             modifier = Modifier
-                                .focusRequester(costFocus)
-                                .testTag("checklist_edit_item_cost_input")
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = stringResource(R.string.checklist_item_total_price_hint),
-                            fontFamily = PlusJakartaFontFamily,
-                            fontSize = 11.sp,
-                            color = c.ink600
+                                .focusRequester(qtyFocus)
+                                .testTag("checklist_edit_item_qty_input")
                         )
                     }
                 }

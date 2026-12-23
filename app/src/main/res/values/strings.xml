@@ -727,4 +727,25 @@
     <string name="widget_checklist_progress_empty">Tap + to add a checklist</string>
     <string name="widget_checklist_open_cd">Open checklists</string>
     <string name="widget_checklist_toggle_cd">Toggle item</string>
+
+    <!-- Checklist Auto-Multiplied Qty x Price -->
+    <string name="checklist_qty_label">Qty</string>
+    <string name="checklist_qty_ph">e.g. 5</string>
+    <string name="checklist_unit_price_label">₹ Price / unit</string>
+    <string name="checklist_unit_price_ph">₹ Price / unit</string>
+    <string name="checklist_unit_price_hint">Enter price per unit — auto-multiplied by Qty</string>
+    <string name="checklist_legacy_saved_total">Previous saved total: %1$s</string>
+    <string name="checklist_legacy_qty_note">Previous qty note: %1$s</string>
+
+    <!-- Quick Calculator -->
+    <string name="calc_open_cd">Open calculator</string>
+    <string name="calc_title">Calculator</string>
+    <string name="calc_copy_cd">Copy result</string>
+    <string name="calc_copied_msg">Copied</string>
+    <string name="calc_close_cd">Close calculator</string>
+    <string name="calc_clear">C</string>
+    <string name="calc_backspace_cd">Backspace</string>
+    <string name="calc_div_zero">Cannot divide by 0</string>
+    <string name="calc_history_label">Recent</string>
+    <string name="calc_empty_hint">Try 1000 + 18% or 5 × 120</string>
 </resources>

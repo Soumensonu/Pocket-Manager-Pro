@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,9 +40,11 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ChecklistItemEntity
 import com.example.domain.ChecklistDetail
+import com.example.domain.ChecklistPricing
 import com.example.domain.CustomDropdownKeys
 import com.example.domain.FinanceEngine
 import com.example.domain.FormatUtils
+import java.math.BigDecimal
 import com.example.ui.components.*
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.PocketTheme
@@ -300,13 +303,41 @@ fun ChecklistsScreen(
             val addQtyFocus = remember { FocusRequester() }
             val addCostFocus = remember { FocusRequester() }
 
+            val parsedAddQty = if (selectedChecklist.trackCost) ChecklistPricing.parseDecimal(newItemQty) else null
+            val parsedAddUnitPrice = if (selectedChecklist.trackCost) ChecklistPricing.parseDecimal(newItemCost) else null
+            val effectiveAddQty = parsedAddQty?.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+            val addUnitPricePaise = parsedAddUnitPrice?.let { ChecklistPricing.toPaise(it) } ?: 0L
+            val addTotalPaise = if (selectedChecklist.trackCost && addUnitPricePaise > 0L) {
+                ChecklistPricing.computeTotalPaise(effectiveAddQty, addUnitPricePaise)
+            } else {
+                0L
+            }
+
             val submitAddItem: () -> Unit = {
-                val costPaise = if (selectedChecklist.trackCost) parseDecimalInputToPaise(newItemCost) else 0L
+                val (savedQty, savedCostDouble) = if (selectedChecklist.trackCost) {
+                    val qtyVal = parsedAddQty?.takeIf { it > BigDecimal.ZERO }
+                    val priceVal = parsedAddUnitPrice?.takeIf { it > BigDecimal.ZERO }
+                    when {
+                        priceVal != null && qtyVal != null -> {
+                            val totalP = ChecklistPricing.computeTotalPaise(qtyVal, ChecklistPricing.toPaise(priceVal))
+                            ChecklistPricing.encodeUnitPricing(qtyVal, priceVal) to FinanceEngine.fromPaise(totalP)
+                        }
+                        priceVal != null -> {
+                            val totalP = ChecklistPricing.computeTotalPaise(BigDecimal.ONE, ChecklistPricing.toPaise(priceVal))
+                            "" to FinanceEngine.fromPaise(totalP)
+                        }
+                        else -> {
+                            newItemQty.trim() to 0.0
+                        }
+                    }
+                } else {
+                    newItemQty.trim() to 0.0
+                }
                 viewModel.addChecklistItem(
                     checklistId = selectedChecklist.id,
                     title = newItemText,
-                    quantity = newItemQty,
-                    estimatedCost = FinanceEngine.fromPaise(costPaise)
+                    quantity = savedQty,
+                    estimatedCost = savedCostDouble
                 )
                 if (newItemText.isNotBlank()) {
                     newItemText = ""
@@ -476,39 +507,48 @@ fun ChecklistsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            PocketInput(
-                                value = newItemQty,
-                                onValueChange = { newItemQty = it },
-                                placeholder = if (isStudyList) {
-                                    stringResource(R.string.checklist_item_duration_ph)
-                                } else {
-                                    stringResource(R.string.checklist_item_qty_ph)
-                                },
-                                imeAction = if (selectedChecklist.trackCost) ImeAction.Next else ImeAction.Done,
-                                onImeAction = {
-                                    if (selectedChecklist.trackCost) {
-                                        runCatching { addCostFocus.requestFocus() }
-                                    } else {
-                                        submitAddItem()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .focusRequester(addQtyFocus)
-                                    .testTag("checklist_add_item_qty_input")
-                            )
-                        }
                         if (selectedChecklist.trackCost) {
-                            Box(modifier = Modifier.weight(1f)) {
+                            Box(modifier = Modifier.weight(0.4f)) {
+                                PocketInput(
+                                    value = newItemQty,
+                                    onValueChange = { newItemQty = sanitizeQtyDecimalInput(it) },
+                                    placeholder = stringResource(R.string.checklist_qty_ph),
+                                    keyboardType = KeyboardType.Decimal,
+                                    autoCapitalize = false,
+                                    imeAction = ImeAction.Next,
+                                    onImeAction = { runCatching { addCostFocus.requestFocus() } },
+                                    modifier = Modifier
+                                        .focusRequester(addQtyFocus)
+                                        .testTag("checklist_add_item_qty_input")
+                                )
+                            }
+                            Box(modifier = Modifier.weight(0.6f)) {
                                 PocketMoneyInput(
                                     value = newItemCost,
                                     onValueChange = { newItemCost = it },
-                                    placeholder = stringResource(R.string.checklist_item_total_price_ph),
+                                    placeholder = stringResource(R.string.checklist_unit_price_ph),
                                     imeAction = ImeAction.Done,
                                     onImeAction = submitAddItem,
                                     modifier = Modifier
                                         .focusRequester(addCostFocus)
                                         .testTag("checklist_add_item_cost_input")
+                                )
+                            }
+                        } else {
+                            Box(modifier = Modifier.weight(1f)) {
+                                PocketInput(
+                                    value = newItemQty,
+                                    onValueChange = { newItemQty = it },
+                                    placeholder = if (isStudyList) {
+                                        stringResource(R.string.checklist_item_duration_ph)
+                                    } else {
+                                        stringResource(R.string.checklist_item_qty_ph)
+                                    },
+                                    imeAction = ImeAction.Done,
+                                    onImeAction = submitAddItem,
+                                    modifier = Modifier
+                                        .focusRequester(addQtyFocus)
+                                        .testTag("checklist_add_item_qty_input")
                                 )
                             }
                         }
@@ -522,11 +562,33 @@ fun ChecklistsScreen(
                     if (selectedChecklist.trackCost) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = stringResource(R.string.checklist_item_total_price_hint),
+                            text = stringResource(R.string.checklist_unit_price_hint),
                             fontFamily = PlusJakartaFontFamily,
                             fontSize = 11.sp,
                             color = c.ink600
                         )
+                        if (addUnitPricePaise > 0L && parsedAddUnitPrice != null) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(c.brand500.copy(alpha = 0.12f))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = ChecklistPricing.formatPreview(
+                                        qty = effectiveAddQty,
+                                        unitPrice = parsedAddUnitPrice,
+                                        totalPaise = addTotalPaise
+                                    ),
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = c.brand600
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -573,13 +635,15 @@ fun ChecklistsScreen(
                                         textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None
                                     )
                                     if (item.quantity.isNotBlank()) {
+                                        val displayQty = ChecklistPricing.formatDisplayQuantity(item.quantity)
+                                        val isUnitPriced = ChecklistPricing.parseUnitPricing(item.quantity) != null
                                         Text(
-                                            text = if (isStudyList) {
-                                                stringResource(R.string.checklist_item_duration_prefix, item.quantity)
-                                            } else {
-                                                stringResource(R.string.checklist_item_qty_prefix, item.quantity)
+                                            text = when {
+                                                isUnitPriced -> displayQty
+                                                isStudyList -> stringResource(R.string.checklist_item_duration_prefix, displayQty)
+                                                else -> stringResource(R.string.checklist_item_qty_prefix, displayQty)
                                             },
-                                            fontFamily = PlusJakartaFontFamily,
+                                            fontFamily = if (isUnitPriced) SpaceGroteskFontFamily else PlusJakartaFontFamily,
                                             fontSize = 11.sp,
                                             color = c.ink600
                                         )

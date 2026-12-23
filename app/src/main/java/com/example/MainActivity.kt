@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -181,6 +183,7 @@ fun PocketManagerShell(
     val smsWizardContext by viewModel.smsWizardContext.collectAsStateWithLifecycle()
     val searchOpen by viewModel.globalSearchOpen.collectAsStateWithLifecycle()
     val notifOpen by viewModel.notificationCenterOpen.collectAsStateWithLifecycle()
+    var calculatorOpen by remember { mutableStateOf(false) }
     val pendingDeleteTarget by viewModel.pendingDeleteTarget.collectAsStateWithLifecycle()
     val pendingUndoEvent by viewModel.pendingUndoEvent.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -316,6 +319,7 @@ fun PocketManagerShell(
                                 showMenuButton = !isExpandedScreen,
                                 onOpenDrawer = { scope.launch { drawerState.open() } },
                                 onNavigate = { viewModel.navigateTo(it) },
+                                onOpenCalculator = { calculatorOpen = true },
                                 onOpenSearch = { viewModel.openGlobalSearch() },
                                 onOpenNotifications = { viewModel.openNotificationCenter() },
                                 onOpenQuickAdd = { viewModel.openQuickAdd(QuickMode.EXPENSE) }
@@ -502,6 +506,11 @@ fun PocketManagerShell(
                     viewModel.keepLocalDismissCloudBackupAlert()
                 }
             )
+
+            QuickCalculatorSheet(
+                open = calculatorOpen,
+                onDismiss = { calculatorOpen = false }
+            )
         }
     }
 }
@@ -575,6 +584,7 @@ private fun TopAppBarHeader(
     showMenuButton: Boolean,
     onOpenDrawer: () -> Unit,
     onNavigate: (AppScreen) -> Unit,
+    onOpenCalculator: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenQuickAdd: () -> Unit
@@ -595,18 +605,18 @@ private fun TopAppBarHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (showMenuButton) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(36.dp)
                         .testTag("open_drawer_button")
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(11.dp))
                         .background(Brush.verticalGradient(listOf(c.paper50, c.paper200)))
-                        .border(1.dp, c.ink900.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                        .border(1.dp, c.ink900.copy(alpha = 0.12f), RoundedCornerShape(11.dp))
                         .clickable { onOpenDrawer() },
                     contentAlignment = Alignment.Center
                 ) {
@@ -614,18 +624,22 @@ private fun TopAppBarHeader(
                         imageVector = Icons.Default.Menu,
                         contentDescription = "Open navigation menu",
                         tint = c.ink900,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
 
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 2.dp)
+            ) {
                 Text(
                     text = currentScreen.hint.uppercase(),
                     fontFamily = PlusJakartaFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 9.5.sp,
-                    letterSpacing = 1.2.sp,
+                    fontSize = 9.sp,
+                    letterSpacing = 1.sp,
                     color = c.ink600,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -634,21 +648,40 @@ private fun TopAppBarHeader(
                     text = currentScreen.displayLabel(state.activeProfile.isBusinessOrWorkWorkspace()),
                     fontFamily = SoraFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
+                    fontSize = 16.5.sp,
                     color = c.ink900,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
+            // Quick Calculator Button
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .testTag("quick_calculator_button")
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.paper50)
+                    .border(1.dp, c.ink900.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
+                    .clickable { onOpenCalculator() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Calculate,
+                    contentDescription = stringResource(R.string.calc_open_cd),
+                    tint = c.ink800,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+
             // Global Search Button
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(36.dp)
                     .testTag("global_search_button")
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(c.paper50)
-                    .border(1.dp, c.ink900.copy(alpha = 0.1f), RoundedCornerShape(11.dp))
+                    .border(1.dp, c.ink900.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
                     .clickable { onOpenSearch() },
                 contentAlignment = Alignment.Center
             ) {
@@ -656,18 +689,18 @@ private fun TopAppBarHeader(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Global Search",
                     tint = c.ink800,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
 
             // Unified Notification & Alert Center Bell Icon
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(36.dp)
                     .testTag("notification_center_button")
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(c.paper50)
-                    .border(1.dp, c.ink900.copy(alpha = 0.1f), RoundedCornerShape(11.dp))
+                    .border(1.dp, c.ink900.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
                     .clickable { onOpenNotifications() },
                 contentAlignment = Alignment.Center
             ) {
@@ -675,14 +708,14 @@ private fun TopAppBarHeader(
                     imageVector = Icons.Default.NotificationsNone,
                     contentDescription = "Notification & Alert Center",
                     tint = c.ink800,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
                 if (alertCount > 0) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(2.dp)
-                            .size(16.dp)
+                            .size(15.dp)
                             .clip(CircleShape)
                             .background(c.coral),
                         contentAlignment = Alignment.Center
@@ -691,7 +724,7 @@ private fun TopAppBarHeader(
                             text = FormatUtils.bn(alertCount.coerceAtMost(99)),
                             fontFamily = SpaceGroteskFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 8.5.sp,
+                            fontSize = 8.sp,
                             color = Color.White
                         )
                     }
@@ -701,8 +734,8 @@ private fun TopAppBarHeader(
             // Profile Avatar
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(parseHexColor(state.settings.avatarColor))
                     .clickable { onNavigate(AppScreen.SETTINGS) },
                 contentAlignment = Alignment.Center
@@ -711,7 +744,7 @@ private fun TopAppBarHeader(
                     text = initials,
                     fontFamily = SoraFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     color = Color.White
                 )
             }
@@ -719,9 +752,9 @@ private fun TopAppBarHeader(
             // Quick Add Button
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(36.dp)
                     .testTag("top_quick_add_button")
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(Brush.verticalGradient(listOf(c.brand500, c.brand700)))
                     .clickable { onOpenQuickAdd() },
                 contentAlignment = Alignment.Center
@@ -730,7 +763,7 @@ private fun TopAppBarHeader(
                     imageVector = Icons.Default.Add,
                     contentDescription = "New entry",
                     tint = Color.White,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }

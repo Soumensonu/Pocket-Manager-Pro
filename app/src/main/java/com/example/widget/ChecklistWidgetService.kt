@@ -10,6 +10,7 @@ import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import com.example.R
 import com.example.data.ChecklistItemEntity
+import com.example.domain.ChecklistPricing
 import com.example.domain.FinanceEngine
 import com.example.domain.MemberExpenseReportEngine
 import kotlinx.coroutines.Dispatchers
@@ -78,7 +79,7 @@ private class ChecklistRemoteViewsFactory(
 
         val subtitleParts = mutableListOf<String>()
         if (item.quantity.isNotBlank()) {
-            subtitleParts.add(item.quantity.trim())
+            subtitleParts.add(ChecklistPricing.formatDisplayQuantity(item.quantity.trim()))
         }
         if (trackCost && item.estimatedCost > 0.0) {
             val paise = FinanceEngine.toPaise(item.estimatedCost)
