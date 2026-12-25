@@ -869,4 +869,12 @@
     <string name="ai_import_err_no_valid_all">No valid items were found in that JSON.</string>
     <string name="ai_import_count_budgets">%1$d budget plan(s)</string>
     <string name="ai_import_count_debts">%1$d debt(s)</string>
+
+    <!-- AI Import Hub Base Schema (Custom Prompt Generator) -->
+    <string name="ai_import_prompt_mode_ready">Ready Prompt</string>
+    <string name="ai_import_prompt_mode_custom_base">Base Schema (Custom)</string>
+    <string name="ai_import_base_schema_hint">Gives only accepted fields &amp; JSON format so you can add any custom rules.</string>
+    <string name="ai_import_custom_instructions_label">Custom instructions (optional)</string>
+    <string name="ai_import_custom_instructions_ph">e.g., Put all kitchen items in one list, keep original names, group by store…</string>
+    <string name="ai_import_custom_instructions_clear_cd">Clear custom instructions</string>
 </resources>

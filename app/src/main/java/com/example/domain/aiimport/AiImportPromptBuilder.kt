@@ -211,4 +211,210 @@ object AiImportPromptBuilder {
             appendLine("Now convert my text/list(s) below:")
         }.trimEnd()
     }
+
+    /**
+     * Builds an opinion-free technical JSON contract matching every key, type,
+     * alias, default, and enum value accepted by [AiImportParser], allowing the
+     * user to supply arbitrary Custom Instructions for grouping, naming, and rules.
+     */
+    fun buildBaseSchemaPrompt(
+        context: AiImportWorkspaceContext,
+        targetModule: AiImportModule = AiImportModule.ALL,
+        customInstructions: String = "",
+        todayDate: String = FormatUtils.todayStr()
+    ): String {
+        val includeChecklists = targetModule == AiImportModule.ALL || targetModule == AiImportModule.CHECKLISTS
+        val includeTransactions = targetModule == AiImportModule.ALL || targetModule == AiImportModule.TRANSACTIONS
+        val includeNotes = targetModule == AiImportModule.ALL || targetModule == AiImportModule.NOTES
+        val includeReminders = targetModule == AiImportModule.ALL || targetModule == AiImportModule.REMINDERS
+        val includeBudgets = targetModule == AiImportModule.ALL || targetModule == AiImportModule.BUDGETS
+        val includeDebts = targetModule == AiImportModule.ALL || targetModule == AiImportModule.DEBTS
+
+        val checklistCats = context.checklistCategories
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            .ifEmpty { DEFAULT_CHECKLIST_CATEGORIES }
+        val accountNames = context.accountNames
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val expenseCats = context.expenseCategoryNames
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val incomeCats = context.incomeCategoryNames
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val personNames = context.knownPersonNames
+            .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+        return buildString {
+            appendLine("Pocket Manager — Base JSON Import Schema (Contract Only)")
+            appendLine("Today's date: $todayDate")
+            appendLine()
+            appendLine("Envelope & Output Format:")
+            appendLine("- \"format\": string (required) -> \"pocket_manager_ai_import\"")
+            appendLine("- \"schemaVersion\": number (required) -> 1")
+            appendLine("- Output strictly valid JSON only (no trailing commas, no comments). Return either a downloadable file named pocket_import.json OR a single ```json code block.")
+            appendLine("- Preserve the input's language unless the user's Custom Instructions specify otherwise.")
+            appendLine()
+            appendLine("Accepted Schema Fields:")
+
+            if (includeChecklists) {
+                appendLine()
+                appendLine("\"checklists\": array of objects (max 50 lists, 500 items per list)")
+                appendLine("- \"title\": string (required; blank lists are skipped)")
+                appendLine("- \"category\": string (optional; default \"General List\"; known values: ${checklistCats.joinToString(", ") { "\"$it\"" }})")
+                appendLine("- \"trackCost\": boolean (optional; auto-inferred true for Shopping/Bazar/Travel categories)")
+                appendLine("- \"color\": string (optional; \"#RRGGBB\" hex)")
+                appendLine("- \"icon\": string (optional)")
+                appendLine("- \"items\": array of objects")
+                appendLine("  * \"title\": string (required; blank items are skipped)")
+                appendLine("  * \"qty\" (alias \"quantity\"): number or string (optional)")
+                appendLine("  * \"unitPrice\" (alias \"price\"): number >= 0 (optional; when trackCost=true, multiplies by qty)")
+                appendLine("  * \"totalPrice\" (alias \"estimatedCost\"): number >= 0 (optional; when trackCost=true, used as-is if unitPrice is omitted)")
+                appendLine("  * \"note\" (alias \"duration\"): string (optional; when trackCost=false, quantity/time/details go here)")
+                appendLine("  * \"isChecked\": boolean (optional; default false)")
+            }
+
+            if (includeTransactions) {
+                appendLine()
+                appendLine("\"transactions\": array of objects (max 200)")
+                appendLine("- \"type\": string (required; allowed: \"income\" | \"expense\" | \"transfer\")")
+                appendLine("- \"amount\": number > 0 (required; plain number, no currency symbol)")
+                appendLine("- \"date\": string (required; valid calendar date \"YYYY-MM-DD\")")
+                if (accountNames.isNotEmpty()) {
+                    appendLine("- \"account\" (alias \"accountName\"): string (optional; active names: ${accountNames.joinToString(", ") { "\"$it\"" }})")
+                } else {
+                    appendLine("- \"account\" (alias \"accountName\"): string (optional)")
+                }
+                appendLine("- \"toAccount\" (alias \"toAccountName\"): string (required for \"transfer\", omit otherwise)")
+                val catHints = buildList {
+                    if (expenseCats.isNotEmpty()) add("expense: ${expenseCats.joinToString(", ") { "\"$it\"" }}")
+                    if (incomeCats.isNotEmpty()) add("income: ${incomeCats.joinToString(", ") { "\"$it\"" }}")
+                }
+                if (catHints.isNotEmpty()) {
+                    appendLine("- \"category\" (alias \"categoryName\"): string (optional for income/expense; ${catHints.joinToString("; ")})")
+                } else {
+                    appendLine("- \"category\" (alias \"categoryName\"): string (optional for income/expense)")
+                }
+                appendLine("- \"party\" (aliases \"merchant\", \"payee\"): string (optional)")
+                appendLine("- \"note\" (alias \"description\"): string (optional)")
+            }
+
+            if (includeNotes) {
+                appendLine()
+                appendLine("\"notes\": array of objects (max 100)")
+                appendLine("- \"title\": string (optional if \"content\" is non-empty)")
+                appendLine("- \"content\": string (optional if \"title\" is non-empty)")
+                appendLine("- \"tags\": array of strings (or comma-separated string; optional; max 20 unique tags)")
+                appendLine("- \"color\": string (optional; \"#RRGGBB\", default \"#ffffff\")")
+                appendLine("- \"isPinned\": boolean (optional; default false)")
+            }
+
+            if (includeReminders) {
+                appendLine()
+                appendLine("\"reminders\": array of objects (max 100)")
+                appendLine("- \"title\": string (required)")
+                appendLine("- \"description\" (alias \"note\"): string (optional)")
+                appendLine("- \"remindAt\": string (required; \"YYYY-MM-DDTHH:mm\" 24-hour; date-only \"YYYY-MM-DD\" defaults to 09:00)")
+                appendLine("- \"recurrence\": string (optional; allowed: \"none\" | \"daily\" | \"weekly\" | \"monthly\" | \"yearly\"; default \"none\")")
+                appendLine("- \"intervalCount\": integer >= 1 (optional; default 1)")
+                appendLine("- \"advanceMinutes\": integer >= 0 (optional; default 0)")
+            }
+
+            if (includeBudgets) {
+                appendLine()
+                appendLine("\"budgetPlans\": array of objects (max 20 plans, 100 category rows, 300 sub-items; flat \"budgets\" array also accepted)")
+                appendLine("- \"name\" (alias \"title\"): string (required)")
+                appendLine("- \"period\": string (optional; allowed: \"monthly\" | \"weekly\" | \"yearly\" | \"event\"; default \"monthly\")")
+                appendLine("- \"startDate\": string (required; \"YYYY-MM-DD\")")
+                appendLine("- \"endDate\": string (required; \"YYYY-MM-DD\", must be >= startDate)")
+                appendLine("- \"note\": string (optional)")
+                appendLine("- \"iconKey\": string (optional)")
+                appendLine("- \"categories\": array of objects (at least 1 valid row required)")
+                if (expenseCats.isNotEmpty()) {
+                    appendLine("  * \"category\" (aliases \"categoryName\", \"name\"): string (optional; expense names: ${expenseCats.joinToString(", ") { "\"$it\"" }})")
+                } else {
+                    appendLine("  * \"category\" (aliases \"categoryName\", \"name\"): string (optional)")
+                }
+                appendLine("  * \"amount\" (aliases \"planned\", \"limit\"): number > 0 (required)")
+                appendLine("  * \"note\": string (optional)")
+                appendLine("  * \"items\": array of objects (optional)")
+                appendLine("    - \"label\" (aliases \"title\", \"name\"): string (required)")
+                appendLine("    - \"planned\" (alias \"amount\"): number >= 0 (optional; default 0)")
+                appendLine("    - \"note\": string (optional)")
+            }
+
+            if (includeDebts) {
+                appendLine()
+                appendLine("\"debts\": array of objects (max 100; imported as status \"open\", ledger-only by default)")
+                if (personNames.isNotEmpty()) {
+                    appendLine("- \"partyName\" (aliases \"party\", \"name\"): string (required; known names: ${personNames.joinToString(", ") { "\"$it\"" }})")
+                } else {
+                    appendLine("- \"partyName\" (aliases \"party\", \"name\"): string (required)")
+                }
+                appendLine("- \"kind\": string (required; allowed: \"receivable\" | \"payable\"; aliases: \"lent\"/\"lend\", \"borrowed\"/\"borrow\")")
+                appendLine("- \"amount\": number > 0 (required)")
+                appendLine("- \"reason\" (alias \"note\"): string (optional)")
+                appendLine("- \"dueDate\": string (optional; \"YYYY-MM-DD\" or \"\")")
+                appendLine("- \"phone\": string (optional)")
+                appendLine("- Optional interest fields (all optional):")
+                appendLine("  * \"hasInterest\": boolean (default false)")
+                appendLine("  * \"interestRate\": number >= 0")
+                appendLine("  * \"ratePeriod\": \"monthly\" | \"yearly\" (default \"yearly\")")
+                appendLine("  * \"interestMethod\": \"flat\" | \"reducing\" (default \"reducing\")")
+                appendLine("  * \"durationMonths\": integer > 0")
+                appendLine("  * \"lenderType\": \"bank\" | \"govt_group\" | \"local_group\" | \"individual\"")
+            }
+
+            appendLine()
+            appendLine("Minimal JSON Skeleton:")
+            appendLine("```json")
+            appendLine("{")
+            appendLine("  \"format\": \"pocket_manager_ai_import\",")
+            appendLine("  \"schemaVersion\": 1,")
+            val skeletonParts = mutableListOf<String>()
+            if (includeChecklists) {
+                skeletonParts.add(
+                    """  "checklists": [{ "title": "string", "category": "string", "trackCost": true, "items": [{ "title": "string", "qty": 1, "unitPrice": 0, "totalPrice": 0, "note": "", "isChecked": false }] }]"""
+                )
+            }
+            if (includeTransactions) {
+                skeletonParts.add(
+                    """  "transactions": [{ "type": "expense", "amount": 0, "date": "$todayDate", "account": "", "toAccount": "", "category": "", "party": "", "note": "" }]"""
+                )
+            }
+            if (includeNotes) {
+                skeletonParts.add(
+                    """  "notes": [{ "title": "string", "content": "string", "tags": ["tag"], "isPinned": false }]"""
+                )
+            }
+            if (includeReminders) {
+                skeletonParts.add(
+                    """  "reminders": [{ "title": "string", "description": "", "remindAt": "${todayDate}T09:00", "recurrence": "none", "intervalCount": 1, "advanceMinutes": 0 }]"""
+                )
+            }
+            if (includeBudgets) {
+                skeletonParts.add(
+                    """  "budgetPlans": [{ "name": "string", "period": "monthly", "startDate": "$todayDate", "endDate": "$todayDate", "note": "", "categories": [{ "category": "", "amount": 0, "note": "", "items": [{ "label": "string", "planned": 0, "note": "" }] }] }]"""
+                )
+            }
+            if (includeDebts) {
+                skeletonParts.add(
+                    """  "debts": [{ "partyName": "string", "kind": "receivable", "amount": 0, "reason": "", "dueDate": "" }]"""
+                )
+            }
+            appendLine(skeletonParts.joinToString(",\n"))
+            appendLine("}")
+            appendLine("```")
+            appendLine()
+            appendLine("Instruction Priority:")
+            appendLine("Follow the user's Custom Instructions below for how to group, name, filter, format, and interpret the input data, while keeping the output strictly valid against the schema above.")
+            appendLine()
+            val trimmedCustom = customInstructions.trim()
+            if (trimmedCustom.isNotEmpty()) {
+                appendLine("User's Custom Instructions:")
+                appendLine(trimmedCustom)
+            } else {
+                appendLine("User's Custom Instructions (add yours here):")
+            }
+            appendLine()
+            appendLine("Input Data / Notes to Convert:")
+        }.trimEnd()
+    }
 }

@@ -10,6 +10,11 @@ enum class AiImportModule {
     DEBTS
 }
 
+enum class AiPromptMode {
+    READY,
+    CUSTOM_BASE
+}
+
 enum class AiImportErrorType {
     EMPTY_INPUT,
     PAYLOAD_TOO_LARGE,

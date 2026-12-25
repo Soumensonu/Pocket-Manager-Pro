@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -90,6 +91,7 @@ import com.example.domain.aiimport.AiImportParseResult
 import com.example.domain.aiimport.AiImportParser
 import com.example.domain.aiimport.AiImportPromptBuilder
 import com.example.domain.aiimport.AiImportWorkspaceContext
+import com.example.domain.aiimport.AiPromptMode
 import com.example.domain.aiimport.ParsedImportBudgetPlan
 import com.example.domain.aiimport.ParsedImportChecklist
 import com.example.domain.aiimport.ParsedImportDebt
@@ -146,6 +148,18 @@ fun AiImportHubSheet(
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = AI Prompt, 1 = Import
     var selectedModule by remember(initialModule) { mutableStateOf(initialModule) }
+    val promptPrefs = remember(context) {
+        context.getSharedPreferences(AI_PROMPT_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    var promptMode by remember {
+        val savedName = promptPrefs.getString(KEY_PROMPT_MODE, AiPromptMode.READY.name)
+        val initialMode = runCatching { AiPromptMode.valueOf(savedName ?: AiPromptMode.READY.name) }
+            .getOrDefault(AiPromptMode.READY)
+        mutableStateOf(initialMode)
+    }
+    var customInstructions by remember(selectedModule) {
+        mutableStateOf(promptPrefs.getString(customInstrPrefKey(selectedModule), "").orEmpty())
+    }
     var promptExpanded by remember { mutableStateOf(false) }
     var copiedFeedback by remember { mutableStateOf(false) }
 
@@ -179,8 +193,15 @@ fun AiImportHubSheet(
     var debtsExpanded by remember { mutableStateOf(true) }
     var showDiscardDialog by remember { mutableStateOf(false) }
 
-    val promptText = remember(workspaceContext, selectedModule) {
-        AiImportPromptBuilder.buildPrompt(workspaceContext, selectedModule)
+    val promptText = remember(workspaceContext, selectedModule, promptMode, customInstructions) {
+        when (promptMode) {
+            AiPromptMode.READY -> AiImportPromptBuilder.buildPrompt(workspaceContext, selectedModule)
+            AiPromptMode.CUSTOM_BASE -> AiImportPromptBuilder.buildBaseSchemaPrompt(
+                context = workspaceContext,
+                targetModule = selectedModule,
+                customInstructions = customInstructions
+            )
+        }
     }
 
     LaunchedEffect(copiedFeedback) {
@@ -496,19 +517,139 @@ fun AiImportHubSheet(
                         }
                     }
 
-                    // 3-Step Visual Guide
-                    Column(
+                    // Prompt Mode Segmented Toggle: Ready Prompt | Base Schema (Custom)
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(AiHubCard)
-                            .border(1.dp, AiHubBorder, RoundedCornerShape(14.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .border(1.dp, AiHubBorder, RoundedCornerShape(12.dp))
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(stringResource(R.string.ai_import_step_1), fontFamily = PlusJakartaFontFamily, fontSize = 12.5.sp, color = AiHubText)
-                        Text(stringResource(R.string.ai_import_step_2), fontFamily = PlusJakartaFontFamily, fontSize = 12.5.sp, color = AiHubText)
-                        Text(stringResource(R.string.ai_import_step_3), fontFamily = PlusJakartaFontFamily, fontSize = 12.5.sp, color = AiHubText)
+                        HubTabBtn(
+                            label = stringResource(R.string.ai_import_prompt_mode_ready),
+                            selected = promptMode == AiPromptMode.READY,
+                            onClick = {
+                                promptMode = AiPromptMode.READY
+                                promptPrefs.edit().putString(KEY_PROMPT_MODE, AiPromptMode.READY.name).apply()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("ai_import_mode_ready_btn")
+                        )
+                        HubTabBtn(
+                            label = stringResource(R.string.ai_import_prompt_mode_custom_base),
+                            selected = promptMode == AiPromptMode.CUSTOM_BASE,
+                            onClick = {
+                                promptMode = AiPromptMode.CUSTOM_BASE
+                                promptPrefs.edit().putString(KEY_PROMPT_MODE, AiPromptMode.CUSTOM_BASE.name).apply()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("ai_import_mode_custom_base_btn")
+                        )
+                    }
+
+                    if (promptMode == AiPromptMode.READY) {
+                        // 3-Step Visual Guide
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(AiHubCard)
+                                .border(1.dp, AiHubBorder, RoundedCornerShape(14.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(stringResource(R.string.ai_import_step_1), fontFamily = PlusJakartaFontFamily, fontSize = 12.5.sp, color = AiHubText)
+                            Text(stringResource(R.string.ai_import_step_2), fontFamily = PlusJakartaFontFamily, fontSize = 12.5.sp, color = AiHubText)
+                            Text(stringResource(R.string.ai_import_step_3), fontFamily = PlusJakartaFontFamily, fontSize = 12.5.sp, color = AiHubText)
+                        }
+                    } else {
+                        // Base Schema helper hint + optional saved custom instructions
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(AiHubCard)
+                                .border(1.dp, AiHubBorder, RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ai_import_base_schema_hint),
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 11.5.sp,
+                                color = AiHubMuted
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.ai_import_custom_instructions_label),
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = AiHubText
+                                )
+                                if (customInstructions.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = {
+                                            customInstructions = ""
+                                            promptPrefs.edit()
+                                                .remove(customInstrPrefKey(selectedModule))
+                                                .apply()
+                                        },
+                                        modifier = Modifier.testTag("ai_import_custom_instr_clear_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = stringResource(R.string.ai_import_custom_instructions_clear_cd),
+                                            tint = AiHubMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = customInstructions,
+                                onValueChange = { updated ->
+                                    customInstructions = updated
+                                    promptPrefs.edit()
+                                        .putString(customInstrPrefKey(selectedModule), updated)
+                                        .apply()
+                                },
+                                placeholder = {
+                                    Text(
+                                        text = stringResource(R.string.ai_import_custom_instructions_ph),
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 12.sp,
+                                        color = AiHubMuted.copy(alpha = 0.6f)
+                                    )
+                                },
+                                minLines = 3,
+                                maxLines = 6,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = AiHubBg,
+                                    unfocusedContainerColor = AiHubBg,
+                                    focusedBorderColor = AiHubMint,
+                                    unfocusedBorderColor = AiHubBorder,
+                                    focusedTextColor = AiHubText,
+                                    unfocusedTextColor = AiHubText,
+                                    cursorColor = AiHubMint
+                                ),
+                                textStyle = TextStyle(fontFamily = PlusJakartaFontFamily, fontSize = 12.sp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_import_custom_instr_input")
+                            )
+                        }
                     }
 
                     // Collapsible Prompt Preview
@@ -1350,6 +1491,10 @@ private fun errorMessageFor(type: AiImportErrorType): String = when (type) {
     AiImportErrorType.NO_VALID_ITEMS -> stringResource(R.string.ai_import_err_no_valid_all)
     AiImportErrorType.FILE_READ_ERROR -> stringResource(R.string.ai_import_err_file_read)
 }
+
+private const val AI_PROMPT_PREFS_NAME = "ai_import_prompt_prefs"
+private const val KEY_PROMPT_MODE = "prompt_mode"
+private fun customInstrPrefKey(module: AiImportModule): String = "custom_instr_${module.name}"
 
 private fun resolveDisplayName(context: android.content.Context, uri: Uri): String? {
     return runCatching {
