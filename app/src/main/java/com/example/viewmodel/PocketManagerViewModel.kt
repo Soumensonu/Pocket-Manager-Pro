@@ -17,6 +17,10 @@ import androidx.room.withTransaction
 import com.example.R
 import com.example.data.*
 import com.example.domain.*
+import com.example.domain.aiimport.AiImportDuplicateDetector
+import com.example.domain.aiimport.ImportedBatchIds
+import com.example.domain.aiimport.ParsedImportChecklist
+import com.example.ui.components.SelectedAiImportPayload
 import com.example.widget.PocketWidgetUpdater
 import com.example.widget.WidgetContract
 import kotlinx.coroutines.Dispatchers
@@ -2846,6 +2850,438 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             party = checklist.title,
             note = "Checklist items (${checklist.checkedCount}/${checklist.totalCount} checked)"
         )
+    }
+
+    fun importAiChecklists(
+        selected: List<ParsedImportChecklist>,
+        onComplete: (List<Int>) -> Unit = {}
+    ) {
+        if (selected.isEmpty()) {
+            onComplete(emptyList())
+            return
+        }
+        viewModelScope.launch {
+            val insertedIds = mutableListOf<Int>()
+            val now = System.currentTimeMillis()
+            val db = activeDatabaseInternal()
+            val targetDao = db.pocketDao()
+            db.withTransaction {
+                selected.forEach { parsed ->
+                    val newId = targetDao.insertChecklist(
+                        ChecklistEntity(
+                            id = 0,
+                            title = capFirst(parsed.title),
+                            category = parsed.category,
+                            color = parsed.color,
+                            icon = parsed.icon,
+                            trackCost = parsed.trackCost,
+                            isArchived = false,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    ).toInt()
+                    insertedIds.add(newId)
+                    if (parsed.items.isNotEmpty()) {
+                        val entities = parsed.items.mapIndexed { index, item ->
+                            ChecklistItemEntity(
+                                id = 0,
+                                checklistId = newId,
+                                title = capFirst(item.title),
+                                quantity = item.quantity,
+                                estimatedCost = item.estimatedCost.coerceAtLeast(0.0),
+                                isChecked = item.isChecked,
+                                sortOrder = index,
+                                createdAt = now
+                            )
+                        }
+                        targetDao.insertChecklistItems(entities)
+                    }
+                }
+            }
+            PocketWidgetUpdater.refreshChecklistWidgets(getApplication())
+            onComplete(insertedIds)
+        }
+    }
+
+    fun deleteChecklistsByIds(
+        ids: List<Int>,
+        onComplete: () -> Unit = {}
+    ) {
+        if (ids.isEmpty()) {
+            onComplete()
+            return
+        }
+        viewModelScope.launch {
+            val db = activeDatabaseInternal()
+            val targetDao = db.pocketDao()
+            db.withTransaction {
+                ids.forEach { id ->
+                    targetDao.deleteItemsByChecklist(id)
+                    targetDao.deleteChecklist(id)
+                }
+            }
+            PocketWidgetUpdater.refreshChecklistWidgets(getApplication())
+            showToast(getApplication<Application>().getString(R.string.ai_import_undone_toast))
+            onComplete()
+        }
+    }
+
+    fun importAiBatch(
+        payload: SelectedAiImportPayload,
+        onComplete: (ImportedBatchIds) -> Unit = {}
+    ) {
+        if (
+            payload.checklists.isEmpty() &&
+            payload.transactions.isEmpty() &&
+            payload.notes.isEmpty() &&
+            payload.reminders.isEmpty() &&
+            payload.budgetPlans.isEmpty() &&
+            payload.debts.isEmpty()
+        ) {
+            onComplete(ImportedBatchIds())
+            return
+        }
+        val workspaceName = _activeProfile.value.name
+        viewModelScope.launch {
+            val checklistIds = mutableListOf<Int>()
+            val transactionIds = mutableListOf<Int>()
+            val noteIds = mutableListOf<Int>()
+            val reminderIds = mutableListOf<Int>()
+            val budgetIds = mutableListOf<Int>()
+            val createdTemplateIds = mutableListOf<Int>()
+            val debtIds = mutableListOf<Int>()
+            val createdPersonIds = mutableListOf<Int>()
+            val scheduledReminders = mutableListOf<ReminderEntity>()
+            val now = System.currentTimeMillis()
+            val db = activeDatabaseInternal()
+            val targetDao = db.pocketDao()
+            val tplDao = db.templateAndInvestmentDao()
+
+            db.withTransaction {
+                payload.checklists.forEach { parsed ->
+                    val newId = targetDao.insertChecklist(
+                        ChecklistEntity(
+                            id = 0,
+                            title = capFirst(parsed.title),
+                            category = parsed.category,
+                            color = parsed.color,
+                            icon = parsed.icon,
+                            trackCost = parsed.trackCost,
+                            isArchived = false,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    ).toInt()
+                    checklistIds.add(newId)
+                    if (parsed.items.isNotEmpty()) {
+                        val entities = parsed.items.mapIndexed { index, item ->
+                            ChecklistItemEntity(
+                                id = 0,
+                                checklistId = newId,
+                                title = capFirst(item.title),
+                                quantity = item.quantity,
+                                estimatedCost = item.estimatedCost.coerceAtLeast(0.0),
+                                isChecked = item.isChecked,
+                                sortOrder = index,
+                                createdAt = now
+                            )
+                        }
+                        targetDao.insertChecklistItems(entities)
+                    }
+                }
+
+                payload.transactions.forEach { tx ->
+                    val accId = tx.resolvedAccountId ?: return@forEach
+                    val isTransfer = tx.type == "transfer"
+                    val destId = if (isTransfer) tx.resolvedToAccountId else null
+                    if (isTransfer && (destId == null || destId == accId)) return@forEach
+                    if (tx.amountPaise <= 0L) return@forEach
+                    val newTxId = targetDao.insertTransaction(
+                        TransactionEntity(
+                            id = 0,
+                            type = tx.type,
+                            amount = tx.amount,
+                            accountId = accId,
+                            toAccountId = destId,
+                            categoryId = if (isTransfer) null else tx.resolvedCategoryId,
+                            party = tx.party?.trim()?.ifBlank { null },
+                            note = tx.note?.trim()?.ifBlank { null },
+                            date = tx.date,
+                            createdAt = now,
+                            budgetPlanKey = null
+                        )
+                    ).toInt()
+                    transactionIds.add(newTxId)
+                }
+
+                payload.notes.forEach { note ->
+                    val cleanTags = note.tagsCsv
+                        .split(",")
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .take(20)
+                        .joinToString(",")
+                    val newNoteId = targetDao.insertNote(
+                        NoteEntity(
+                            id = 0,
+                            title = note.title.trim().ifBlank { "Untitled note" }.let { capFirst(it) },
+                            content = note.content.let { if (it.isNotBlank()) capFirst(it) else it },
+                            tagsCsv = cleanTags,
+                            color = note.color.ifBlank { "#ffffff" },
+                            isPinned = note.isPinned,
+                            isArchived = false,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    ).toInt()
+                    noteIds.add(newNoteId)
+                }
+
+                payload.reminders.forEach { rem ->
+                    val draft = ReminderEntity(
+                        id = 0,
+                        title = capFirst(rem.title),
+                        description = rem.description?.trim()?.ifBlank { null }?.let { capFirst(it) },
+                        remindAt = rem.remindAt,
+                        recurrence = rem.recurrence,
+                        intervalCount = max(1, rem.intervalCount),
+                        advanceMinutes = max(0, rem.advanceMinutes),
+                        isDone = false,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                    val newRemId = targetDao.insertReminder(draft).toInt()
+                    reminderIds.add(newRemId)
+                    scheduledReminders.add(draft.copy(id = newRemId))
+                }
+
+                // 5. Budget Plans / Event Plans
+                payload.budgetPlans.forEach { plan ->
+                    val validCats = plan.categories.filter { it.amountPaise > 0L }
+                    if (validCats.isEmpty()) return@forEach
+                    val iconKey = plan.iconKey?.ifBlank { null }
+                        ?: if (plan.period == "event") "event" else "folder"
+                    val templateId: Int? = if (plan.shouldGroupWithTemplate) {
+                        val newTplId = tplDao.insertBudgetTemplate(
+                            BudgetTemplateEntity(
+                                id = 0,
+                                name = capFirst(plan.name),
+                                iconKey = iconKey,
+                                period = plan.period,
+                                isDefault = false,
+                                note = plan.note?.trim()?.ifBlank { null },
+                                createdAt = now
+                            )
+                        ).toInt()
+                        createdTemplateIds.add(newTplId)
+                        val seenCatIds = mutableSetOf<Int>()
+                        val tplItems = validCats.mapNotNull { cat ->
+                            val cid = cat.resolvedCategoryId ?: return@mapNotNull null
+                            if (!seenCatIds.add(cid)) return@mapNotNull null
+                            BudgetTemplateItemEntity(
+                                id = 0,
+                                templateId = newTplId,
+                                categoryId = cid,
+                                defaultAmountPaise = cat.amountPaise,
+                                sortOrder = seenCatIds.size - 1
+                            )
+                        }
+                        if (tplItems.isNotEmpty()) {
+                            tplDao.insertBudgetTemplateItems(tplItems)
+                        }
+                        newTplId
+                    } else {
+                        null
+                    }
+
+                    validCats.forEachIndexed { idx, cat ->
+                        val rowName = if (templateId != null) {
+                            capFirst(cat.categoryNameHint.ifBlank { plan.name })
+                        } else {
+                            capFirst(plan.name)
+                        }
+                        val newBudgetId = targetDao.insertBudget(
+                            BudgetEntity(
+                                id = 0,
+                                name = rowName,
+                                period = plan.period,
+                                categoryId = cat.resolvedCategoryId,
+                                amount = budgetPaiseToExactDouble(cat.amountPaise),
+                                startDate = plan.startDate,
+                                endDate = plan.endDate,
+                                note = cat.note?.trim()?.ifBlank { null } ?: plan.note?.trim()?.ifBlank { null },
+                                isLocked = false,
+                                createdAt = now + idx,
+                                iconKey = iconKey,
+                                templateId = templateId
+                            )
+                        ).toInt()
+                        budgetIds.add(newBudgetId)
+                        if (cat.items.isNotEmpty()) {
+                            val subItems = cat.items.map { item ->
+                                BudgetItemEntity(
+                                    id = 0,
+                                    budgetId = newBudgetId,
+                                    subCategoryId = null,
+                                    label = capFirst(item.label),
+                                    planned = budgetPaiseToExactDouble(item.plannedPaise),
+                                    note = item.note?.trim()?.ifBlank { null }
+                                )
+                            }
+                            targetDao.insertBudgetItems(subItems)
+                        }
+                    }
+                }
+
+                // 6. Borrow / Lend (Debts) with shared contact deduplication
+                if (payload.debts.isNotEmpty()) {
+                    val personIdByNormName = targetDao.getPeopleList()
+                        .associate { AiImportDuplicateDetector.normalizeText(it.name) to it.id }
+                        .toMutableMap()
+
+                    payload.debts.forEach { debt ->
+                        if (debt.amountPaise <= 0L) return@forEach
+                        if (debt.affectAccountBalance && debt.resolvedAccountId == null) return@forEach
+
+                        val normName = AiImportDuplicateDetector.normalizeText(debt.partyName)
+                        val resolvedPersonId = debt.matchedPersonId
+                            ?: personIdByNormName[normName]
+                            ?: run {
+                                val newPid = targetDao.insertPerson(
+                                    PersonEntity(
+                                        id = 0,
+                                        name = capFirst(debt.partyName),
+                                        kind = "person",
+                                        phone = debt.phone?.trim()?.ifBlank { null },
+                                        createdAt = now,
+                                        updatedAt = now
+                                    )
+                                ).toInt()
+                                createdPersonIds.add(newPid)
+                                personIdByNormName[normName] = newPid
+                                newPid
+                            }
+
+                        val effectiveAccId = if (debt.affectAccountBalance) debt.resolvedAccountId else null
+                        val newDebtId = targetDao.insertDebt(
+                            DebtEntity(
+                                id = 0,
+                                partyName = capFirst(debt.partyName),
+                                personId = resolvedPersonId,
+                                phone = debt.phone?.trim()?.ifBlank { null },
+                                kind = debt.kind,
+                                amount = FinanceEngine.fromPaise(debt.amountPaise),
+                                accountId = effectiveAccId,
+                                reason = debt.reason?.trim()?.ifBlank { null }?.let { capFirst(it) },
+                                dueDate = debt.dueDate,
+                                status = "open",
+                                alertEnabled = debt.dueDate != null,
+                                alertDaysBefore = 3,
+                                createdAt = now,
+                                affectAccountBalance = debt.affectAccountBalance,
+                                hasInterest = debt.hasInterest,
+                                lenderType = if (debt.hasInterest) debt.lenderType else null,
+                                interestRate = if (debt.hasInterest) debt.interestRate else 0.0,
+                                ratePeriod = debt.ratePeriod,
+                                interestMethod = debt.interestMethod,
+                                durationMonths = if (debt.hasInterest) debt.durationMonths else null,
+                                isMediatorLoan = false,
+                                linkedDebtId = null,
+                                borrowerName = null
+                            )
+                        ).toInt()
+                        debtIds.add(newDebtId)
+                    }
+                }
+            }
+
+            if (checklistIds.isNotEmpty()) {
+                PocketWidgetUpdater.refreshChecklistWidgets(getApplication())
+            }
+            if (transactionIds.isNotEmpty() || budgetIds.isNotEmpty() || debtIds.isNotEmpty()) {
+                PocketWidgetUpdater.refreshAllWidgets(getApplication())
+            }
+            scheduledReminders.forEach { reminder ->
+                PocketNotificationManager.scheduleReminder(getApplication(), reminder, workspaceName)
+            }
+            onComplete(
+                ImportedBatchIds(
+                    checklistIds = checklistIds,
+                    transactionIds = transactionIds,
+                    noteIds = noteIds,
+                    reminderIds = reminderIds,
+                    budgetIds = budgetIds,
+                    createdTemplateIds = createdTemplateIds,
+                    debtIds = debtIds,
+                    createdPersonIds = createdPersonIds
+                )
+            )
+        }
+    }
+
+    fun undoAiImportBatch(
+        batchIds: ImportedBatchIds,
+        onComplete: () -> Unit = {}
+    ) {
+        if (batchIds.isEmpty) {
+            onComplete()
+            return
+        }
+        val workspaceName = _activeProfile.value.name
+        viewModelScope.launch {
+            val db = activeDatabaseInternal()
+            val targetDao = db.pocketDao()
+            val tplDao = db.templateAndInvestmentDao()
+            db.withTransaction {
+                batchIds.checklistIds.forEach { id ->
+                    targetDao.deleteItemsByChecklist(id)
+                    targetDao.deleteChecklist(id)
+                }
+                batchIds.transactionIds.forEach { id ->
+                    targetDao.deleteTransaction(id)
+                }
+                batchIds.noteIds.forEach { id ->
+                    targetDao.clearTransactionLinkedNoteId(id)
+                    targetDao.deleteNote(id)
+                }
+                batchIds.reminderIds.forEach { id ->
+                    targetDao.deleteReminder(id)
+                }
+                batchIds.budgetIds.forEach { budgetId ->
+                    targetDao.deleteBudgetItemsByBudget(budgetId)
+                    targetDao.deleteBudget(budgetId)
+                }
+                batchIds.createdTemplateIds.forEach { templateId ->
+                    if (targetDao.countBudgetsByTemplateId(templateId) == 0) {
+                        tplDao.deleteBudgetItemsByTemplate(templateId)
+                        tplDao.deleteBudgetTemplate(templateId)
+                    }
+                }
+                batchIds.debtIds.forEach { debtId ->
+                    targetDao.deletePaymentsByDebt(debtId)
+                    targetDao.deleteSmsByDebt(debtId)
+                    targetDao.deleteDebt(debtId)
+                }
+                batchIds.createdPersonIds.forEach { personId ->
+                    if (targetDao.countDebtsByPersonId(personId) == 0 &&
+                        targetDao.countTransactionsByPersonId(personId) == 0
+                    ) {
+                        targetDao.deletePerson(personId)
+                    }
+                }
+            }
+            if (batchIds.checklistIds.isNotEmpty()) {
+                PocketWidgetUpdater.refreshChecklistWidgets(getApplication())
+            }
+            if (batchIds.transactionIds.isNotEmpty() || batchIds.budgetIds.isNotEmpty() || batchIds.debtIds.isNotEmpty()) {
+                PocketWidgetUpdater.refreshAllWidgets(getApplication())
+            }
+            batchIds.reminderIds.forEach { id ->
+                PocketNotificationManager.cancelReminder(getApplication(), id, workspaceName)
+            }
+            showToast(getApplication<Application>().getString(R.string.ai_import_undone_toast))
+            onComplete()
+        }
     }
 
     // ---------------- Categories Mutations ----------------

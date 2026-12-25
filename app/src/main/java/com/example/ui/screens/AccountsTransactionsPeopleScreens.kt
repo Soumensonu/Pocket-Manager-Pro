@@ -1543,7 +1543,8 @@ private fun AccountTransactionHistoryDialog(
 @Composable
 fun TransactionsScreen(
     state: AppUiState,
-    viewModel: PocketManagerViewModel
+    viewModel: PocketManagerViewModel,
+    onOpenAiImport: () -> Unit = {}
 ) {
     val c = PocketTheme.colors
     var typeFilter by remember { mutableStateOf("all") }
@@ -1655,6 +1656,16 @@ fun TransactionsScreen(
             compact = true,
             onClick = { viewModel.navigateTo(AppScreen.MEMBER_REPORT) }
         )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            CompactAiImportButton(
+                onClick = onOpenAiImport,
+                testTag = "transactions_ai_import_button"
+            )
+        }
 
         // Pending SMS Review Queue Banner
         if (state.featureFlags.smartSmsGmailReader && state.detectedPayments.isNotEmpty()) {

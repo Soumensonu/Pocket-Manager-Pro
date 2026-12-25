@@ -337,6 +337,15 @@ interface PocketDao {
     @Query("DELETE FROM budget_items WHERE budgetId = :budgetId")
     suspend fun deleteBudgetItemsByBudget(budgetId: Int)
 
+    @Query("SELECT COUNT(*) FROM budgets WHERE templateId = :templateId")
+    suspend fun countBudgetsByTemplateId(templateId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM debts WHERE personId = :personId")
+    suspend fun countDebtsByPersonId(personId: Int): Int
+
+    @Query("SELECT COUNT(*) FROM transactions WHERE personId = :personId")
+    suspend fun countTransactionsByPersonId(personId: Int): Int
+
     // Split Groups, Participants, Expenses, Settlements
     @Query("SELECT * FROM split_groups ORDER BY id DESC")
     fun observeSplitGroups(): Flow<List<SplitGroupEntity>>

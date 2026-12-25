@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
@@ -72,7 +73,8 @@ private fun checklistCategoryOptions(): List<Pair<String, String>> = listOf(
 @Composable
 fun ChecklistsScreen(
     state: AppUiState,
-    viewModel: PocketManagerViewModel
+    viewModel: PocketManagerViewModel,
+    onOpenAiImport: () -> Unit = {}
 ) {
     val c = PocketTheme.colors
     val focusManager = LocalFocusManager.current
@@ -198,6 +200,12 @@ fun ChecklistsScreen(
             }
 
             if (nonArchivedChecklists.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    CompactAiImportButton(onClick = onOpenAiImport)
+                }
                 Panel {
                     EmptyStateBox(
                         title = stringResource(R.string.checklist_empty_title),
@@ -212,17 +220,23 @@ fun ChecklistsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = stringResource(R.string.checklist_section_active),
-                            fontFamily = SoraFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = c.ink900
-                        )
-                        PocketBadge(
-                            text = stringResource(R.string.checklist_section_active_count, activeChecklists.size),
-                            tone = if (activeChecklists.isNotEmpty()) BadgeTone.BRAND else BadgeTone.NEUTRAL
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.checklist_section_active),
+                                fontFamily = SoraFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                color = c.ink900
+                            )
+                            PocketBadge(
+                                text = stringResource(R.string.checklist_section_active_count, activeChecklists.size),
+                                tone = if (activeChecklists.isNotEmpty()) BadgeTone.BRAND else BadgeTone.NEUTRAL
+                            )
+                        }
+                        CompactAiImportButton(onClick = onOpenAiImport)
                     }
 
                     if (activeChecklists.isEmpty()) {
@@ -1042,5 +1056,39 @@ private fun ChecklistOverviewCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun CompactAiImportButton(
+    onClick: () -> Unit,
+    testTag: String = "checklists_ai_import_button"
+) {
+    val c = PocketTheme.colors
+    Row(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.brand500.copy(alpha = 0.14f))
+            .border(1.dp, c.brand500.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.AutoAwesome,
+            contentDescription = null,
+            tint = c.brand600,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = stringResource(R.string.ai_import_btn_short),
+            fontFamily = SoraFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp,
+            color = c.brand600
+        )
     }
 }

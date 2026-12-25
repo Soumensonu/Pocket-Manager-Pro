@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -54,9 +55,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.CustomDropdownKeys
 import com.example.domain.FormatUtils
 import com.example.domain.GitHubUpdateManager
 import com.example.domain.PocketNotificationManager
+import com.example.domain.aiimport.AiImportModule
+import com.example.domain.aiimport.AiImportWorkspaceContext
+import com.example.domain.aiimport.DEFAULT_CHECKLIST_CATEGORIES
 import com.example.ui.components.*
 import com.example.ui.screens.*
 import com.example.ui.theme.*
@@ -184,6 +189,8 @@ fun PocketManagerShell(
     val searchOpen by viewModel.globalSearchOpen.collectAsStateWithLifecycle()
     val notifOpen by viewModel.notificationCenterOpen.collectAsStateWithLifecycle()
     var calculatorOpen by remember { mutableStateOf(false) }
+    var aiImportOpen by remember { mutableStateOf(false) }
+    var aiImportInitialModule by remember { mutableStateOf<AiImportModule?>(null) }
     val pendingDeleteTarget by viewModel.pendingDeleteTarget.collectAsStateWithLifecycle()
     val pendingUndoEvent by viewModel.pendingUndoEvent.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -264,6 +271,11 @@ fun PocketManagerShell(
                         scope.launch { drawerState.close() }
                         viewModel.openQuickAdd(QuickMode.EXPENSE)
                     },
+                    onOpenAiImport = {
+                        scope.launch { drawerState.close() }
+                        aiImportInitialModule = null
+                        aiImportOpen = true
+                    },
                     onToggleTheme = {
                         val nextDark = state.settings.theme != "dark"
                         viewModel.updateSettings { s -> s.copy(theme = if (nextDark) "dark" else "light") }
@@ -292,6 +304,10 @@ fun PocketManagerShell(
                             currentScreen = currentScreen,
                             onSelectScreen = { viewModel.navigateTo(it) },
                             onOpenQuickAdd = { viewModel.openQuickAdd(QuickMode.EXPENSE) },
+                            onOpenAiImport = {
+                                aiImportInitialModule = null
+                                aiImportOpen = true
+                            },
                             onToggleTheme = {
                                 val nextDark = state.settings.theme != "dark"
                                 viewModel.updateSettings { s -> s.copy(theme = if (nextDark) "dark" else "light") }
@@ -375,19 +391,61 @@ fun PocketManagerShell(
                                         AppScreen.MEMBER_REPORT -> MemberExpenseReportScreen(state, viewModel)
                                         AppScreen.REPORTS -> ReportsScreen(state, viewModel)
                                         AppScreen.ACCOUNTS -> AccountsScreen(state, viewModel)
-                                        AppScreen.TRANSACTIONS -> TransactionsScreen(state, viewModel)
+                                        AppScreen.TRANSACTIONS -> TransactionsScreen(
+                                            state = state,
+                                            viewModel = viewModel,
+                                            onOpenAiImport = {
+                                                aiImportInitialModule = AiImportModule.TRANSACTIONS
+                                                aiImportOpen = true
+                                            }
+                                        )
                                         AppScreen.PEOPLE -> PeopleScreen(state, viewModel)
                                         AppScreen.CLIENT_PROJECTS -> ClientProjectsScreen(state, viewModel)
-                                        AppScreen.DEBTS -> DebtsScreen(state, viewModel)
+                                        AppScreen.DEBTS -> DebtsScreen(
+                                            state = state,
+                                            viewModel = viewModel,
+                                            onOpenAiImport = {
+                                                aiImportInitialModule = AiImportModule.DEBTS
+                                                aiImportOpen = true
+                                            }
+                                        )
                                         AppScreen.SPLIT -> SplitScreen(state, viewModel)
                                         AppScreen.RECURRING -> RecurringScreen(state, viewModel)
-                                        AppScreen.BUDGETS -> BudgetsScreen(state, viewModel)
+                                        AppScreen.BUDGETS -> BudgetsScreen(
+                                            state = state,
+                                            viewModel = viewModel,
+                                            onOpenAiImport = {
+                                                aiImportInitialModule = AiImportModule.BUDGETS
+                                                aiImportOpen = true
+                                            }
+                                        )
                                         AppScreen.GOALS -> GoalsScreen(state, viewModel)
                                         AppScreen.INVESTMENTS -> InvestmentsScreen(state, viewModel)
-                                        AppScreen.REMINDERS -> RemindersScreen(state, viewModel)
-                                        AppScreen.CHECKLISTS -> ChecklistsScreen(state, viewModel)
+                                        AppScreen.REMINDERS -> RemindersScreen(
+                                            state = state,
+                                            viewModel = viewModel,
+                                            onOpenAiImport = {
+                                                aiImportInitialModule = AiImportModule.REMINDERS
+                                                aiImportOpen = true
+                                            }
+                                        )
+                                        AppScreen.CHECKLISTS -> ChecklistsScreen(
+                                            state = state,
+                                            viewModel = viewModel,
+                                            onOpenAiImport = {
+                                                aiImportInitialModule = AiImportModule.CHECKLISTS
+                                                aiImportOpen = true
+                                            }
+                                        )
                                         AppScreen.TASKS -> TasksScreen(state, viewModel)
-                                        AppScreen.NOTES -> NotesScreen(state, viewModel)
+                                        AppScreen.NOTES -> NotesScreen(
+                                            state = state,
+                                            viewModel = viewModel,
+                                            onOpenAiImport = {
+                                                aiImportInitialModule = AiImportModule.NOTES
+                                                aiImportOpen = true
+                                            }
+                                        )
                                         AppScreen.CATEGORIES -> CategoriesScreen(state, viewModel)
                                         AppScreen.EXPENSE_TEMPLATES -> ExpenseTemplatesScreen(state, viewModel)
                                         AppScreen.SETTINGS -> SettingsScreen(state, viewModel)
@@ -510,6 +568,100 @@ fun PocketManagerShell(
             QuickCalculatorSheet(
                 open = calculatorOpen,
                 onDismiss = { calculatorOpen = false }
+            )
+
+            val activeAccEntities = remember(state.accounts) {
+                state.accounts.map { it.entity }.filter { !it.isArchived }
+            }
+            val aiImportContext = remember(
+                state.settings.customDropdownOptions,
+                activeAccEntities,
+                state.allCategoriesFlat,
+                state.people
+            ) {
+                val customCats = state.settings.customDropdownOptions[CustomDropdownKeys.CHECKLIST_CATEGORY].orEmpty()
+                AiImportWorkspaceContext(
+                    checklistCategories = (DEFAULT_CHECKLIST_CATEGORIES + customCats).distinct(),
+                    accountNames = activeAccEntities.map { it.name }.distinct(),
+                    expenseCategoryNames = state.allCategoriesFlat
+                        .filter { it.kind == "expense" }
+                        .map { it.name }
+                        .distinct(),
+                    incomeCategoryNames = state.allCategoriesFlat
+                        .filter { it.kind == "income" }
+                        .map { it.name }
+                        .distinct(),
+                    knownPersonNames = state.people
+                        .map { it.entity.name.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                )
+            }
+            val existingTxEntities = remember(state.txs) {
+                state.txs.map { it.entity }
+            }
+            val existingBudgetEntities = remember(state.budgets) {
+                state.budgets.map { it.entity }
+            }
+            val existingDebtEntities = remember(state.debts) {
+                state.debts.map { it.entity }
+            }
+            val existingPeopleEntities = remember(state.people) {
+                state.people.map { it.entity }
+            }
+            AiImportHubSheet(
+                open = aiImportOpen,
+                workspaceContext = aiImportContext,
+                activeAccounts = activeAccEntities,
+                categories = state.allCategoriesFlat,
+                existingTransactions = existingTxEntities,
+                existingReminders = state.reminders,
+                existingBudgets = existingBudgetEntities,
+                existingDebts = existingDebtEntities,
+                existingPeople = existingPeopleEntities,
+                initialModule = aiImportInitialModule ?: AiImportModule.ALL,
+                onDismiss = { aiImportOpen = false },
+                onImportBatch = { payload ->
+                    aiImportOpen = false
+                    viewModel.importAiBatch(payload) { batchIds ->
+                        if (!batchIds.isEmpty) {
+                            scope.launch {
+                                val parts = buildList {
+                                    if (batchIds.checklistIds.isNotEmpty()) {
+                                        add(context.getString(R.string.ai_import_count_checklists, batchIds.checklistIds.size))
+                                    }
+                                    if (batchIds.transactionIds.isNotEmpty()) {
+                                        add(context.getString(R.string.ai_import_count_transactions, batchIds.transactionIds.size))
+                                    }
+                                    if (batchIds.noteIds.isNotEmpty()) {
+                                        add(context.getString(R.string.ai_import_count_notes, batchIds.noteIds.size))
+                                    }
+                                    if (batchIds.reminderIds.isNotEmpty()) {
+                                        add(context.getString(R.string.ai_import_count_reminders, batchIds.reminderIds.size))
+                                    }
+                                    if (batchIds.budgetIds.isNotEmpty()) {
+                                        add(context.getString(R.string.ai_import_count_budgets, batchIds.budgetIds.size))
+                                    }
+                                    if (batchIds.debtIds.isNotEmpty()) {
+                                        add(context.getString(R.string.ai_import_count_debts, batchIds.debtIds.size))
+                                    }
+                                }
+                                val message = context.getString(
+                                    R.string.ai_import_summary_prefix,
+                                    parts.joinToString(", ")
+                                )
+                                val res = snackbarHostState.showSnackbar(
+                                    message = message,
+                                    actionLabel = context.getString(R.string.ai_import_undo_action),
+                                    duration = SnackbarDuration.Long
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    viewModel.undoAiImportBatch(batchIds)
+                                }
+                            }
+                        }
+                    }
+                }
             )
         }
     }
@@ -1222,6 +1374,7 @@ private fun DrawerSidebarContent(
     currentScreen: AppScreen,
     onSelectScreen: (AppScreen) -> Unit,
     onOpenQuickAdd: () -> Unit,
+    onOpenAiImport: () -> Unit,
     onToggleTheme: () -> Unit
 ) {
     val groups = remember(state.featureFlags) {
@@ -1379,6 +1532,44 @@ private fun DrawerSidebarContent(
                             }
                         }
                     }
+                }
+            }
+
+            // AI Import Hub drawer action (reuses shared sheet across modules)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("drawer_ai_import_hub")
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF4EE0B0).copy(alpha = 0.08f))
+                    .border(1.dp, Color(0xFF4EE0B0).copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                    .clickable { onOpenAiImport() }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = stringResource(R.string.ai_import_hub_title),
+                    tint = Color(0xFF4EE0B0),
+                    modifier = Modifier.size(17.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.ai_import_hub_title),
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = Color.White
+                    )
+                    Text(
+                        text = stringResource(R.string.ai_import_hub_drawer_hint),
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 10.sp,
+                        color = Color.White.copy(alpha = 0.45f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

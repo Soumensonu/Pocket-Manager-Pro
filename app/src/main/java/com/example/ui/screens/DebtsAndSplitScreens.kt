@@ -106,7 +106,8 @@ private fun sanitizePercentInput(raw: String): String {
 @Composable
 fun DebtsScreen(
     state: AppUiState,
-    viewModel: PocketManagerViewModel
+    viewModel: PocketManagerViewModel,
+    onOpenAiImport: () -> Unit = {}
 ) {
     val c = PocketTheme.colors
     val context = LocalContext.current
@@ -299,6 +300,16 @@ fun DebtsScreen(
                 sub = "Dues ${FormatUtils.money(overduePaise / 100.0, compact = true)}",
                 tone = BadgeTone.WARN,
                 modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            CompactAiImportButton(
+                onClick = onOpenAiImport,
+                testTag = "debts_ai_import_button"
             )
         }
 

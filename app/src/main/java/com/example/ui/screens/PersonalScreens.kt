@@ -56,7 +56,8 @@ import java.util.Locale
 @Composable
 fun RemindersScreen(
     state: AppUiState,
-    viewModel: PocketManagerViewModel
+    viewModel: PocketManagerViewModel,
+    onOpenAiImport: () -> Unit = {}
 ) {
     val c = PocketTheme.colors
     val context = LocalContext.current
@@ -150,6 +151,16 @@ fun RemindersScreen(
                 sub = "${FormatUtils.bn(overdueCount)} overdue",
                 tone = if (overdueCount > 0) BadgeTone.BAD else if (todayCount > 0) BadgeTone.WARN else BadgeTone.GOOD,
                 modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            CompactAiImportButton(
+                onClick = onOpenAiImport,
+                testTag = "reminders_ai_import_button"
             )
         }
 
@@ -684,7 +695,8 @@ private val NOTE_COLORS = listOf("#ffffff", "#fff3cf", "#e7f4e9", "#e8f0ff", "#f
 @Composable
 fun NotesScreen(
     state: AppUiState,
-    viewModel: PocketManagerViewModel
+    viewModel: PocketManagerViewModel,
+    onOpenAiImport: () -> Unit = {}
 ) {
     val c = PocketTheme.colors
     var viewMode by remember { mutableStateOf("active") } // active, archived
@@ -770,6 +782,16 @@ fun NotesScreen(
                 value = FormatUtils.bn(state.notes.count { it.isArchived }),
                 sub = "${FormatUtils.bn(allTags.size)} tags used",
                 modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            CompactAiImportButton(
+                onClick = onOpenAiImport,
+                testTag = "notes_ai_import_button"
             )
         }
 

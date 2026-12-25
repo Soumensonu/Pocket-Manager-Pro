@@ -540,7 +540,8 @@ private data class RepeatBudgetTarget(
 @Composable
 fun BudgetsScreen(
     state: AppUiState,
-    viewModel: PocketManagerViewModel
+    viewModel: PocketManagerViewModel,
+    onOpenAiImport: () -> Unit = {}
 ) {
     val c = PocketTheme.colors
     val context = LocalContext.current
@@ -772,6 +773,16 @@ fun BudgetsScreen(
                     templatesOpen = true
                 },
                 testTag = "budgets_open_templates_button"
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            CompactAiImportButton(
+                onClick = onOpenAiImport,
+                testTag = "budgets_ai_import_button"
             )
         }
 
