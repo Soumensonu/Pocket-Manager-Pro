@@ -48,6 +48,7 @@ import com.example.domain.InstallLaunchResult
 import com.example.domain.OtaUpdateState
 import com.example.domain.ReminderLanguage
 import com.example.domain.ReminderTemplates
+import com.example.domain.aiimport.GeminiAiConfigStore
 import com.example.ui.components.*
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.PocketTheme
@@ -511,12 +512,18 @@ fun SettingsScreen(
         )
     }
 
+    val geminiConfigStore = remember(context) { GeminiAiConfigStore(context) }
+    var geminiConfigured by remember { mutableStateOf(geminiConfigStore.isReadyForGeneration()) }
+    var geminiKeyInvalidated by remember { mutableStateOf(geminiConfigStore.isKeyInvalidated()) }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notifListenerGranted = AutoPaymentDetectorConfig.isNotificationListenerEnabled(context)
                 smsPermissionGranted = AutoPaymentDetectorConfig.hasSmsPermissions(context)
+                geminiConfigured = geminiConfigStore.isReadyForGeneration()
+                geminiKeyInvalidated = geminiConfigStore.isKeyInvalidated()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     hasNotifPermission = ContextCompat.checkSelfPermission(
                         context,
@@ -829,6 +836,24 @@ fun SettingsScreen(
                 badgeTone = BadgeTone.WARN,
                 testTag = "settings_hub_data_management",
                 onClick = { viewModel.openSettingsSection(SettingsSection.DATA_MANAGEMENT) }
+            )
+
+            SettingsHubNavCard(
+                title = SettingsSection.GEMINI_AI.title,
+                sub = SettingsSection.GEMINI_AI.subtitle,
+                iconVector = Icons.Default.AutoAwesome,
+                badgeText = when {
+                    geminiKeyInvalidated -> stringResource(R.string.gemini_badge_reenter)
+                    geminiConfigured -> stringResource(R.string.gemini_badge_configured)
+                    else -> stringResource(R.string.gemini_badge_not_configured)
+                },
+                badgeTone = when {
+                    geminiKeyInvalidated -> BadgeTone.WARN
+                    geminiConfigured -> BadgeTone.GOOD
+                    else -> BadgeTone.NEUTRAL
+                },
+                testTag = "settings_hub_gemini_ai",
+                onClick = { viewModel.openGeminiAiSettings() }
             )
 
             SettingsHubNavCard(
@@ -2329,6 +2354,15 @@ fun SettingsScreen(
                         flags = state.featureFlags,
                         onToggleFlag = { key, enabled -> viewModel.setFeatureFlag(key, enabled) },
                         onResetAll = { viewModel.resetFeatureFlagsToDefault() }
+                    )
+                }
+
+                SettingsSection.GEMINI_AI -> {
+                    GeminiAiSettingsCard(
+                        onConfigChanged = {
+                            geminiConfigured = geminiConfigStore.isReadyForGeneration()
+                            geminiKeyInvalidated = geminiConfigStore.isKeyInvalidated()
+                        }
                     )
                 }
 

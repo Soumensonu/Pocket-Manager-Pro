@@ -151,6 +151,10 @@ enum class SettingsSection(
     ABOUT_UPDATES(
         title = "App Updates & About",
         subtitle = "Installed version, Package ID, GitHub Releases OTA updater & privacy overview"
+    ),
+    GEMINI_AI(
+        title = "Gemini AI (Built-In Assistant)",
+        subtitle = "Encrypted API key, live model loader & direct import generation"
     )
 }
 
@@ -1084,6 +1088,14 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
 
     fun openCustomizeFeatures() {
         _activeSettingsSection.value = SettingsSection.CUSTOMIZE_FEATURES
+        if (_currentScreen.value != AppScreen.SETTINGS) {
+            _screenBackstack.value = (_screenBackstack.value + _currentScreen.value).takeLast(14)
+            _currentScreen.value = AppScreen.SETTINGS
+        }
+    }
+
+    fun openGeminiAiSettings() {
+        _activeSettingsSection.value = SettingsSection.GEMINI_AI
         if (_currentScreen.value != AppScreen.SETTINGS) {
             _screenBackstack.value = (_screenBackstack.value + _currentScreen.value).takeLast(14)
             _currentScreen.value = AppScreen.SETTINGS

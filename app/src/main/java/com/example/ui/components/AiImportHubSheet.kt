@@ -8,7 +8,9 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -91,7 +94,18 @@ import com.example.domain.aiimport.AiImportParseResult
 import com.example.domain.aiimport.AiImportParser
 import com.example.domain.aiimport.AiImportPromptBuilder
 import com.example.domain.aiimport.AiImportWorkspaceContext
+import com.example.domain.aiimport.AiImageEncodeResult
+import com.example.domain.aiimport.AiImageEncoder
 import com.example.domain.aiimport.AiPromptMode
+import com.example.domain.aiimport.AiPromptPreset
+import com.example.domain.aiimport.AiPromptPresetStore
+import com.example.domain.aiimport.ApiKeyReadResult
+import com.example.domain.aiimport.EncodedAiImage
+import com.example.domain.aiimport.GeminiAiConfigStore
+import com.example.domain.aiimport.GeminiApiClient
+import com.example.domain.aiimport.GeminiApiError
+import com.example.domain.aiimport.GeminiGenerateResult
+import com.example.domain.aiimport.PresetSaveResult
 import com.example.domain.aiimport.ParsedImportBudgetPlan
 import com.example.domain.aiimport.ParsedImportChecklist
 import com.example.domain.aiimport.ParsedImportDebt
@@ -100,11 +114,14 @@ import com.example.domain.aiimport.ParsedImportReminder
 import com.example.domain.aiimport.ParsedImportTransaction
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.SoraFontFamily
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 data class SelectedAiImportPayload(
     val checklists: List<ParsedImportChecklist> = emptyList(),
@@ -137,6 +154,7 @@ fun AiImportHubSheet(
     existingPeople: List<PersonEntity> = emptyList(),
     initialModule: AiImportModule = AiImportModule.ALL,
     onDismiss: () -> Unit,
+    onOpenAiSettings: () -> Unit = {},
     onImportBatch: (SelectedAiImportPayload) -> Unit
 ) {
     if (!open) return
@@ -146,11 +164,18 @@ fun AiImportHubSheet(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = AI Prompt, 1 = Import
+    val geminiConfigStore = remember(context) { GeminiAiConfigStore(context) }
+    val geminiConfigured = remember(open) { geminiConfigStore.isReadyForGeneration() }
+    val geminiKeyInvalidated = remember(open) { geminiConfigStore.isKeyInvalidated() }
+    val geminiModelId = remember(open) { geminiConfigStore.getSelectedModelId() }
+
+    // 0 = Generate, 1 = Prompt (offline), 2 = Import
+    var activeTab by remember { mutableIntStateOf(if (geminiConfigured) 0 else 1) }
     var selectedModule by remember(initialModule) { mutableStateOf(initialModule) }
     val promptPrefs = remember(context) {
-        context.getSharedPreferences(AI_PROMPT_PREFS_NAME, Context.MODE_PRIVATE)
+        context.getSharedPreferences(AiPromptPresetStore.PREFS_NAME, Context.MODE_PRIVATE)
     }
+    val presetStore = remember(promptPrefs) { AiPromptPresetStore(promptPrefs) }
     var promptMode by remember {
         val savedName = promptPrefs.getString(KEY_PROMPT_MODE, AiPromptMode.READY.name)
         val initialMode = runCatching { AiPromptMode.valueOf(savedName ?: AiPromptMode.READY.name) }
@@ -160,6 +185,13 @@ fun AiImportHubSheet(
     var customInstructions by remember(selectedModule) {
         mutableStateOf(promptPrefs.getString(customInstrPrefKey(selectedModule), "").orEmpty())
     }
+    var presets by remember(selectedModule) { mutableStateOf(presetStore.loadPresets(selectedModule)) }
+    var activePresetId by remember(selectedModule) { mutableStateOf(presetStore.loadActivePresetId(selectedModule)) }
+    var showSavePresetDialog by remember { mutableStateOf(false) }
+    var managingPreset by remember { mutableStateOf<AiPromptPreset?>(null) }
+    var renamingPreset by remember { mutableStateOf<AiPromptPreset?>(null) }
+    var deletingPreset by remember { mutableStateOf<AiPromptPreset?>(null) }
+    var presetFeedbackRes by remember { mutableStateOf<Int?>(null) }
     var promptExpanded by remember { mutableStateOf(false) }
     var copiedFeedback by remember { mutableStateOf(false) }
 
@@ -211,7 +243,50 @@ fun AiImportHubSheet(
         }
     }
 
-    val hasUnsavedWork = pastedJson.isNotBlank() || parsedBatch != null
+    LaunchedEffect(presetFeedbackRes) {
+        if (presetFeedbackRes != null) {
+            delay(1600)
+            presetFeedbackRes = null
+        }
+    }
+
+    val activePreset = remember(presets, activePresetId) {
+        presets.firstOrNull { it.id == activePresetId }
+    }
+    val isActivePresetModified = activePreset != null &&
+        customInstructions.isNotBlank() &&
+        customInstructions != activePreset.text
+
+    var generateInputText by remember { mutableStateOf("") }
+    var attachedImage by remember { mutableStateOf<EncodedAiImage?>(null) }
+    var isEncodingImage by remember { mutableStateOf(false) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var isGenerating by remember { mutableStateOf(false) }
+    var activeGenerateJob by remember { mutableStateOf<Job?>(null) }
+    var generateErrorMessage by remember { mutableStateOf<String?>(null) }
+    var generateRawFallback by remember { mutableStateOf<String?>(null) }
+    var rawCopiedFeedback by remember { mutableStateOf(false) }
+
+    LaunchedEffect(rawCopiedFeedback) {
+        if (rawCopiedFeedback) {
+            delay(1600)
+            rawCopiedFeedback = false
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activeGenerateJob?.cancel()
+            activeGenerateJob = null
+            AiImageEncoder.cleanupCameraCaptures(context)
+        }
+    }
+
+    val hasUnsavedWork = pastedJson.isNotBlank() ||
+        parsedBatch != null ||
+        generateInputText.isNotBlank() ||
+        attachedImage != null ||
+        isGenerating
 
     val runParse: (String) -> Unit = { input ->
         focusManager.clearFocus()
@@ -266,13 +341,205 @@ fun AiImportHubSheet(
         }
     }
 
+    val processImageUri: (Uri, File?) -> Unit = { uri, cameraTempFile ->
+        isEncodingImage = true
+        generateErrorMessage = null
+        scope.launch {
+            val encodeResult = AiImageEncoder.encodeUri(context, uri)
+            isEncodingImage = false
+            AiImageEncoder.deleteFileQuietly(cameraTempFile)
+            when (encodeResult) {
+                is AiImageEncodeResult.Success -> {
+                    attachedImage = encodeResult.image
+                }
+                AiImageEncodeResult.Unreadable -> {
+                    generateErrorMessage = context.getString(R.string.gemini_img_err_unreadable)
+                }
+                AiImageEncodeResult.TooLarge -> {
+                    generateErrorMessage = context.getString(R.string.gemini_img_err_too_large)
+                }
+            }
+        }
+    }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            AiImageEncoder.deleteFileQuietly(pendingCameraFile)
+            pendingCameraFile = null
+            processImageUri(uri, null)
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success: Boolean ->
+        val file = pendingCameraFile
+        pendingCameraFile = null
+        if (success && file != null && file.exists()) {
+            val fileUri = Uri.fromFile(file)
+            processImageUri(fileUri, file)
+        } else {
+            AiImageEncoder.deleteFileQuietly(file)
+        }
+    }
+
+    val launchCameraCapture: () -> Unit = {
+        runCatching {
+            AiImageEncoder.deleteFileQuietly(pendingCameraFile)
+            val newFile = AiImageEncoder.createCameraCaptureFile(context)
+            val contentUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                newFile
+            )
+            pendingCameraFile = newFile
+            cameraLauncher.launch(contentUri)
+        }.onFailure {
+            AiImageEncoder.deleteFileQuietly(pendingCameraFile)
+            pendingCameraFile = null
+            generateErrorMessage = context.getString(R.string.gemini_camera_unavailable)
+        }
+    }
+
+    val runGeminiGenerate: () -> Unit = {
+        if (!isGenerating) {
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            generateErrorMessage = null
+            generateRawFallback = null
+
+            val keyRes = geminiConfigStore.readApiKeyResult()
+            val curModel = geminiConfigStore.getSelectedModelId()
+            val img = attachedImage
+            val trimmedInput = generateInputText.trim()
+
+            when {
+                keyRes is ApiKeyReadResult.Invalidated -> {
+                    generateErrorMessage = context.getString(R.string.gemini_status_invalidated)
+                }
+                keyRes is ApiKeyReadResult.Missing -> {
+                    generateErrorMessage = context.getString(R.string.gemini_err_missing_key)
+                }
+                curModel.isBlank() -> {
+                    generateErrorMessage = context.getString(R.string.gemini_err_missing_model)
+                }
+                trimmedInput.isEmpty() && img == null -> Unit
+                keyRes is ApiKeyReadResult.Success -> {
+                    val composedPrompt = buildString {
+                        append(promptText)
+                        append("\n\n")
+                        if (trimmedInput.isNotEmpty()) {
+                            append("User Input:\n")
+                            append(trimmedInput)
+                        }
+                        if (img != null) {
+                            if (trimmedInput.isNotEmpty()) append("\n\n")
+                            append("Extract structured JSON from the attached image following the schema above.")
+                        }
+                    }
+
+                    // Clear stale preview before running a new request
+                    parsedBatch = null
+                    parseError = null
+                    selectedChecklistKeys = emptySet()
+                    selectedTxKeys = emptySet()
+                    selectedNoteKeys = emptySet()
+                    selectedReminderKeys = emptySet()
+                    selectedBudgetKeys = emptySet()
+                    selectedDebtKeys = emptySet()
+
+                    isGenerating = true
+                    activeGenerateJob = scope.launch {
+                        try {
+                            val result = GeminiApiClient.generateImportJson(
+                                apiKey = keyRes.apiKey,
+                                modelId = curModel,
+                                promptText = composedPrompt,
+                                attachedImageBase64 = img?.base64,
+                                attachedMimeType = img?.mimeType ?: "image/jpeg"
+                            )
+                            when (result) {
+                                is GeminiGenerateResult.Success -> {
+                                    val parseRes = AiImportParser.parse(
+                                        rawInput = result.text,
+                                        activeAccounts = activeAccounts,
+                                        categories = categories,
+                                        existingTransactions = existingTransactions,
+                                        existingReminders = existingReminders,
+                                        existingBudgets = existingBudgets,
+                                        existingDebts = existingDebts,
+                                        existingPeople = existingPeople
+                                    )
+                                    when (parseRes) {
+                                        is AiImportParseResult.Success -> {
+                                            val b = parseRes.batch
+                                            pastedJson = result.text
+                                            attachedFileName = null
+                                            parsedBatch = b
+                                            parseError = null
+                                            txAccountOverrides = emptyMap()
+                                            txToAccountOverrides = emptyMap()
+                                            txCategoryOverrides = emptyMap()
+                                            budgetCatOverrides = emptyMap()
+                                            debtAffectBalanceMap = emptyMap()
+                                            debtAccountOverrides = emptyMap()
+                                            selectedChecklistKeys = b.checklists.map { it.localKey }.toSet()
+                                            selectedNoteKeys = b.notes.map { it.localKey }.toSet()
+                                            selectedReminderKeys = b.reminders.filter { !it.isLikelyDuplicate }.map { it.localKey }.toSet()
+                                            selectedBudgetKeys = b.budgetPlans.filter { !it.isLikelyDuplicate }.map { it.localKey }.toSet()
+                                            selectedDebtKeys = b.debts.filter { !it.isLikelyDuplicate }.map { it.localKey }.toSet()
+                                            selectedTxKeys = b.transactions.filter { tx ->
+                                                val effAcc = tx.resolvedAccountId ?: fallbackAccountId
+                                                val transferOk = tx.type != "transfer" ||
+                                                    (tx.resolvedToAccountId != null && tx.resolvedToAccountId != effAcc)
+                                                !tx.isLikelyDuplicate && transferOk
+                                            }.map { it.localKey }.toSet()
+                                            activeTab = 2
+                                        }
+                                        is AiImportParseResult.Error -> {
+                                            generateErrorMessage = context.getString(
+                                                when (parseRes.errorType) {
+                                                    AiImportErrorType.EMPTY_INPUT -> R.string.ai_import_err_empty
+                                                    AiImportErrorType.PAYLOAD_TOO_LARGE -> R.string.ai_import_err_too_large
+                                                    AiImportErrorType.FULL_BACKUP_DETECTED -> R.string.ai_import_err_full_backup
+                                                    AiImportErrorType.INVALID_JSON -> R.string.ai_import_err_invalid_json
+                                                    AiImportErrorType.NO_VALID_ITEMS -> R.string.ai_import_err_no_valid_all
+                                                    AiImportErrorType.FILE_READ_ERROR -> R.string.ai_import_err_file_read
+                                                }
+                                            )
+                                            generateRawFallback = result.text
+                                        }
+                                    }
+                                }
+                                is GeminiGenerateResult.Failure -> {
+                                    generateErrorMessage = formatGeminiError(context, result.error)
+                                    val partial = (result.error as? GeminiApiError.MaxTokens)?.partialText
+                                    if (!partial.isNullOrBlank()) {
+                                        generateRawFallback = partial
+                                    }
+                                }
+                            }
+                        } catch (_: CancellationException) {
+                            // User cancelled cleanly; keep input text and image intact
+                        } finally {
+                            isGenerating = false
+                            activeGenerateJob = null
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         isParsing = true
         parseError = null
-        activeTab = 1
+        activeTab = 2
         scope.launch {
             val readResult = withContext(Dispatchers.IO) {
                 runCatching {
@@ -323,7 +590,14 @@ fun AiImportHubSheet(
         confirmValueChange = { target -> target != SheetValue.Hidden }
     )
 
-    BackHandler(enabled = !showDiscardDialog && inlinePicker == null) { attemptDismiss() }
+    BackHandler(
+        enabled = !showDiscardDialog &&
+            inlinePicker == null &&
+            !showSavePresetDialog &&
+            managingPreset == null &&
+            renamingPreset == null &&
+            deletingPreset == null
+    ) { attemptDismiss() }
 
     val resolveEffAccountId: (ParsedImportTransaction) -> Int? = { tx ->
         txAccountOverrides[tx.localKey] ?: tx.resolvedAccountId ?: fallbackAccountId
@@ -433,7 +707,7 @@ fun AiImportHubSheet(
                 }
             }
 
-            // 2-Tab Switcher
+            // 3-Tab Switcher: Generate | Prompt | Import
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -445,15 +719,21 @@ fun AiImportHubSheet(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 HubTabBtn(
-                    label = stringResource(R.string.ai_import_tab_prompt),
+                    label = stringResource(R.string.ai_import_tab_generate),
                     selected = activeTab == 0,
-                    onClick = { activeTab = 0 },
+                    onClick = { if (!isGenerating) activeTab = 0 },
+                    modifier = Modifier.weight(1f).testTag("ai_import_tab_generate")
+                )
+                HubTabBtn(
+                    label = stringResource(R.string.ai_import_tab_prompt),
+                    selected = activeTab == 1,
+                    onClick = { if (!isGenerating) activeTab = 1 },
                     modifier = Modifier.weight(1f).testTag("ai_import_tab_prompt")
                 )
                 HubTabBtn(
                     label = stringResource(R.string.ai_import_tab_import),
-                    selected = activeTab == 1,
-                    onClick = { activeTab = 1 },
+                    selected = activeTab == 2,
+                    onClick = { if (!isGenerating) activeTab = 2 },
                     modifier = Modifier.weight(1f).testTag("ai_import_tab_import")
                 )
             }
@@ -470,52 +750,110 @@ fun AiImportHubSheet(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (activeTab == 0) {
-                    // Module Selector Chip Row
-                    val modules = listOf(
-                        AiImportModule.ALL to R.string.ai_import_module_all,
-                        AiImportModule.CHECKLISTS to R.string.ai_import_module_checklists,
-                        AiImportModule.TRANSACTIONS to R.string.ai_import_module_transactions,
-                        AiImportModule.NOTES to R.string.ai_import_module_notes,
-                        AiImportModule.REMINDERS to R.string.ai_import_module_reminders,
-                        AiImportModule.BUDGETS to R.string.ai_import_module_budgets,
-                        AiImportModule.DEBTS to R.string.ai_import_module_debts
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        modules.forEach { (mod, labelRes) ->
-                            val isSel = selectedModule == mod
-                            Surface(
-                                onClick = { selectedModule = mod },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isSel) AiHubMint else AiHubCard,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .border(
-                                        1.dp,
-                                        if (isSel) AiHubMint else AiHubBorder,
-                                        RoundedCornerShape(10.dp)
-                                    )
-                                    .testTag("ai_import_chip_${mod.name.lowercase()}")
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(labelRes),
-                                        fontFamily = SoraFontFamily,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.5.sp,
-                                        color = if (isSel) AiHubMintDark else AiHubText
-                                    )
+                    // ==================== TAB 1: GENERATE (BUILT-IN GEMINI AI) ====================
+                    if (!geminiConfigured) {
+                        AiGenerateSetupCard(
+                            keyInvalidated = geminiKeyInvalidated,
+                            onOpenAiSettings = {
+                                activeGenerateJob?.cancel()
+                                activeGenerateJob = null
+                                onOpenAiSettings()
+                            },
+                            onUseOfflinePrompt = { activeTab = 1 }
+                        )
+                    } else {
+                        AiGenerateConfiguredContent(
+                            selectedModelId = geminiModelId,
+                            selectedModule = selectedModule,
+                            promptMode = promptMode,
+                            customInstructions = customInstructions,
+                            presets = presets,
+                            activePresetId = activePresetId,
+                            isActivePresetModified = isActivePresetModified,
+                            presetFeedbackRes = presetFeedbackRes,
+                            inputText = generateInputText,
+                            attachedImage = attachedImage,
+                            isEncodingImage = isEncodingImage,
+                            isGenerating = isGenerating,
+                            errorMessage = generateErrorMessage,
+                            rawOutputFallback = generateRawFallback,
+                            rawCopied = rawCopiedFeedback,
+                            onSelectModule = { selectedModule = it },
+                            onSelectPromptMode = { mode ->
+                                promptMode = mode
+                                promptPrefs.edit().putString(KEY_PROMPT_MODE, mode.name).apply()
+                            },
+                            onCustomInstructionsChange = { updated ->
+                                customInstructions = updated
+                                promptPrefs.edit()
+                                    .putString(customInstrPrefKey(selectedModule), updated)
+                                    .apply()
+                            },
+                            onSavePresetClick = { showSavePresetDialog = true },
+                            onUpdatePresetClick = {
+                                val target = activePreset ?: return@AiGenerateConfiguredContent
+                                when (presetStore.updatePreset(selectedModule, target.id, text = customInstructions)) {
+                                    is PresetSaveResult.Success -> {
+                                        presets = presetStore.loadPresets(selectedModule)
+                                        presetFeedbackRes = R.string.ai_preset_updated_hint
+                                    }
+                                    else -> Unit
                                 }
+                            },
+                            onSaveNewPresetClick = { showSavePresetDialog = true },
+                            onClearCustomInstructions = {
+                                customInstructions = ""
+                                activePresetId = null
+                                promptPrefs.edit()
+                                    .remove(customInstrPrefKey(selectedModule))
+                                    .apply()
+                                presetStore.setActivePresetId(selectedModule, null)
+                            },
+                            onSelectPreset = { preset ->
+                                customInstructions = preset.text
+                                activePresetId = preset.id
+                                promptPrefs.edit()
+                                    .putString(customInstrPrefKey(selectedModule), preset.text)
+                                    .apply()
+                                presetStore.setActivePresetId(selectedModule, preset.id)
+                            },
+                            onManagePreset = { managingPreset = it },
+                            onInputTextChange = {
+                                generateInputText = it
+                                generateErrorMessage = null
+                            },
+                            onPickGallery = {
+                                galleryPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onTakePhoto = launchCameraCapture,
+                            onRemoveImage = {
+                                attachedImage = null
+                                generateErrorMessage = null
+                            },
+                            onCopyRawOutput = {
+                                val raw = generateRawFallback ?: return@AiGenerateConfiguredContent
+                                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
+                                    ClipData.newPlainText("Gemini Raw Output", raw)
+                                )
+                                rawCopiedFeedback = true
+                            },
+                            onOpenRawInImport = {
+                                val raw = generateRawFallback ?: return@AiGenerateConfiguredContent
+                                pastedJson = raw
+                                attachedFileName = null
+                                activeTab = 2
+                                runParse(raw)
                             }
-                        }
+                        )
                     }
+                } else if (activeTab == 1) {
+                    // Module Selector Chip Row (reused)
+                    AiImportModuleChipRow(
+                        selectedModule = selectedModule,
+                        onSelectModule = { selectedModule = it }
+                    )
 
                     // Prompt Mode Segmented Toggle: Ready Prompt | Base Schema (Custom)
                     Row(
@@ -585,37 +923,47 @@ fun AiImportHubSheet(
                                 fontSize = 11.5.sp,
                                 color = AiHubMuted
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.ai_import_custom_instructions_label),
-                                    fontFamily = SoraFontFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    color = AiHubText
-                                )
-                                if (customInstructions.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = {
-                                            customInstructions = ""
-                                            promptPrefs.edit()
-                                                .remove(customInstrPrefKey(selectedModule))
-                                                .apply()
-                                        },
-                                        modifier = Modifier.testTag("ai_import_custom_instr_clear_btn")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = stringResource(R.string.ai_import_custom_instructions_clear_cd),
-                                            tint = AiHubMuted,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                            AiPromptPresetHeaderActions(
+                                canSave = customInstructions.isNotBlank(),
+                                canClear = customInstructions.isNotEmpty(),
+                                isActiveModified = isActivePresetModified,
+                                feedbackRes = presetFeedbackRes,
+                                onSaveClick = { showSavePresetDialog = true },
+                                onUpdateClick = {
+                                    val target = activePreset ?: return@AiPromptPresetHeaderActions
+                                    when (presetStore.updatePreset(selectedModule, target.id, text = customInstructions)) {
+                                        is PresetSaveResult.Success -> {
+                                            presets = presetStore.loadPresets(selectedModule)
+                                            presetFeedbackRes = R.string.ai_preset_updated_hint
+                                        }
+                                        else -> Unit
                                     }
+                                },
+                                onSaveNewClick = { showSavePresetDialog = true },
+                                onClearClick = {
+                                    customInstructions = ""
+                                    activePresetId = null
+                                    promptPrefs.edit()
+                                        .remove(customInstrPrefKey(selectedModule))
+                                        .apply()
+                                    presetStore.setActivePresetId(selectedModule, null)
                                 }
-                            }
+                            )
+                            AiPromptPresetChipRow(
+                                presets = presets,
+                                activePresetId = activePresetId,
+                                onSelectPreset = { preset ->
+                                    customInstructions = preset.text
+                                    activePresetId = preset.id
+                                    promptPrefs.edit()
+                                        .putString(customInstrPrefKey(selectedModule), preset.text)
+                                        .apply()
+                                    presetStore.setActivePresetId(selectedModule, preset.id)
+                                },
+                                onManagePreset = { preset ->
+                                    managingPreset = preset
+                                }
+                            )
                             OutlinedTextField(
                                 value = customInstructions,
                                 onValueChange = { updated ->
@@ -1222,7 +1570,78 @@ fun AiImportHubSheet(
             }
 
             // Sticky Footer
-            if (activeTab == 1 && parsedBatch != null) {
+            if (activeTab == 0 && geminiConfigured) {
+                val canGenerate = !isEncodingImage && (generateInputText.isNotBlank() || attachedImage != null)
+                HorizontalDivider(color = AiHubBorder)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isGenerating) {
+                        Surface(
+                            onClick = {
+                                activeGenerateJob?.cancel()
+                                activeGenerateJob = null
+                                isGenerating = false
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = AiHubCardElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .border(1.dp, AiHubCoral.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                .testTag("ai_gen_cancel_btn")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                Text(
+                                    text = stringResource(R.string.ai_import_cancel),
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = AiHubCoral
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            onClick = runGeminiGenerate,
+                            enabled = canGenerate,
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (canGenerate) AiHubMint else AiHubCardElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("ai_gen_submit_btn")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = if (canGenerate) AiHubMintDark else AiHubMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.ai_gen_cta),
+                                    fontFamily = SoraFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    color = if (canGenerate) AiHubMintDark else AiHubMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (activeTab == 2 && parsedBatch != null) {
                 HorizontalDivider(color = AiHubBorder)
                 Row(
                     modifier = Modifier
@@ -1455,10 +1874,88 @@ fun AiImportHubSheet(
             }
         )
     }
+
+    if (showSavePresetDialog) {
+        AiPromptPresetSaveDialog(
+            title = stringResource(R.string.ai_preset_save_dialog_title),
+            initialName = "",
+            onDismiss = { showSavePresetDialog = false },
+            onConfirm = { enteredName ->
+                when (val result = presetStore.saveNewPreset(selectedModule, enteredName, customInstructions)) {
+                    is PresetSaveResult.Success -> {
+                        presets = presetStore.loadPresets(selectedModule)
+                        activePresetId = result.preset.id
+                        showSavePresetDialog = false
+                        presetFeedbackRes = R.string.ai_preset_saved_hint
+                        null
+                    }
+                    PresetSaveResult.BlankName -> R.string.ai_preset_err_blank_name
+                    PresetSaveResult.BlankText -> R.string.ai_preset_err_blank_text
+                    PresetSaveResult.DuplicateName -> R.string.ai_preset_err_duplicate_name
+                    PresetSaveResult.LimitReached -> R.string.ai_preset_err_limit
+                    PresetSaveResult.NotFound -> R.string.ai_preset_err_blank_name
+                }
+            }
+        )
+    }
+
+    managingPreset?.let { preset ->
+        AiPromptPresetManageDialog(
+            preset = preset,
+            onDismiss = { managingPreset = null },
+            onRenameClick = {
+                managingPreset = null
+                renamingPreset = preset
+            },
+            onDeleteClick = {
+                managingPreset = null
+                deletingPreset = preset
+            }
+        )
+    }
+
+    renamingPreset?.let { preset ->
+        AiPromptPresetSaveDialog(
+            title = stringResource(R.string.ai_preset_rename_title),
+            initialName = preset.name,
+            onDismiss = { renamingPreset = null },
+            onConfirm = { enteredName ->
+                when (presetStore.updatePreset(selectedModule, preset.id, name = enteredName)) {
+                    is PresetSaveResult.Success -> {
+                        presets = presetStore.loadPresets(selectedModule)
+                        renamingPreset = null
+                        presetFeedbackRes = R.string.ai_preset_updated_hint
+                        null
+                    }
+                    PresetSaveResult.BlankName -> R.string.ai_preset_err_blank_name
+                    PresetSaveResult.BlankText -> R.string.ai_preset_err_blank_text
+                    PresetSaveResult.DuplicateName -> R.string.ai_preset_err_duplicate_name
+                    PresetSaveResult.LimitReached -> R.string.ai_preset_err_limit
+                    PresetSaveResult.NotFound -> {
+                        renamingPreset = null
+                        null
+                    }
+                }
+            }
+        )
+    }
+
+    deletingPreset?.let { preset ->
+        AiPromptPresetDeleteConfirmDialog(
+            preset = preset,
+            onDismiss = { deletingPreset = null },
+            onConfirmDelete = {
+                presetStore.deletePreset(selectedModule, preset.id)
+                presets = presetStore.loadPresets(selectedModule)
+                activePresetId = presetStore.loadActivePresetId(selectedModule)
+                deletingPreset = null
+            }
+        )
+    }
 }
 
 @Composable
-private fun HubTabBtn(
+internal fun HubTabBtn(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1492,7 +1989,6 @@ private fun errorMessageFor(type: AiImportErrorType): String = when (type) {
     AiImportErrorType.FILE_READ_ERROR -> stringResource(R.string.ai_import_err_file_read)
 }
 
-private const val AI_PROMPT_PREFS_NAME = "ai_import_prompt_prefs"
 private const val KEY_PROMPT_MODE = "prompt_mode"
 private fun customInstrPrefKey(module: AiImportModule): String = "custom_instr_${module.name}"
 

@@ -621,6 +621,10 @@ fun PocketManagerShell(
                 existingPeople = existingPeopleEntities,
                 initialModule = aiImportInitialModule ?: AiImportModule.ALL,
                 onDismiss = { aiImportOpen = false },
+                onOpenAiSettings = {
+                    aiImportOpen = false
+                    viewModel.openGeminiAiSettings()
+                },
                 onImportBatch = { payload ->
                     aiImportOpen = false
                     viewModel.importAiBatch(payload) { batchIds ->

@@ -877,4 +877,98 @@
     <string name="ai_import_custom_instructions_label">Custom instructions (optional)</string>
     <string name="ai_import_custom_instructions_ph">e.g., Put all kitchen items in one list, keep original names, group by store…</string>
     <string name="ai_import_custom_instructions_clear_cd">Clear custom instructions</string>
+
+    <!-- AI Import Hub Saved Custom Prompt Preset Chips -->
+    <string name="ai_preset_save_btn">Save</string>
+    <string name="ai_preset_save_new_btn">Save new</string>
+    <string name="ai_preset_update_btn">Update</string>
+    <string name="ai_preset_empty_hint">Save your rules as quick chips for 1-tap switching.</string>
+    <string name="ai_preset_save_dialog_title">Save Preset</string>
+    <string name="ai_preset_name_label">Preset name</string>
+    <string name="ai_preset_name_ph">e.g. Dinner Order</string>
+    <string name="ai_preset_err_blank_name">Enter a preset name.</string>
+    <string name="ai_preset_err_duplicate_name">A preset with that name already exists.</string>
+    <string name="ai_preset_err_limit">You can save up to %1$d presets per module.</string>
+    <string name="ai_preset_err_blank_text">Enter custom instructions before saving.</string>
+    <string name="ai_preset_manage_title">Manage \"%1$s\"</string>
+    <string name="ai_preset_rename_action">Rename</string>
+    <string name="ai_preset_rename_title">Rename Preset</string>
+    <string name="ai_preset_delete_action">Delete</string>
+    <string name="ai_preset_delete_confirm_title">Delete preset?</string>
+    <string name="ai_preset_delete_confirm_msg">Remove \"%1$s\" from saved presets? Your current text in the editor will stay intact.</string>
+    <string name="ai_preset_manage_cd">Manage selected preset</string>
+    <string name="ai_preset_updated_hint">Preset updated</string>
+    <string name="ai_preset_saved_hint">Preset saved</string>
+    <string name="ai_preset_char_count">%1$d/%2$d</string>
+
+    <!-- Built-In Gemini AI Integration (Settings & Import Hub Generate Tab) -->
+    <string name="gemini_settings_title">Gemini AI (Built-In Assistant)</string>
+    <string name="gemini_settings_sub">Bring your own encrypted API key, load live models, and generate import previews directly.</string>
+    <string name="gemini_badge_configured">Configured</string>
+    <string name="gemini_badge_not_configured">Not configured</string>
+    <string name="gemini_badge_reenter">Re-enter key</string>
+    <string name="gemini_status_saved_hint">Saved key: %1$s</string>
+    <string name="gemini_status_invalidated">Please re-enter API key</string>
+    <string name="gemini_api_key_label">Gemini API key</string>
+    <string name="gemini_api_key_ph">Paste your Gemini API key</string>
+    <string name="gemini_show_key_cd">Show API key</string>
+    <string name="gemini_hide_key_cd">Hide API key</string>
+    <string name="gemini_save_key_btn">Save Key</string>
+    <string name="gemini_key_saved_toast">API key encrypted and saved locally.</string>
+    <string name="gemini_key_save_err">Could not encrypt API key on this device.</string>
+    <string name="gemini_key_blank_err">Enter a valid API key first.</string>
+    <string name="gemini_remove_key_btn">Remove Key</string>
+    <string name="gemini_remove_key_title">Remove saved API key?</string>
+    <string name="gemini_remove_key_msg">This deletes the encrypted API key stored on this device. You can add it again anytime.</string>
+    <string name="gemini_key_removed_toast">API key removed.</string>
+    <string name="gemini_load_models_btn">Load All Models</string>
+    <string name="gemini_loading_models">Loading models…</string>
+    <string name="gemini_loaded_models_count">Loaded %1$d models</string>
+    <string name="gemini_no_models_found">No compatible models returned for this key.</string>
+    <string name="gemini_model_label">Model</string>
+    <string name="gemini_model_placeholder">Load models and select one</string>
+    <string name="gemini_model_hint_fetch">Tap Load All Models to fetch active models from Gemini.</string>
+    <string name="gemini_test_conn_btn">Test Connection</string>
+    <string name="gemini_testing_conn">Testing connection…</string>
+    <string name="gemini_test_connected_ms">Connected • %1$d ms</string>
+    <string name="gemini_privacy_note">Key is encrypted via Android Keystore and excluded from backups. Avoid uploading bank account or phone numbers to external Gemini API.</string>
+
+    <!-- Gemini API Errors -->
+    <string name="gemini_err_missing_key">API key is missing. Open AI Settings to save your key.</string>
+    <string name="gemini_err_missing_model">No model selected. Tap Load All Models in Settings and pick one.</string>
+    <string name="gemini_err_invalid_model">Selected model ID is invalid. Load models again in Settings.</string>
+    <string name="gemini_err_rate_limit">Rate limit reached (HTTP 429). Wait briefly or use the offline Prompt tab.</string>
+    <string name="gemini_err_network">Could not reach Gemini. Check Wi-Fi/Mobile Data, Private DNS/VPN, and internet access.</string>
+    <string name="gemini_err_timeout">Request timed out. Try again or use a smaller text/image.</string>
+    <string name="gemini_err_http">Server error (HTTP %1$d): %2$s</string>
+    <string name="gemini_err_http_generic">Server error (HTTP %1$d).</string>
+    <string name="gemini_err_http_404_hint">Server error (HTTP 404): %1$s Tap Load All Models in Settings and pick an active model.</string>
+    <string name="gemini_err_max_tokens">Response was cut off because it was too long. Try a smaller list or image.</string>
+    <string name="gemini_err_blocked">Gemini returned no usable output (%1$s).</string>
+    <string name="gemini_err_generic">%1$s</string>
+    <string name="gemini_img_err_unreadable">Could not read that image. Try another photo.</string>
+    <string name="gemini_img_err_too_large">Image is still too large after compression (max 2.5 MB).</string>
+    <string name="gemini_img_processing">Optimizing image…</string>
+    <string name="gemini_camera_unavailable">No camera app available on this device.</string>
+
+    <!-- AI Import Hub 3-Tab & Generate Tab -->
+    <string name="ai_import_tab_generate">Generate</string>
+    <string name="ai_gen_setup_title">Set up Built-In Gemini AI</string>
+    <string name="ai_gen_setup_body">Add your own Gemini API key and pick an active model in Settings to turn text or photos straight into import previews.</string>
+    <string name="ai_gen_open_settings_btn">Open AI Settings</string>
+    <string name="ai_gen_use_offline_btn">Use Offline Prompt</string>
+    <string name="ai_gen_style_ready">Ready</string>
+    <string name="ai_gen_style_custom">Custom Schema</string>
+    <string name="ai_gen_input_label">Input text</string>
+    <string name="ai_gen_input_ph">Paste WhatsApp messages, shopping lists, rough expenses, or use voice typing…</string>
+    <string name="ai_gen_gallery_btn">Gallery</string>
+    <string name="ai_gen_camera_btn">Camera</string>
+    <string name="ai_gen_image_meta">%1$d×%2$d • %3$d KB</string>
+    <string name="ai_gen_image_remove_cd">Remove attached image</string>
+    <string name="ai_gen_active_model_badge">Model: %1$s</string>
+    <string name="ai_gen_cta">Generate &amp; Preview</string>
+    <string name="ai_gen_sending">Sending to Gemini…</string>
+    <string name="ai_gen_copy_raw_btn">Copy Raw Output</string>
+    <string name="ai_gen_open_import_btn">Open in Import</string>
+    <string name="ai_gen_raw_copied_hint">Raw output copied</string>
 </resources>
