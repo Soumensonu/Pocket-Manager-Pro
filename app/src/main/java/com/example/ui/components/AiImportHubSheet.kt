@@ -153,6 +153,7 @@ fun AiImportHubSheet(
     existingDebts: List<DebtEntity> = emptyList(),
     existingPeople: List<PersonEntity> = emptyList(),
     initialModule: AiImportModule = AiImportModule.ALL,
+    initialImportJson: String? = null,
     onDismiss: () -> Unit,
     onOpenAiSettings: () -> Unit = {},
     onImportBatch: (SelectedAiImportPayload) -> Unit
@@ -338,6 +339,16 @@ fun AiImportHubSheet(
                     parseError = result
                 }
             }
+        }
+    }
+
+    LaunchedEffect(open, initialImportJson) {
+        if (open && !initialImportJson.isNullOrBlank()) {
+            activeTab = 2
+            pastedJson = initialImportJson
+            attachedFileName = null
+            parseError = null
+            runParse(initialImportJson)
         }
     }
 

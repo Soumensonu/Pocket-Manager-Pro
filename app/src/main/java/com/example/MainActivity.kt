@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -191,6 +192,9 @@ fun PocketManagerShell(
     var calculatorOpen by remember { mutableStateOf(false) }
     var aiImportOpen by remember { mutableStateOf(false) }
     var aiImportInitialModule by remember { mutableStateOf<AiImportModule?>(null) }
+    var aiImportInitialJson by remember { mutableStateOf<String?>(null) }
+    var assistantOpen by remember { mutableStateOf(false) }
+    val assistantMessages by viewModel.assistantMessages.collectAsStateWithLifecycle()
     val pendingDeleteTarget by viewModel.pendingDeleteTarget.collectAsStateWithLifecycle()
     val pendingUndoEvent by viewModel.pendingUndoEvent.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -274,7 +278,12 @@ fun PocketManagerShell(
                     onOpenAiImport = {
                         scope.launch { drawerState.close() }
                         aiImportInitialModule = null
+                        aiImportInitialJson = null
                         aiImportOpen = true
+                    },
+                    onOpenAssistant = {
+                        scope.launch { drawerState.close() }
+                        assistantOpen = true
                     },
                     onToggleTheme = {
                         val nextDark = state.settings.theme != "dark"
@@ -306,7 +315,11 @@ fun PocketManagerShell(
                             onOpenQuickAdd = { viewModel.openQuickAdd(QuickMode.EXPENSE) },
                             onOpenAiImport = {
                                 aiImportInitialModule = null
+                                aiImportInitialJson = null
                                 aiImportOpen = true
+                            },
+                            onOpenAssistant = {
+                                assistantOpen = true
                             },
                             onToggleTheme = {
                                 val nextDark = state.settings.theme != "dark"
@@ -386,7 +399,11 @@ fun PocketManagerShell(
                                         .widthIn(max = 1100.dp)
                                 ) {
                                     when (currentScreen) {
-                                        AppScreen.DASHBOARD -> DashboardScreen(state, viewModel)
+                                        AppScreen.DASHBOARD -> DashboardScreen(
+                                            state = state,
+                                            viewModel = viewModel,
+                                            onOpenAssistant = { assistantOpen = true }
+                                        )
                                         AppScreen.INSIGHTS -> InsightsScreen(state, viewModel)
                                         AppScreen.MEMBER_REPORT -> MemberExpenseReportScreen(state, viewModel)
                                         AppScreen.REPORTS -> ReportsScreen(state, viewModel)
@@ -620,13 +637,19 @@ fun PocketManagerShell(
                 existingDebts = existingDebtEntities,
                 existingPeople = existingPeopleEntities,
                 initialModule = aiImportInitialModule ?: AiImportModule.ALL,
-                onDismiss = { aiImportOpen = false },
+                initialImportJson = aiImportInitialJson,
+                onDismiss = {
+                    aiImportOpen = false
+                    aiImportInitialJson = null
+                },
                 onOpenAiSettings = {
                     aiImportOpen = false
+                    aiImportInitialJson = null
                     viewModel.openGeminiAiSettings()
                 },
                 onImportBatch = { payload ->
                     aiImportOpen = false
+                    aiImportInitialJson = null
                     viewModel.importAiBatch(payload) { batchIds ->
                         if (!batchIds.isEmpty) {
                             scope.launch {
@@ -666,6 +689,44 @@ fun PocketManagerShell(
                         }
                     }
                 }
+            )
+
+            PocketAssistantSheet(
+                open = assistantOpen,
+                state = state,
+                messages = assistantMessages,
+                onAppendMessage = { viewModel.appendAssistantMessage(it) },
+                onUpdateMessage = { id, transform -> viewModel.updateAssistantMessage(id, transform) },
+                onClearChat = { viewModel.clearAssistantChat() },
+                onSaveBatch = { payload, onComplete ->
+                    viewModel.importAiBatch(payload, onComplete)
+                },
+                onUndoBatch = { batchIds, onComplete ->
+                    viewModel.undoAiImportBatch(batchIds, onComplete)
+                },
+                onExecuteCommand = { command, accountOverrideId, onComplete ->
+                    viewModel.executeAssistantCommand(command, accountOverrideId, onComplete)
+                },
+                onUndoCommand = { undoData, onComplete ->
+                    viewModel.undoAssistantCommand(undoData, onComplete)
+                },
+                onReviewInImportHub = { rawJson ->
+                    assistantOpen = false
+                    aiImportInitialModule = AiImportModule.ALL
+                    aiImportInitialJson = rawJson
+                    aiImportOpen = true
+                },
+                onOpenImportHub = {
+                    assistantOpen = false
+                    aiImportInitialModule = null
+                    aiImportInitialJson = null
+                    aiImportOpen = true
+                },
+                onOpenAiSettings = {
+                    assistantOpen = false
+                    viewModel.openGeminiAiSettings()
+                },
+                onDismiss = { assistantOpen = false }
             )
         }
     }
@@ -1379,6 +1440,7 @@ private fun DrawerSidebarContent(
     onSelectScreen: (AppScreen) -> Unit,
     onOpenQuickAdd: () -> Unit,
     onOpenAiImport: () -> Unit,
+    onOpenAssistant: () -> Unit,
     onToggleTheme: () -> Unit
 ) {
     val groups = remember(state.featureFlags) {
@@ -1536,6 +1598,45 @@ private fun DrawerSidebarContent(
                             }
                         }
                     }
+                }
+            }
+
+            // Pocket AI Assistant drawer action
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("drawer_pocket_ai_assistant")
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF52E0A1).copy(alpha = 0.14f))
+                    .border(1.dp, Color(0xFF52E0A1).copy(alpha = 0.36f), RoundedCornerShape(12.dp))
+                    .clickable { onOpenAssistant() }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Forum,
+                    contentDescription = stringResource(R.string.assistant_drawer_title),
+                    tint = Color(0xFF52E0A1),
+                    modifier = Modifier.size(17.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.assistant_drawer_title),
+                        fontFamily = PlusJakartaFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = Color.White
+                    )
+                    Text(
+                        text = stringResource(R.string.assistant_drawer_hint),
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 10.sp,
+                        color = Color.White.copy(alpha = 0.55f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 

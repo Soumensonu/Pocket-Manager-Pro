@@ -252,6 +252,9 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _currentScreen = MutableStateFlow(AppScreen.DASHBOARD)
     val currentScreen: StateFlow<AppScreen> = _currentScreen.asStateFlow()
 
+    private val _assistantMessages = MutableStateFlow<List<com.example.domain.aiimport.AssistantChatMessage>>(emptyList())
+    val assistantMessages: StateFlow<List<com.example.domain.aiimport.AssistantChatMessage>> = _assistantMessages.asStateFlow()
+
     private val _activeSettingsSection = MutableStateFlow<SettingsSection?>(null)
     val activeSettingsSection: StateFlow<SettingsSection?> = _activeSettingsSection.asStateFlow()
 
@@ -1099,6 +1102,64 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         if (_currentScreen.value != AppScreen.SETTINGS) {
             _screenBackstack.value = (_screenBackstack.value + _currentScreen.value).takeLast(14)
             _currentScreen.value = AppScreen.SETTINGS
+        }
+    }
+
+    fun appendAssistantMessage(message: com.example.domain.aiimport.AssistantChatMessage) {
+        _assistantMessages.update { (it + message).takeLast(20) }
+    }
+
+    fun updateAssistantMessage(
+        messageId: String,
+        transform: (com.example.domain.aiimport.AssistantChatMessage) -> com.example.domain.aiimport.AssistantChatMessage
+    ) {
+        _assistantMessages.update { list ->
+            list.map { msg -> if (msg.id == messageId) transform(msg) else msg }
+        }
+    }
+
+    fun clearAssistantChat() {
+        _assistantMessages.value = emptyList()
+    }
+
+    fun executeAssistantCommand(
+        command: com.example.domain.aiimport.AssistantCommand,
+        accountOverrideId: Int?,
+        onComplete: (com.example.domain.aiimport.AssistantCommandOutcome) -> Unit
+    ) {
+        val workspaceName = _activeProfile.value.name
+        val currentState = uiState.value
+        viewModelScope.launch {
+            val outcome = PocketAssistantCommandDispatcher.execute(
+                app = getApplication(),
+                db = activeDatabaseInternal(),
+                workspaceName = workspaceName,
+                state = currentState,
+                command = command,
+                accountOverrideId = accountOverrideId,
+                onNavigate = { target -> navigateTo(target) },
+                onRecalculateDebt = { debtId -> recalculateDebtStatus(debtId) },
+                onRecalculateGoal = { goalId -> recalculateGoalStatus(goalId) }
+            )
+            onComplete(outcome)
+        }
+    }
+
+    fun undoAssistantCommand(
+        undoData: com.example.domain.aiimport.AssistantCommandUndo,
+        onComplete: (Boolean) -> Unit
+    ) {
+        val workspaceName = _activeProfile.value.name
+        viewModelScope.launch {
+            val ok = PocketAssistantCommandDispatcher.undo(
+                app = getApplication(),
+                db = activeDatabaseInternal(),
+                workspaceName = workspaceName,
+                undoData = undoData,
+                onRecalculateDebt = { debtId -> recalculateDebtStatus(debtId) },
+                onRecalculateGoal = { goalId -> recalculateGoalStatus(goalId) }
+            )
+            onComplete(ok)
         }
     }
 
@@ -4925,6 +4986,20 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             dao.updateReminder(snoozed)
             PocketNotificationManager.scheduleReminder(getApplication(), snoozed, workspaceName)
             showToast("Reminder snoozed for $minutes min")
+        }
+    }
+
+    fun reopenReminder(reminder: ReminderEntity) {
+        val workspaceName = _activeProfile.value.name
+        viewModelScope.launch {
+            val reopened = reminder.copy(
+                isDone = false,
+                completedAt = null,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.updateReminder(reopened)
+            PocketNotificationManager.scheduleReminder(getApplication(), reopened, workspaceName)
+            showToast(getApplication<Application>().getString(R.string.assistant_cmd_toast_reopened))
         }
     }
 

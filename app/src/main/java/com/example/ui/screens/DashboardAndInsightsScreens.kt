@@ -11,11 +11,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.TrendingDown
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -76,7 +79,8 @@ private fun resolveProfileIconVector(iconKey: String): ImageVector {
 @Composable
 fun DashboardScreen(
     state: AppUiState,
-    viewModel: PocketManagerViewModel
+    viewModel: PocketManagerViewModel,
+    onOpenAssistant: () -> Unit = {}
 ) {
     val c = PocketTheme.colors
     var profileMenuOpen by remember { mutableStateOf(false) }
@@ -322,6 +326,64 @@ fun DashboardScreen(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 11.5.sp,
                     color = c.ink800
+                )
+            }
+        }
+
+        // Sleek compact Pocket AI Assistant entry pill (zero FAB overlap)
+        Surface(
+            onClick = onOpenAssistant,
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFF0A221C),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .border(1.dp, Color(0xFF52E0A1).copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                .testTag("dashboard_ask_pocket_ai_pill")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF52E0A1).copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = stringResource(R.string.assistant_dashboard_pill),
+                        tint = Color(0xFF52E0A1),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.assistant_dashboard_pill),
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        color = Color(0xFFE9F7F1)
+                    )
+                    Text(
+                        text = stringResource(R.string.assistant_dashboard_pill_sub),
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 10.5.sp,
+                        color = Color(0xFF88B5A3),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = Color(0xFF52E0A1),
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

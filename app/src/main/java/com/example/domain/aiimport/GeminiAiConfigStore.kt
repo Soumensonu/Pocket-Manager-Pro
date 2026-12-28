@@ -52,6 +52,8 @@ class GeminiAiConfigStore(
         private const val KEY_INVALIDATED = "api_key_invalidated"
         private const val KEY_SELECTED_MODEL = "selected_model_id"
         private const val KEY_CACHED_MODELS = "cached_models_json"
+        private const val KEY_AUTO_SAVE_LOW_RISK = "assistant_auto_save_low_risk"
+        private const val KEY_SHARE_LIVE_AMOUNTS = "assistant_share_live_amounts"
 
         fun sanitizeModelId(raw: String): String =
             raw.trim().removePrefix("models/").trim()
@@ -194,6 +196,20 @@ class GeminiAiConfigStore(
 
     fun isReadyForGeneration(): Boolean =
         hasApiKey() && getSelectedModelId().isNotEmpty()
+
+    fun isAutoSaveLowRiskEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_SAVE_LOW_RISK, false)
+
+    fun setAutoSaveLowRiskEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_SAVE_LOW_RISK, enabled).apply()
+    }
+
+    fun isShareLiveAmountsEnabled(): Boolean =
+        prefs.getBoolean(KEY_SHARE_LIVE_AMOUNTS, true)
+
+    fun setShareLiveAmountsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SHARE_LIVE_AMOUNTS, enabled).apply()
+    }
 
     private fun markInvalidated() {
         prefs.edit()

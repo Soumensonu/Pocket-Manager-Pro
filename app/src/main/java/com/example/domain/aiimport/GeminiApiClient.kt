@@ -181,7 +181,53 @@ object GeminiApiClient {
                         promptText = promptText,
                         attachedImageBase64 = attachedImageBase64,
                         attachedMimeType = attachedMimeType,
-                        includeJsonMimeType = false
+                        includeJsonMimeType = false,
+                        temperature = 0.1
+                    )
+                }
+            }
+            firstResult
+        }
+    }
+
+    suspend fun generateAssistantReply(
+        apiKey: String,
+        modelId: String,
+        promptText: String,
+        attachedImageBase64: String? = null,
+        attachedMimeType: String = "image/jpeg"
+    ): GeminiGenerateResult {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return GeminiGenerateResult.Failure(GeminiApiError.MissingApiKey)
+        val cleanModelId = GeminiAiConfigStore.sanitizeModelId(modelId)
+        if (cleanModelId.isEmpty()) return GeminiGenerateResult.Failure(GeminiApiError.MissingModel)
+        if (!SAFE_MODEL_ID_REGEX.matches(cleanModelId)) {
+            return GeminiGenerateResult.Failure(GeminiApiError.InvalidModelId)
+        }
+
+        return withContext(Dispatchers.IO) {
+            val firstResult = runGenerateCall(
+                apiKey = cleanKey,
+                cleanModelId = cleanModelId,
+                promptText = promptText,
+                attachedImageBase64 = attachedImageBase64,
+                attachedMimeType = attachedMimeType,
+                includeJsonMimeType = true,
+                temperature = 0.2
+            )
+
+            // Retry once without responseMimeType if the selected model rejects JSON mode with HTTP 400
+            if (firstResult is GeminiGenerateResult.Failure) {
+                val err = firstResult.error
+                if (err is GeminiApiError.HttpError && err.code == 400 && isJsonModeUnsupportedError(err.serverMessage)) {
+                    return@withContext runGenerateCall(
+                        apiKey = cleanKey,
+                        cleanModelId = cleanModelId,
+                        promptText = promptText,
+                        attachedImageBase64 = attachedImageBase64,
+                        attachedMimeType = attachedMimeType,
+                        includeJsonMimeType = false,
+                        temperature = 0.2
                     )
                 }
             }
@@ -220,7 +266,8 @@ object GeminiApiClient {
         promptText: String,
         attachedImageBase64: String?,
         attachedMimeType: String,
-        includeJsonMimeType: Boolean
+        includeJsonMimeType: Boolean,
+        temperature: Double = 0.1
     ): GeminiGenerateResult {
         val urlStr = "$BASE_URL/models/$cleanModelId:generateContent"
         val parts = JSONArray().apply {
@@ -237,7 +284,7 @@ object GeminiApiClient {
             }
         }
         val genConfig = JSONObject().apply {
-            put("temperature", 0.1)
+            put("temperature", temperature)
             if (includeJsonMimeType) {
                 put("responseMimeType", "application/json")
             }
