@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -276,6 +277,10 @@ fun StatementImportSheet(
                         it.triageBucket == StatementTriageBucket.READY_RULE
                 }
                 activeBucketTab = if (readyCount > 0 && mergedRows.none { it.triageBucket == StatementTriageBucket.AI_SUGGESTED }) 2 else activeBucketTab
+            }
+            val parserWarn = res.warnings.firstOrNull()?.takeIf { it.isNotBlank() }
+            if (parserWarn != null && res.rows.isNotEmpty()) {
+                truncationWarning = listOfNotNull(truncationWarning, parserWarn).distinct().joinToString(" • ")
             }
         }
 
@@ -582,6 +587,7 @@ fun StatementImportSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(AiHubBg)
+                .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
                 .testTag("statement_import_sheet")

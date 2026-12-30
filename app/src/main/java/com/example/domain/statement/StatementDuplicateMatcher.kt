@@ -36,6 +36,9 @@ object StatementDuplicateMatcher {
     private val CARD_FEE_REGEX = Regex(
         """(?i)\b(annual\s+fee|joining\s+fee|renewal\s+fee|membership\s+fee|gst|igst|cgst|sgst|markup|forex\s+fee|convenience\s+fee|surcharge|processing\s+fee)\b"""
     )
+    private val BANK_FEE_REGEX = Regex(
+        """(?i)\b(avg\s+bal\s+chg\w*|debit\s+card\s+annual\s+ch\w*|chgs?\s+incl\s+gst|annual\s+chrgs?|bank\s+charge|sms\s+chg\w*|folio\s+chg\w*)\b"""
+    )
     private val CARD_BILL_PAYMENT_CR_REGEX = Regex(
         """(?i)\b(payment\s+received|billdesk|cred\b|neft|imps|autopay|auto\s*pay|bbps|thank\s+you\s+for\s+(?:your\s+)?payment|payment\s+credit)\b"""
     )
@@ -211,6 +214,13 @@ object StatementDuplicateMatcher {
                     feeKind = "card_bill_payment",
                     triageBucket = StatementTriageBucket.NEEDS_REVIEW,
                     confidence = "medium"
+                )
+                dir == "DR" && BANK_FEE_REGEX.containsMatchIn(text) -> row.copy(
+                    inferredKind = StatementRowKind.FEE_OR_INTEREST,
+                    txType = "expense",
+                    feeKind = "card_fee",
+                    triageBucket = StatementTriageBucket.NEEDS_REVIEW,
+                    confidence = "high"
                 )
                 dir == "CR" && REFUND_REGEX.containsMatchIn(text) -> row.copy(
                     inferredKind = StatementRowKind.REFUND,
