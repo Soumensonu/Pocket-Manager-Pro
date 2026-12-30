@@ -27,12 +27,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
 import com.example.domain.AccountBalance
 import com.example.domain.CustomDropdownKeys
 import com.example.domain.FormatUtils
@@ -1544,7 +1546,8 @@ private fun AccountTransactionHistoryDialog(
 fun TransactionsScreen(
     state: AppUiState,
     viewModel: PocketManagerViewModel,
-    onOpenAiImport: () -> Unit = {}
+    onOpenAiImport: () -> Unit = {},
+    onOpenStatementImport: () -> Unit = {}
 ) {
     val c = PocketTheme.colors
     var typeFilter by remember { mutableStateOf("all") }
@@ -1659,8 +1662,38 @@ fun TransactionsScreen(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            Surface(
+                onClick = onOpenStatementImport,
+                shape = RoundedCornerShape(12.dp),
+                color = c.brand500.copy(alpha = 0.08f),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .border(1.dp, c.brand500.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                    .testTag("transactions_statement_import_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ReceiptLong,
+                        contentDescription = null,
+                        tint = c.brand600,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.statement_entry_short),
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = c.brand600
+                    )
+                }
+            }
             CompactAiImportButton(
                 onClick = onOpenAiImport,
                 testTag = "transactions_ai_import_button"

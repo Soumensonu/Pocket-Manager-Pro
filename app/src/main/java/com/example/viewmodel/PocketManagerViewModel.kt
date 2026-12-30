@@ -258,6 +258,23 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _activeSettingsSection = MutableStateFlow<SettingsSection?>(null)
     val activeSettingsSection: StateFlow<SettingsSection?> = _activeSettingsSection.asStateFlow()
 
+    data class MerchantRuleLearningSuggestion(
+        val merchantKey: String,
+        val displayMerchant: String,
+        val txType: String,
+        val categoryId: Int?,
+        val toAccountId: Int?,
+        val feeKind: String?,
+        val markRefund: Boolean
+    )
+
+    private val _pendingMerchantRuleSuggestion = MutableStateFlow<MerchantRuleLearningSuggestion?>(null)
+    val pendingMerchantRuleSuggestion: StateFlow<MerchantRuleLearningSuggestion?> = _pendingMerchantRuleSuggestion.asStateFlow()
+
+    fun consumeMerchantRuleSuggestion() {
+        _pendingMerchantRuleSuggestion.value = null
+    }
+
     private val _bottomDockScreens = MutableStateFlow(loadSavedDockScreens())
     val bottomDockScreens: StateFlow<List<AppScreen>> = _bottomDockScreens.asStateFlow()
 
@@ -2142,6 +2159,46 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             )
             refreshSelectedDetailTxNoteLink(txId, effectiveNoteId)
             showToast("Transaction updated")
+
+            // Category Learning Loop: prompt only after real single-transaction edit saves cleanly
+            val changedKeyField = existing.type != type ||
+                existing.categoryId != (if (type == "transfer") null else categoryId) ||
+                existing.toAccountId != (if (type == "transfer") toAccountId else null) ||
+                existing.party != cleanParty
+            if (changedKeyField) {
+                val sourceLabel = cleanParty?.takeIf { it.isNotBlank() } ?: cleanNote?.takeIf { it.isNotBlank() }
+                if (sourceLabel != null) {
+                    val cleaned = com.example.domain.statement.StatementNarrationCleaner.clean(sourceLabel)
+                    val mKey = cleaned.merchantKey.trim().lowercase()
+                    val genericKeys = setOf(
+                        "cash", "misc", "other", "others", "unknown",
+                        "transaction", "expense", "income", "transfer", "payment", "refund", "test"
+                    )
+                    if (mKey.length >= 3 && mKey !in genericKeys) {
+                        val effTo = if (type == "transfer") toAccountId else null
+                        val effCat = if (type == "transfer") null else categoryId
+                        val store = com.example.domain.statement.MerchantRulesStore(getApplication<Application>())
+                        val existingRule = store.findMatchingRule(mKey, cleaned.scrubbedNarration)
+                        val alreadyMatchesExact = existingRule != null &&
+                            existingRule.txType == type &&
+                            existingRule.categoryId == effCat &&
+                            existingRule.toAccountId == effTo &&
+                            existingRule.feeKind == existing.feeKind
+                        if (!alreadyMatchesExact) {
+                            _pendingMerchantRuleSuggestion.value = MerchantRuleLearningSuggestion(
+                                merchantKey = mKey,
+                                displayMerchant = cleaned.displayMerchant.ifBlank { sourceLabel.take(36) },
+                                txType = type,
+                                categoryId = effCat,
+                                toAccountId = effTo,
+                                feeKind = existing.feeKind,
+                                markRefund = type == "income" && cleanNote?.startsWith("[Refund]", ignoreCase = true) == true
+                            )
+                        }
+                    }
+                }
+            }
+
             onSuccess()
         }
     }
@@ -3351,6 +3408,120 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             }
             batchIds.reminderIds.forEach { id ->
                 PocketNotificationManager.cancelReminder(getApplication(), id, workspaceName)
+            }
+            showToast(getApplication<Application>().getString(R.string.ai_import_undone_toast))
+            onComplete()
+        }
+    }
+
+    fun importStatementBatch(
+        rows: List<com.example.domain.statement.StatementDraftRow>,
+        optionalDueReminder: Pair<String, String>? = null, // title to remindAt (YYYY-MM-DDTHH:mm)
+        onComplete: (com.example.domain.statement.ImportedStatementBatchIds) -> Unit = {}
+    ) {
+        val toInsert = rows.filter {
+            it.selected && it.inferredKind != com.example.domain.statement.StatementRowKind.NON_TRANSACTION_SUMMARY
+        }
+        if (toInsert.isEmpty() && optionalDueReminder == null) {
+            onComplete(com.example.domain.statement.ImportedStatementBatchIds())
+            return
+        }
+        val workspaceName = _activeProfile.value.name
+        viewModelScope.launch {
+            val db = activeDatabaseInternal()
+            val targetDao = db.pocketDao()
+            val transactionIds = mutableListOf<Int>()
+            val reminderIds = mutableListOf<Int>()
+            var scheduledReminder: ReminderEntity? = null
+            val validAccountIds = targetDao.getAccountsList().map { it.id }.toSet()
+            val now = System.currentTimeMillis()
+
+            db.withTransaction {
+                toInsert.forEach { row ->
+                    if (row.amountPaise <= 0L) return@forEach
+                    if (row.sourceAccountId !in validAccountIds) return@forEach
+                    val isTransfer = row.txType == "transfer"
+                    val destId = if (isTransfer) row.toAccountId else null
+                    if (isTransfer && (destId == null || destId == row.sourceAccountId || destId !in validAccountIds)) {
+                        return@forEach
+                    }
+                    val newTxId = targetDao.insertTransaction(
+                        TransactionEntity(
+                            id = 0,
+                            type = row.txType,
+                            amount = FinanceEngine.fromPaise(row.amountPaise),
+                            accountId = row.sourceAccountId,
+                            toAccountId = destId,
+                            categoryId = if (isTransfer) null else row.categoryId,
+                            party = row.displayMerchant.trim().ifBlank { null },
+                            note = row.note.trim().ifBlank { null },
+                            date = row.date,
+                            createdAt = now,
+                            feeKind = row.feeKind,
+                            budgetPlanKey = null
+                        )
+                    ).toInt()
+                    transactionIds.add(newTxId)
+                }
+
+                if (optionalDueReminder != null) {
+                    val (title, remindAt) = optionalDueReminder
+                    if (title.isNotBlank() && remindAt.isNotBlank()) {
+                        val draft = ReminderEntity(
+                            title = capFirst(title.trim()),
+                            remindAt = remindAt.trim(),
+                            recurrence = "none",
+                            intervalCount = 1,
+                            advanceMinutes = 0,
+                            updatedAt = now
+                        )
+                        val newRemId = targetDao.insertReminder(draft).toInt()
+                        reminderIds.add(newRemId)
+                        scheduledReminder = draft.copy(id = newRemId)
+                    }
+                }
+            }
+
+            if (transactionIds.isNotEmpty()) {
+                PocketWidgetUpdater.refreshAllWidgets(getApplication())
+            }
+            scheduledReminder?.let { reminder ->
+                PocketNotificationManager.scheduleReminder(getApplication(), reminder, workspaceName)
+            }
+            onComplete(
+                com.example.domain.statement.ImportedStatementBatchIds(
+                    transactionIds = transactionIds,
+                    reminderIds = reminderIds
+                )
+            )
+        }
+    }
+
+    fun undoStatementImportBatch(
+        ids: com.example.domain.statement.ImportedStatementBatchIds,
+        onComplete: () -> Unit = {}
+    ) {
+        if (ids.isEmpty) {
+            onComplete()
+            return
+        }
+        val workspaceName = _activeProfile.value.name
+        viewModelScope.launch {
+            val db = activeDatabaseInternal()
+            val targetDao = db.pocketDao()
+            db.withTransaction {
+                ids.transactionIds.forEach { txId ->
+                    targetDao.deleteTransaction(txId)
+                }
+                ids.reminderIds.forEach { remId ->
+                    targetDao.deleteReminder(remId)
+                }
+            }
+            if (ids.transactionIds.isNotEmpty()) {
+                PocketWidgetUpdater.refreshAllWidgets(getApplication())
+            }
+            ids.reminderIds.forEach { remId ->
+                PocketNotificationManager.cancelReminder(getApplication(), remId, workspaceName)
             }
             showToast(getApplication<Application>().getString(R.string.ai_import_undone_toast))
             onComplete()

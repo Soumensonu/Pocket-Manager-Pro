@@ -397,6 +397,9 @@ fun SettingsScreen(
     val driveSyncStatus by viewModel.driveSyncStatus.collectAsState()
     val pendingDriveRestoreFile by viewModel.pendingDriveRestoreFile.collectAsState()
     val hasBiometricHw = remember { com.example.data.UserAuthManager.isBiometricHardwareAvailable(context) }
+    val merchantRulesStore = remember(context) { com.example.domain.statement.MerchantRulesStore(context) }
+    var merchantRulesOpen by remember { mutableStateOf(false) }
+    var merchantRuleCount by remember(merchantRulesOpen) { mutableStateOf(merchantRulesStore.loadRules().size) }
 
     var name by remember(st.profileName, auth.userName) {
         mutableStateOf(auth.userName.ifBlank { st.profileName })
@@ -854,6 +857,23 @@ fun SettingsScreen(
                 },
                 testTag = "settings_hub_gemini_ai",
                 onClick = { viewModel.openGeminiAiSettings() }
+            )
+
+            SettingsHubNavCard(
+                title = stringResource(R.string.merchant_rules_title),
+                sub = stringResource(R.string.merchant_rules_sub),
+                iconVector = Icons.Default.Rule,
+                badgeText = if (merchantRuleCount == 1) {
+                    stringResource(R.string.merchant_rules_badge_one)
+                } else {
+                    stringResource(R.string.merchant_rules_badge_many, merchantRuleCount)
+                },
+                badgeTone = if (merchantRuleCount > 0) BadgeTone.GOOD else BadgeTone.NEUTRAL,
+                testTag = "settings_hub_merchant_rules",
+                onClick = {
+                    merchantRuleCount = merchantRulesStore.loadRules().size
+                    merchantRulesOpen = true
+                }
             )
 
             SettingsHubNavCard(
@@ -3837,6 +3857,20 @@ fun SettingsScreen(
             }
         }
     }
+
+    val activeAccountEntitiesForRules = remember(state.accounts) {
+        state.accounts.map { it.entity }.filter { !it.isArchived }
+    }
+    com.example.ui.components.MerchantRulesSheet(
+        open = merchantRulesOpen,
+        categories = state.allCategoriesFlat,
+        activeAccounts = activeAccountEntitiesForRules,
+        onRulesChanged = { merchantRuleCount = it },
+        onDismiss = {
+            merchantRulesOpen = false
+            merchantRuleCount = merchantRulesStore.loadRules().size
+        }
+    )
 }
 
 @Composable

@@ -235,6 +235,69 @@ object GeminiApiClient {
         }
     }
 
+    suspend fun generateStatementJson(
+        apiKey: String,
+        modelId: String,
+        promptText: String,
+        attachedImages: List<Pair<String, String>> = emptyList(), // (base64, mimeType)
+        fallbackModelId: String? = null
+    ): GeminiGenerateResult {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return GeminiGenerateResult.Failure(GeminiApiError.MissingApiKey)
+        val cleanModelId = GeminiAiConfigStore.sanitizeModelId(modelId)
+        if (cleanModelId.isEmpty()) return GeminiGenerateResult.Failure(GeminiApiError.MissingModel)
+        if (!SAFE_MODEL_ID_REGEX.matches(cleanModelId)) {
+            return GeminiGenerateResult.Failure(GeminiApiError.InvalidModelId)
+        }
+
+        val firstImg = attachedImages.firstOrNull()
+        val extraImgs = if (attachedImages.size > 1) attachedImages.drop(1) else emptyList()
+
+        return withContext(Dispatchers.IO) {
+            suspend fun callModel(targetModel: String): GeminiGenerateResult {
+                val res = runGenerateCall(
+                    apiKey = cleanKey,
+                    cleanModelId = targetModel,
+                    promptText = promptText,
+                    attachedImageBase64 = firstImg?.first,
+                    attachedMimeType = firstImg?.second ?: "image/jpeg",
+                    additionalImages = extraImgs,
+                    includeJsonMimeType = true,
+                    temperature = 0.1
+                )
+                if (res is GeminiGenerateResult.Failure) {
+                    val err = res.error
+                    if (err is GeminiApiError.HttpError && err.code == 400 && isJsonModeUnsupportedError(err.serverMessage)) {
+                        return runGenerateCall(
+                            apiKey = cleanKey,
+                            cleanModelId = targetModel,
+                            promptText = promptText,
+                            attachedImageBase64 = firstImg?.first,
+                            attachedMimeType = firstImg?.second ?: "image/jpeg",
+                            additionalImages = extraImgs,
+                            includeJsonMimeType = false,
+                            temperature = 0.1
+                        )
+                    }
+                }
+                return res
+            }
+
+            val firstResult = callModel(cleanModelId)
+            val cleanFallback = fallbackModelId?.let(GeminiAiConfigStore::sanitizeModelId).orEmpty()
+            if (firstResult is GeminiGenerateResult.Failure &&
+                firstResult.error is GeminiApiError.HttpError &&
+                firstResult.error.code == 503 &&
+                cleanFallback.isNotEmpty() &&
+                cleanFallback != cleanModelId &&
+                SAFE_MODEL_ID_REGEX.matches(cleanFallback)
+            ) {
+                return@withContext callModel(cleanFallback)
+            }
+            firstResult
+        }
+    }
+
     suspend fun testConnection(
         apiKey: String,
         modelId: String
@@ -267,7 +330,8 @@ object GeminiApiClient {
         attachedImageBase64: String?,
         attachedMimeType: String,
         includeJsonMimeType: Boolean,
-        temperature: Double = 0.1
+        temperature: Double = 0.1,
+        additionalImages: List<Pair<String, String>> = emptyList()
     ): GeminiGenerateResult {
         val urlStr = "$BASE_URL/models/$cleanModelId:generateContent"
         val parts = JSONArray().apply {
@@ -281,6 +345,18 @@ object GeminiApiClient {
                             .put("data", attachedImageBase64)
                     )
                 )
+            }
+            additionalImages.forEach { (b64, mime) ->
+                if (b64.isNotBlank()) {
+                    put(
+                        JSONObject().put(
+                            "inline_data",
+                            JSONObject()
+                                .put("mime_type", mime.ifBlank { "image/jpeg" })
+                                .put("data", b64)
+                        )
+                    )
+                }
             }
         }
         val genConfig = JSONObject().apply {

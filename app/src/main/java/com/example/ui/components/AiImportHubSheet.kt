@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -156,6 +157,7 @@ fun AiImportHubSheet(
     initialImportJson: String? = null,
     onDismiss: () -> Unit,
     onOpenAiSettings: () -> Unit = {},
+    onOpenStatementImport: () -> Unit = {},
     onImportBatch: (SelectedAiImportPayload) -> Unit
 ) {
     if (!open) return
@@ -715,6 +717,58 @@ fun AiImportHubSheet(
                 }
                 IconButton(onClick = attemptDismiss, modifier = Modifier.testTag("ai_import_close_btn")) {
                     Icon(Icons.Rounded.Close, stringResource(R.string.ai_import_close_cd), tint = AiHubMuted)
+                }
+            }
+
+            // Clean Statement (PDF / CSV) entry banner above the 3 narrow tabs
+            Surface(
+                onClick = {
+                    activeGenerateJob?.cancel()
+                    activeGenerateJob = null
+                    onOpenStatementImport()
+                },
+                shape = RoundedCornerShape(12.dp),
+                color = AiHubCardElevated,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .heightIn(min = 48.dp)
+                    .border(1.dp, AiHubCyan.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    .testTag("ai_import_open_statement_btn")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(AiHubCyan.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.ReceiptLong, contentDescription = null, tint = AiHubCyan, modifier = Modifier.size(17.dp))
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.statement_entry_title),
+                            fontFamily = SoraFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                            color = AiHubText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = stringResource(R.string.statement_entry_sub),
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 10.5.sp,
+                            color = AiHubMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 

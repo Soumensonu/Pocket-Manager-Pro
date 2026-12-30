@@ -193,10 +193,13 @@ fun PocketManagerShell(
     var aiImportOpen by remember { mutableStateOf(false) }
     var aiImportInitialModule by remember { mutableStateOf<AiImportModule?>(null) }
     var aiImportInitialJson by remember { mutableStateOf<String?>(null) }
+    var statementImportOpen by remember { mutableStateOf(false) }
     var assistantOpen by remember { mutableStateOf(false) }
     val assistantMessages by viewModel.assistantMessages.collectAsStateWithLifecycle()
     val pendingDeleteTarget by viewModel.pendingDeleteTarget.collectAsStateWithLifecycle()
     val pendingUndoEvent by viewModel.pendingUndoEvent.collectAsStateWithLifecycle()
+    val pendingRuleSuggestion by viewModel.pendingMerchantRuleSuggestion.collectAsStateWithLifecycle()
+    var activeRuleLearnDialog by remember { mutableStateOf<PocketManagerViewModel.MerchantRuleLearningSuggestion?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val otaState by GitHubUpdateManager.state.collectAsStateWithLifecycle()
     val newerCloudBackupAlert by viewModel.newerCloudBackupAlert.collectAsStateWithLifecycle()
@@ -208,6 +211,90 @@ fun PocketManagerShell(
         onUndo = { viewModel.undoLastDelete(it) },
         onConsumed = { viewModel.consumeUndoEvent(it) }
     )
+
+    LaunchedEffect(pendingRuleSuggestion) {
+        val suggestion = pendingRuleSuggestion ?: return@LaunchedEffect
+        val res = snackbarHostState.showSnackbar(
+            message = context.getString(R.string.rule_learn_snackbar, suggestion.displayMerchant),
+            actionLabel = context.getString(R.string.rule_learn_action),
+            duration = SnackbarDuration.Long
+        )
+        viewModel.consumeMerchantRuleSuggestion()
+        if (res == SnackbarResult.ActionPerformed) {
+            activeRuleLearnDialog = suggestion
+        }
+    }
+
+    activeRuleLearnDialog?.let { suggestion ->
+        AlertDialog(
+            onDismissRequest = { activeRuleLearnDialog = null },
+            containerColor = AiHubCard,
+            title = {
+                Text(
+                    text = stringResource(R.string.rule_learn_dialog_title),
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    color = AiHubText
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.rule_learn_dialog_body, suggestion.displayMerchant),
+                    fontFamily = PlusJakartaFontFamily,
+                    color = AiHubMuted
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            com.example.domain.statement.MerchantRulesStore(context).upsertRule(
+                                com.example.domain.statement.MerchantRule(
+                                    pattern = suggestion.merchantKey,
+                                    displayName = suggestion.displayMerchant,
+                                    mode = com.example.domain.statement.MerchantRuleMode.ALWAYS_ASK,
+                                    txType = suggestion.txType,
+                                    categoryId = suggestion.categoryId,
+                                    toAccountId = suggestion.toAccountId,
+                                    feeKind = suggestion.feeKind,
+                                    markRefund = suggestion.markRefund
+                                )
+                            )
+                            viewModel.showToast(context.getString(R.string.merchant_rules_saved_toast, suggestion.displayMerchant))
+                            activeRuleLearnDialog = null
+                        }
+                    ) {
+                        Text(stringResource(R.string.rule_learn_ask_btn), color = AiHubAmber, fontFamily = SoraFontFamily, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(
+                        onClick = {
+                            com.example.domain.statement.MerchantRulesStore(context).upsertRule(
+                                com.example.domain.statement.MerchantRule(
+                                    pattern = suggestion.merchantKey,
+                                    displayName = suggestion.displayMerchant,
+                                    mode = com.example.domain.statement.MerchantRuleMode.AUTO,
+                                    txType = suggestion.txType,
+                                    categoryId = suggestion.categoryId,
+                                    toAccountId = suggestion.toAccountId,
+                                    feeKind = suggestion.feeKind,
+                                    markRefund = suggestion.markRefund
+                                )
+                            )
+                            viewModel.showToast(context.getString(R.string.merchant_rules_saved_toast, suggestion.displayMerchant))
+                            activeRuleLearnDialog = null
+                        }
+                    ) {
+                        Text(stringResource(R.string.rule_learn_auto_btn), color = AiHubMint, fontFamily = SoraFontFamily, fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { activeRuleLearnDialog = null }) {
+                    Text(stringResource(R.string.rule_learn_once_btn), color = AiHubMuted)
+                }
+            }
+        )
+    }
 
     val cloudAlertDriveAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -414,6 +501,9 @@ fun PocketManagerShell(
                                             onOpenAiImport = {
                                                 aiImportInitialModule = AiImportModule.TRANSACTIONS
                                                 aiImportOpen = true
+                                            },
+                                            onOpenStatementImport = {
+                                                statementImportOpen = true
                                             }
                                         )
                                         AppScreen.PEOPLE -> PeopleScreen(state, viewModel)
@@ -647,6 +737,11 @@ fun PocketManagerShell(
                     aiImportInitialJson = null
                     viewModel.openGeminiAiSettings()
                 },
+                onOpenStatementImport = {
+                    aiImportOpen = false
+                    aiImportInitialJson = null
+                    statementImportOpen = true
+                },
                 onImportBatch = { payload ->
                     aiImportOpen = false
                     aiImportInitialJson = null
@@ -684,6 +779,38 @@ fun PocketManagerShell(
                                 )
                                 if (res == SnackbarResult.ActionPerformed) {
                                     viewModel.undoAiImportBatch(batchIds)
+                                }
+                            }
+                        }
+                    }
+                }
+            )
+
+            StatementImportSheet(
+                open = statementImportOpen,
+                activeAccounts = activeAccEntities,
+                categories = state.allCategoriesFlat,
+                existingTransactions = existingTxEntities,
+                onDismiss = { statementImportOpen = false },
+                onOpenAiSettings = {
+                    statementImportOpen = false
+                    viewModel.openGeminiAiSettings()
+                },
+                onImportStatement = { rows, optionalDueReminder ->
+                    statementImportOpen = false
+                    viewModel.importStatementBatch(rows, optionalDueReminder) { batchIds ->
+                        if (!batchIds.isEmpty) {
+                            scope.launch {
+                                val res = snackbarHostState.showSnackbar(
+                                    message = context.getString(
+                                        R.string.statement_imported_snackbar,
+                                        batchIds.transactionIds.size
+                                    ),
+                                    actionLabel = context.getString(R.string.ai_import_undo_action),
+                                    duration = SnackbarDuration.Long
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    viewModel.undoStatementImportBatch(batchIds)
                                 }
                             }
                         }

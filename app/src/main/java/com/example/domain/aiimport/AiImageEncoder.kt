@@ -123,6 +123,53 @@ object AiImageEncoder {
         }
     }
 
+    /**
+     * Scales and JPEG-compresses an in-memory Bitmap (e.g. a PdfRenderer page)
+     * off the main thread using the exact same size/quality caps as [encodeUri].
+     */
+    suspend fun encodeBitmap(source: Bitmap, recycleSource: Boolean = true): AiImageEncodeResult =
+        withContext(Dispatchers.IO) {
+            try {
+                if (source.isRecycled || source.width <= 0 || source.height <= 0) {
+                    return@withContext AiImageEncodeResult.Unreadable
+                }
+                val scaled = scaleDownIfNeeded(source, MAX_DIMENSION_PX)
+                if (recycleSource && scaled !== source) {
+                    source.recycle()
+                }
+                var jpegBytes = compressJpeg(scaled, INITIAL_JPEG_QUALITY)
+                if (jpegBytes.size > SOFT_MAX_BYTES) {
+                    jpegBytes = compressJpeg(scaled, FALLBACK_JPEG_QUALITY)
+                }
+                if (jpegBytes.size > HARD_MAX_BYTES) {
+                    if (recycleSource || scaled !== source) scaled.recycle()
+                    return@withContext AiImageEncodeResult.TooLarge
+                }
+                val finalWidth = scaled.width
+                val finalHeight = scaled.height
+                val thumbnail = createThumbnailCopy(scaled, THUMB_MAX_PX)
+                if (recycleSource || scaled !== source) {
+                    scaled.recycle()
+                }
+                val base64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+                val sizeKb = ((jpegBytes.size + 1023) / 1024).coerceAtLeast(1)
+                AiImageEncodeResult.Success(
+                    EncodedAiImage(
+                        base64 = base64,
+                        mimeType = "image/jpeg",
+                        thumbnail = thumbnail,
+                        width = finalWidth,
+                        height = finalHeight,
+                        sizeKb = sizeKb
+                    )
+                )
+            } catch (_: OutOfMemoryError) {
+                AiImageEncodeResult.TooLarge
+            } catch (_: Exception) {
+                AiImageEncodeResult.Unreadable
+            }
+        }
+
     fun createCameraCaptureFile(context: Context): File {
         val dir = File(context.cacheDir, CAMERA_CACHE_DIR).apply { mkdirs() }
         return File(dir, "capture_${System.currentTimeMillis()}.jpg")
