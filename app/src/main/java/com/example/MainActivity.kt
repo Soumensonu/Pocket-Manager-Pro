@@ -122,10 +122,13 @@ class MainActivity : ComponentActivity() {
         val action = launchIntent?.getStringExtra(WidgetContract.EXTRA_WIDGET_ACTION)
         val detectedSmsId = launchIntent?.getIntExtra(WidgetContract.EXTRA_SMS_DETECTED_ID, -1)
             ?.takeIf { it > 0 }
+        val checklistId = launchIntent?.getIntExtra(WidgetContract.EXTRA_CHECKLIST_ID, -1)
+            ?.takeIf { it > 0 }
         if (!action.isNullOrBlank()) {
             launchIntent.removeExtra(WidgetContract.EXTRA_WIDGET_ACTION)
             launchIntent.removeExtra(WidgetContract.EXTRA_SMS_DETECTED_ID)
-            viewModel.handleWidgetAction(action, detectedSmsId)
+            launchIntent.removeExtra(WidgetContract.EXTRA_CHECKLIST_ID)
+            viewModel.handleWidgetAction(action, detectedSmsId, checklistId)
         }
     }
 

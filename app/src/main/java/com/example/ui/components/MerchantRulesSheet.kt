@@ -725,13 +725,26 @@ private fun MerchantRuleEditorDialog(
     var markRefund by remember { mutableStateOf(initialRule.markRefund) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var picker by remember { mutableStateOf<RuleEditorPickerTarget?>(null) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+
+    val isDirty = pattern != initialRule.pattern ||
+        displayName != initialRule.displayName ||
+        mode != initialRule.mode ||
+        txType != initialRule.txType ||
+        categoryId != initialRule.categoryId ||
+        toAccountId != initialRule.toAccountId ||
+        feeKind != initialRule.feeKind ||
+        markRefund != initialRule.markRefund
+    val attemptDismiss: () -> Unit = {
+        if (isDirty) showDiscardDialog = true else onDismiss()
+    }
 
     val normalizedPat = MerchantRulesStore.normalizePattern(pattern)
     val categoriesById = remember(categories) { categories.associateBy { it.id } }
     val accountsById = remember(activeAccounts) { activeAccounts.associateBy { it.id } }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = attemptDismiss,
         properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false),
         containerColor = AiHubCard,
         title = {
@@ -931,11 +944,61 @@ private fun MerchantRuleEditorDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = attemptDismiss) {
                 Text(stringResource(R.string.statement_cancel_btn), fontFamily = PlusJakartaFontFamily, color = AiHubMuted)
             }
         }
     )
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            containerColor = AiHubCard,
+            title = {
+                Text(
+                    text = stringResource(R.string.sheet_discard_title),
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    color = AiHubText
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.sheet_discard_body),
+                    fontFamily = PlusJakartaFontFamily,
+                    color = AiHubMuted
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        onDismiss()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.sheet_discard_confirm_btn),
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = AiHubCoral
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDiscardDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.sheet_discard_keep_btn),
+                        fontFamily = PlusJakartaFontFamily,
+                        color = AiHubText
+                    )
+                }
+            }
+        )
+    }
 
     picker?.let { target ->
         when (target) {

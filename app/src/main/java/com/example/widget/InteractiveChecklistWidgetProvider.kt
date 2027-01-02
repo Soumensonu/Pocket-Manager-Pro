@@ -96,8 +96,21 @@ class InteractiveChecklistWidgetProvider : AppWidgetProvider() {
             appWidgetIds: IntArray
         ) {
             val data = PocketWidgetDataLoader.loadChecklist(context)
-            val openChecklistsPi = WidgetContract.createDeepLinkPendingIntent(
-                context, WidgetContract.ACTION_OPEN_CHECKLISTS, 1300
+            val openChecklistsIntent = Intent(context, com.example.MainActivity::class.java).apply {
+                action = "com.example.pocketmanager.WIDGET_NAV_${WidgetContract.ACTION_OPEN_CHECKLISTS}"
+                putExtra(WidgetContract.EXTRA_WIDGET_ACTION, WidgetContract.ACTION_OPEN_CHECKLISTS)
+                data.checklistId?.takeIf { it > 0 }?.let { cid ->
+                    putExtra(WidgetContract.EXTRA_CHECKLIST_ID, cid)
+                }
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val openChecklistsPi = PendingIntent.getActivity(
+                context,
+                1300,
+                openChecklistsIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
             val toggleTemplateIntent = Intent(context, InteractiveChecklistWidgetProvider::class.java).apply {

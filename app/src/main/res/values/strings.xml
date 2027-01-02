@@ -1226,4 +1226,29 @@
     <string name="rule_learn_auto_btn">Auto apply</string>
     <string name="rule_learn_ask_btn">Always ask</string>
     <string name="rule_learn_once_btn">Just this time</string>
+
+    <!-- Recurring Payments default category & sub-category -->
+    <string name="recurring_category_label">Category (optional)</string>
+    <string name="recurring_category_none">None (Uncategorized)</string>
+    <string name="recurring_subcategory_label">Sub-category (optional)</string>
+    <string name="recurring_subcategory_none">None (Use parent)</string>
+    <string name="recurring_category_deleted_hint">Previous category was deleted — choose a new one if needed.</string>
+    <string name="recurring_pay_category_hint">Category: %1$s</string>
+
+    <!-- Checklist Home Widget pinning -->
+    <string name="checklist_widget_badge">Widget</string>
+    <string name="checklist_widget_pin">Show on Home Widget</string>
+    <string name="checklist_widget_unpin">Unpin from Home Widget</string>
+    <string name="checklist_widget_pinned_toast">\"%1$s\" is now shown on the Home Widget</string>
+    <string name="checklist_widget_unpinned_toast">Home Widget set to automatic selection</string>
+    <string name="checklist_more_options_cd">Checklist options</string>
+    <string name="checklist_edit_menu_item">Edit checklist</string>
+    <string name="checklist_delete_menu_item">Delete checklist</string>
+
+    <!-- Unsaved changes discard dialog (shared across form bottom sheets) -->
+    <string name="sheet_discard_title">Discard unsaved changes?</string>
+    <string name="sheet_discard_body">Your entered details will be lost if you close this form now.</string>
+    <string name="sheet_discard_keep_btn">Keep editing</string>
+    <string name="sheet_discard_confirm_btn">Discard</string>
+    <string name="sheet_close_cd">Close</string>
 </resources>

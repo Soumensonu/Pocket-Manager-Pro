@@ -21,6 +21,7 @@ import com.example.domain.aiimport.AiImportDuplicateDetector
 import com.example.domain.aiimport.ImportedBatchIds
 import com.example.domain.aiimport.ParsedImportChecklist
 import com.example.ui.components.SelectedAiImportPayload
+import com.example.widget.ChecklistWidgetPrefs
 import com.example.widget.PocketWidgetUpdater
 import com.example.widget.WidgetContract
 import kotlinx.coroutines.Dispatchers
@@ -310,6 +311,15 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     val pendingWidgetAction: StateFlow<String?> = _pendingWidgetAction.asStateFlow()
 
     private val _pendingWidgetSmsId = MutableStateFlow<Int?>(null)
+    private val _pendingWidgetChecklistId = MutableStateFlow<Int?>(null)
+
+    private val _pendingOpenChecklistId = MutableStateFlow<Int?>(null)
+    val pendingOpenChecklistId: StateFlow<Int?> = _pendingOpenChecklistId.asStateFlow()
+
+    private val _pinnedWidgetChecklistId = MutableStateFlow(
+        ChecklistWidgetPrefs.getPinnedChecklistId(getApplication(), _activeProfile.value.dbName)
+    )
+    val pinnedWidgetChecklistId: StateFlow<Int?> = _pinnedWidgetChecklistId.asStateFlow()
 
     private val _quickAddPrefillPersonId = MutableStateFlow<Int?>(null)
     val quickAddPrefillPersonId: StateFlow<Int?> = _quickAddPrefillPersonId.asStateFlow()
@@ -1054,6 +1064,7 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         if (switched != null) {
             _profiles.value = profileManager.getProfiles()
             _activeProfile.value = switched
+            _pinnedWidgetChecklistId.value = ChecklistWidgetPrefs.getPinnedChecklistId(getApplication(), switched.dbName)
             PocketWidgetUpdater.refreshAllWidgets(getApplication())
             showToast("Switched to ${switched.name} profile")
         }
@@ -1069,7 +1080,9 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         val deleted = profileManager.deleteProfile(id)
         if (deleted) {
             _profiles.value = profileManager.getProfiles()
-            _activeProfile.value = profileManager.getActiveProfile()
+            val active = profileManager.getActiveProfile()
+            _activeProfile.value = active
+            _pinnedWidgetChecklistId.value = ChecklistWidgetPrefs.getPinnedChecklistId(getApplication(), active.dbName)
             PocketWidgetUpdater.refreshAllWidgets(getApplication())
             showToast("$targetName deleted")
         }
@@ -1258,11 +1271,12 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         _selectedDetailTx.value = null
     }
 
-    fun handleWidgetAction(action: String?, detectedSmsId: Int? = null) {
+    fun handleWidgetAction(action: String?, detectedSmsId: Int? = null, checklistId: Int? = null) {
         val clean = action?.trim().orEmpty()
         if (clean.isBlank()) return
         _pendingWidgetAction.value = clean
         _pendingWidgetSmsId.value = detectedSmsId
+        _pendingWidgetChecklistId.value = checklistId
         if (!uiState.value.loading && _isAppUnlocked.value && _userAuth.value.isRegistered) {
             executePendingWidgetActionIfReady()
         }
@@ -1271,8 +1285,10 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
     fun executePendingWidgetActionIfReady() {
         val action = _pendingWidgetAction.value ?: return
         val smsId = _pendingWidgetSmsId.value
+        val checklistId = _pendingWidgetChecklistId.value
         _pendingWidgetAction.value = null
         _pendingWidgetSmsId.value = null
+        _pendingWidgetChecklistId.value = null
         when (action) {
             WidgetContract.ACTION_ADD_EXPENSE -> {
                 openQuickAdd(QuickMode.EXPENSE, initialScope = "individual")
@@ -1300,6 +1316,9 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
             }
             WidgetContract.ACTION_OPEN_CHECKLISTS -> {
                 navigateTo(AppScreen.CHECKLISTS)
+                if (checklistId != null && checklistId > 0) {
+                    _pendingOpenChecklistId.value = checklistId
+                }
             }
             WidgetContract.ACTION_OPEN_NOTES -> {
                 navigateTo(AppScreen.NOTES)
@@ -2868,11 +2887,35 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun consumePendingOpenChecklistId() {
+        _pendingOpenChecklistId.value = null
+    }
+
+    fun togglePinChecklistToWidget(checklistId: Int, checklistTitle: String) {
+        val app = getApplication<Application>()
+        val dbName = _activeProfile.value.dbName
+        val currentPinned = _pinnedWidgetChecklistId.value
+        val nextPinned = if (currentPinned == checklistId) null else checklistId
+        ChecklistWidgetPrefs.setPinnedChecklistId(app, dbName, nextPinned)
+        _pinnedWidgetChecklistId.value = nextPinned
+        PocketWidgetUpdater.refreshChecklistWidgets(app)
+        if (nextPinned != null) {
+            showToast(app.getString(R.string.checklist_widget_pinned_toast, checklistTitle))
+        } else {
+            showToast(app.getString(R.string.checklist_widget_unpinned_toast), ToastKind.INFO)
+        }
+    }
+
     fun deleteChecklist(id: Int) {
         viewModelScope.launch {
             dao.deleteItemsByChecklist(id)
             dao.deleteChecklist(id)
-            PocketWidgetUpdater.refreshChecklistWidgets(getApplication())
+            val app = getApplication<Application>()
+            if (_pinnedWidgetChecklistId.value == id) {
+                ChecklistWidgetPrefs.setPinnedChecklistId(app, _activeProfile.value.dbName, null)
+                _pinnedWidgetChecklistId.value = null
+            }
+            PocketWidgetUpdater.refreshChecklistWidgets(app)
             showToast("Checklist deleted")
         }
     }
@@ -4973,13 +5016,17 @@ class PocketManagerViewModel(application: Application) : AndroidViewModel(applic
                     if (isSipOrTransfer) "${plan.name} SIP / transfer" else "${plan.name} payment"
                 }
 
+                val validCategoryId = plan.categoryId?.takeIf { cid ->
+                    pocketDao.getCategoriesList().any { it.id == cid }
+                }
+
                 pocketDao.insertTransaction(
                     TransactionEntity(
                         type = if (isSipOrTransfer) "transfer" else "expense",
                         amount = if (isSipOrTransfer) InvestmentEngine.paiseToExactDouble(amtPaise) else amount,
                         accountId = accountId,
                         toAccountId = targetAccountId,
-                        categoryId = if (isSipOrTransfer) null else plan.categoryId,
+                        categoryId = if (isSipOrTransfer) null else validCategoryId,
                         personId = plan.personId,
                         recurringPaymentId = plan.id,
                         party = plan.name,

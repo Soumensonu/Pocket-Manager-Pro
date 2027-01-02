@@ -121,6 +121,28 @@ data class PinnedNoteWidgetData(
     val totalActiveNotes: Int
 )
 
+object ChecklistWidgetPrefs {
+    private const val PREFS_NAME = "checklist_widget_prefs"
+    private const val KEY_PREFIX = "pinned_checklist_id_"
+
+    fun getPinnedChecklistId(context: Context, dbName: String): Int? {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val value = prefs.getInt(KEY_PREFIX + dbName, -1)
+        return value.takeIf { it > 0 }
+    }
+
+    fun setPinnedChecklistId(context: Context, dbName: String, checklistId: Int?) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().apply {
+            if (checklistId != null && checklistId > 0) {
+                putInt(KEY_PREFIX + dbName, checklistId)
+            } else {
+                remove(KEY_PREFIX + dbName)
+            }
+        }.apply()
+    }
+}
+
 object PocketWidgetDataLoader {
 
     suspend fun loadQuickPulse(context: Context): QuickPulseWidgetData {
@@ -297,10 +319,13 @@ object PocketWidgetDataLoader {
             )
         }
 
-        // Prefer the most recently updated checklist that still has unchecked items; otherwise the newest checklist
-        val selectedList = activeLists.firstOrNull { cl ->
-            allItems.any { it.checklistId == cl.id && !it.isChecked }
-        } ?: activeLists.first()
+        // Prefer the user-pinned checklist if it still exists and is active; otherwise fall back to newest active list
+        val pinnedId = ChecklistWidgetPrefs.getPinnedChecklistId(appCtx, profile.dbName)
+        val selectedList = pinnedId?.let { id -> activeLists.firstOrNull { it.id == id } }
+            ?: activeLists.firstOrNull { cl ->
+                allItems.any { it.checklistId == cl.id && !it.isChecked }
+            }
+            ?: activeLists.first()
 
         val listItems = allItems
             .filter { it.checklistId == selectedList.id }

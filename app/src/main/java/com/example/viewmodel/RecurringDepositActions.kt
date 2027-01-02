@@ -196,10 +196,12 @@ fun PocketManagerViewModel.postRecurringIncomeOrInterest(
             val postPaise = overrideAmountPaise?.takeIf { it > 0L } ?: preview.postingAmountPaise
             if (postPaise <= 0L) return@withTransaction PostOutcome.INVALID_AMOUNT
 
+            val allCats = dao.getCategoriesList()
+            val validPlanCategoryId = plan.categoryId?.takeIf { cid -> allCats.any { it.id == cid } }
             val resolvedCategoryId = if (preview.isInterest) {
-                ensureInterestEarnedCategoryId(dao) ?: plan.categoryId
+                validPlanCategoryId ?: ensureInterestEarnedCategoryId(dao)
             } else {
-                plan.categoryId
+                validPlanCategoryId
             }
 
             val txNote = note.trim().ifBlank {
@@ -293,6 +295,7 @@ fun PocketManagerViewModel.processDueAutoPostDeposits(today: String = FormatUtil
             if (duePlans.isEmpty()) return@withTransaction emptyList<Pair<String, Long>>()
 
             val fallbackAccountId = dao.getAccountsList().firstOrNull { !it.isArchived }?.id
+            val allCats = dao.getCategoriesList()
             val interestCatId = if (duePlans.any { it.hasInterest }) {
                 ensureInterestEarnedCategoryId(dao)
             } else null
@@ -303,7 +306,12 @@ fun PocketManagerViewModel.processDueAutoPostDeposits(today: String = FormatUtil
                 val preview = InterestDepositEngine.previewPosting(plan, today)
                 if (!preview.shouldPost) continue
 
-                val txCategoryId = if (preview.isInterest) (interestCatId ?: plan.categoryId) else plan.categoryId
+                val validPlanCategoryId = plan.categoryId?.takeIf { cid -> allCats.any { it.id == cid } }
+                val txCategoryId = if (preview.isInterest) {
+                    validPlanCategoryId ?: interestCatId
+                } else {
+                    validPlanCategoryId
+                }
                 val txNote = if (preview.isInterest) {
                     "${plan.name} · Auto-posted Interest (${InterestDepositEngine.formatRateBadge(plan)})"
                 } else {

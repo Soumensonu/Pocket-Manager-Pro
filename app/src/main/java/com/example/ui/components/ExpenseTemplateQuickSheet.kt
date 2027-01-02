@@ -12,6 +12,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -19,7 +21,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
@@ -304,7 +308,11 @@ fun ExpenseTemplateApplySheet(
     onValidationError: (String) -> Unit
 ) {
     val c = PocketTheme.colors
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showDiscardDialog by remember(bundle.template.id) { mutableStateOf(false) }
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target -> target != SheetValue.Hidden }
+    )
 
     val defaultAccountId = remember(bundle.template.defaultAccountId, state.accounts) {
         val preferred = bundle.template.defaultAccountId
@@ -370,8 +378,24 @@ fun ExpenseTemplateApplySheet(
         stringResource(R.string.expense_tpl_item_count_many, bundle.itemCount)
     }
 
+    val initialDateText = remember(bundle.template.id) { FormatUtils.todayStr() }
+    val initialDraftSnapshot = remember(bundle.template.id, bundle.items) {
+        bundle.items.map { item ->
+            Triple(item.id, true, formatPaiseForInput(item.amountPaise))
+        }
+    }
+    val isDirty = remember(selectedAccountId, defaultAccountId, dateText, initialDateText, drafts, initialDraftSnapshot) {
+        selectedAccountId != defaultAccountId ||
+            dateText != initialDateText ||
+            drafts.map { Triple(it.id, it.checked, it.amountText) } != initialDraftSnapshot
+    }
+    val attemptDismiss: () -> Unit = {
+        if (isDirty) showDiscardDialog = true else onDismiss()
+    }
+    BackHandler(enabled = !showDiscardDialog) { attemptDismiss() }
+
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = attemptDismiss,
         sheetState = sheetState,
         containerColor = if (c.isDark) Color(0xFF0E1B16) else c.paper50,
         contentColor = c.ink900,
@@ -432,7 +456,7 @@ fun ExpenseTemplateApplySheet(
                     }
                 }
                 IconButton(
-                    onClick = onDismiss,
+                    onClick = attemptDismiss,
                     modifier = Modifier.testTag("tpl_apply_close_button")
                 ) {
                     Icon(
@@ -627,7 +651,7 @@ fun ExpenseTemplateApplySheet(
                 PocketBtn(
                     text = stringResource(R.string.expense_tpl_cancel_button),
                     variant = BtnVariant.GHOST,
-                    onClick = onDismiss,
+                    onClick = attemptDismiss,
                     modifier = Modifier.weight(1f)
                 )
                 PocketBtn(
@@ -674,5 +698,51 @@ fun ExpenseTemplateApplySheet(
                 )
             }
         }
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = {
+                Text(
+                    text = stringResource(R.string.sheet_discard_title),
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.sheet_discard_body),
+                    fontFamily = PlusJakartaFontFamily
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        onDismiss()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.sheet_discard_confirm_btn),
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = c.coral
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDiscardDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.sheet_discard_keep_btn),
+                        fontFamily = PlusJakartaFontFamily
+                    )
+                }
+            }
+        )
     }
 }

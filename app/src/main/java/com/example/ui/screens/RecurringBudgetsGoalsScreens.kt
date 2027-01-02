@@ -363,6 +363,7 @@ fun RecurringScreen(
                             tone = if (p.overdue) BadgeTone.BAD else if (p.dueToday) BadgeTone.WARN else BadgeTone.GOOD
                         )
                         p.accountName?.let { PocketBadge(text = it) }
+                        p.categoryName?.let { PocketBadge(text = it, tone = BadgeTone.BRAND) }
                         p.entity.toAccountId?.let { targetId ->
                             state.accounts.find { it.id == targetId }?.name?.let { targetName ->
                                 PocketBadge(
@@ -464,6 +465,14 @@ fun RecurringScreen(
         }
         PocketField(label = "Note") {
             PocketInput(value = payNote, onValueChange = { payNote = it }, placeholder = "Optional payment reference")
+        }
+        paying?.categoryName?.takeIf { it.isNotBlank() }?.let { catLabel ->
+            Text(
+                text = stringResource(R.string.recurring_pay_category_hint, catLabel),
+                fontFamily = PlusJakartaFontFamily,
+                fontSize = 11.5.sp,
+                color = c.ink600
+            )
         }
     }
 }

@@ -202,6 +202,9 @@ fun PocketAssistantSheet(
                 msg.commands.any { it.status == AssistantCommandStatus.PENDING }
         }
     }
+    val hasUnsavedInput = remember(inputText, attachedImage) {
+        inputText.isNotBlank() || attachedImage != null
+    }
 
     val activeAccEntities = remember(state.accounts) {
         state.accounts.map { it.entity }.filter { !it.isArchived }
@@ -253,7 +256,7 @@ fun PocketAssistantSheet(
                 activeJob = null
                 isGenerating = false
             }
-            hasUnsavedActionCard -> {
+            hasUnsavedActionCard || hasUnsavedInput -> {
                 showDiscardDialog = true
             }
             else -> onDismiss()
@@ -267,7 +270,7 @@ fun PocketAssistantSheet(
     val sheetState = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         confirmValueChange = { target ->
-            !(isGenerating || isExecutingCommand || hasUnsavedActionCard) || target != SheetValue.Hidden
+            !(isGenerating || isExecutingCommand || hasUnsavedActionCard || hasUnsavedInput) || target != SheetValue.Hidden
         }
     )
 

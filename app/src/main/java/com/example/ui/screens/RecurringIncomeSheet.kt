@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -17,6 +18,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -67,54 +70,144 @@ fun RecurringIncomeFormSheet(
 ) {
     if (!open) return
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target -> target != SheetValue.Hidden }
+    )
     val formKey = editing?.id ?: -1
 
-    var direction by remember(formKey, initialDirection) {
-        mutableStateOf(editing?.direction ?: initialDirection)
+    val initialDirectionVal = editing?.direction ?: initialDirection
+    val initialKindVal = editing?.kind ?: if (initialDirectionVal == "income") "deposit" else "subscription"
+    val initialAmountVal = remember(formKey) {
+        editing?.amount?.let { amt ->
+            val paise = InterestDepositEngine.toMinorUnits(amt)
+            if (paise % 100L == 0L) (paise / 100L).toString()
+            else String.format(java.util.Locale.US, "%.2f", paise / 100.0)
+        } ?: ""
     }
-    var name by remember(formKey) { mutableStateOf(editing?.name ?: "") }
-    var kind by remember(formKey, initialDirection) {
-        mutableStateOf(
-            editing?.kind ?: if (initialDirection == "income") "deposit" else "subscription"
-        )
+    val initialHasInterestVal = editing?.hasInterest ?: (initialDirectionVal == "income")
+    val initialInterestRateVal = remember(formKey) {
+        editing?.interestRateBps?.takeIf { it > 0 }?.let { InterestDepositEngine.bpsToDisplay(it) } ?: ""
     }
-    var amount by remember(formKey) {
-        mutableStateOf(
-            editing?.amount?.let { amt ->
-                val paise = InterestDepositEngine.toMinorUnits(amt)
-                if (paise % 100L == 0L) (paise / 100L).toString()
-                else String.format(java.util.Locale.US, "%.2f", paise / 100.0)
-            } ?: ""
-        )
+    val initialRatePeriodVal = editing?.ratePeriod ?: "yearly"
+    val initialInterestMethodVal = editing?.interestMethod ?: "simple"
+    val initialAutoPostVal = editing?.autoPost ?: false
+    val initialFrequencyVal = editing?.frequency ?: "monthly"
+    val initialIntervalCountVal = (editing?.intervalCount ?: 1).toString()
+    val initialNextDueDateVal = remember(formKey) { editing?.nextDueDate ?: FormatUtils.todayStr() }
+    val initialDueTimeVal = editing?.dueTime ?: "09:00"
+    val initialAccountIdVal = remember(formKey) {
+        editing?.accountId ?: state.accounts.firstOrNull()?.id
     }
-    var hasInterest by remember(formKey) { mutableStateOf(editing?.hasInterest ?: (initialDirection == "income")) }
-    var interestRateStr by remember(formKey) {
-        mutableStateOf(
-            editing?.interestRateBps?.takeIf { it > 0 }?.let { InterestDepositEngine.bpsToDisplay(it) } ?: ""
-        )
-    }
-    var ratePeriod by remember(formKey) { mutableStateOf(editing?.ratePeriod ?: "yearly") }
-    var interestMethod by remember(formKey) { mutableStateOf(editing?.interestMethod ?: "simple") }
-    var autoPost by remember(formKey) { mutableStateOf(editing?.autoPost ?: false) }
+    val initialToAccountIdVal = editing?.entity?.toAccountId
+    val initialTotalInstallmentsVal = editing?.totalInstallments?.toString() ?: ""
+    val initialNoteVal = editing?.note ?: ""
 
-    var frequency by remember(formKey) { mutableStateOf(editing?.frequency ?: "monthly") }
-    var intervalCount by remember(formKey) { mutableStateOf((editing?.intervalCount ?: 1).toString()) }
-    var nextDueDate by remember(formKey) { mutableStateOf(editing?.nextDueDate ?: FormatUtils.todayStr()) }
-    var dueTime by remember(formKey) { mutableStateOf(editing?.dueTime ?: "09:00") }
-    var accountId by remember(formKey) {
-        mutableStateOf(editing?.accountId ?: state.accounts.firstOrNull()?.id)
+    // Resolve editing?.categoryId into (parentId, subCategoryId), detecting deleted categories gracefully
+    val savedCategoryResolution = remember(formKey, editing?.categoryId, state.allCategoriesFlat) {
+        val rawId = editing?.categoryId
+        if (rawId == null) {
+            Triple<Int?, Int?, Boolean>(null, null, false)
+        } else {
+            val found = state.allCategoriesFlat.find { it.id == rawId }
+            if (found == null) {
+                Triple(null, null, true)
+            } else if (found.parentId != null) {
+                val parentExists = state.allCategoriesFlat.any { it.id == found.parentId }
+                if (parentExists) Triple(found.parentId, found.id, false)
+                else Triple(found.id, null, false)
+            } else {
+                Triple(found.id, null, false)
+            }
+        }
     }
-    var toAccountId by remember(formKey) {
-        mutableStateOf(editing?.entity?.toAccountId)
-    }
-    var categoryId by remember(formKey) { mutableStateOf(editing?.categoryId) }
-    var totalInstallments by remember(formKey) {
-        mutableStateOf(editing?.totalInstallments?.toString() ?: "")
-    }
-    var note by remember(formKey) { mutableStateOf(editing?.note ?: "") }
+    val initialMainCategoryId = savedCategoryResolution.first
+    val initialSubCategoryId = savedCategoryResolution.second
+    val hadDeletedCategory = savedCategoryResolution.third
+
+    var direction by remember(formKey) { mutableStateOf(initialDirectionVal) }
+    var name by remember(formKey) { mutableStateOf(editing?.name ?: "") }
+    var kind by remember(formKey) { mutableStateOf(initialKindVal) }
+    var amount by remember(formKey) { mutableStateOf(initialAmountVal) }
+    var hasInterest by remember(formKey) { mutableStateOf(initialHasInterestVal) }
+    var interestRateStr by remember(formKey) { mutableStateOf(initialInterestRateVal) }
+    var ratePeriod by remember(formKey) { mutableStateOf(initialRatePeriodVal) }
+    var interestMethod by remember(formKey) { mutableStateOf(initialInterestMethodVal) }
+    var autoPost by remember(formKey) { mutableStateOf(initialAutoPostVal) }
+
+    var frequency by remember(formKey) { mutableStateOf(initialFrequencyVal) }
+    var intervalCount by remember(formKey) { mutableStateOf(initialIntervalCountVal) }
+    var nextDueDate by remember(formKey) { mutableStateOf(initialNextDueDateVal) }
+    var dueTime by remember(formKey) { mutableStateOf(initialDueTimeVal) }
+    var accountId by remember(formKey) { mutableStateOf(initialAccountIdVal) }
+    var toAccountId by remember(formKey) { mutableStateOf(initialToAccountIdVal) }
+    var selectedMainCatId by remember(formKey) { mutableStateOf(initialMainCategoryId) }
+    var selectedSubCatId by remember(formKey) { mutableStateOf(initialSubCategoryId) }
+    var totalInstallments by remember(formKey) { mutableStateOf(initialTotalInstallmentsVal) }
+    var note by remember(formKey) { mutableStateOf(initialNoteVal) }
+    var showDiscardDialog by remember(formKey) { mutableStateOf(false) }
 
     val isIncome = direction == "income"
+    val targetCatKind = if (isIncome) "income" else "expense"
+    val mainCategories = remember(state.categories, targetCatKind) {
+        state.categories.filter { it.kind == targetCatKind }
+    }
+    val selectedMainNode = remember(mainCategories, selectedMainCatId) {
+        selectedMainCatId?.let { id -> mainCategories.find { it.id == id } }
+    }
+    val subCategories = selectedMainNode?.children ?: emptyList()
+
+    // Ensure selected category IDs stay valid if categories are edited/deleted while sheet is open
+    LaunchedEffect(mainCategories, selectedMainCatId) {
+        if (selectedMainCatId != null && mainCategories.none { it.id == selectedMainCatId }) {
+            selectedMainCatId = null
+            selectedSubCatId = null
+        }
+    }
+    LaunchedEffect(subCategories, selectedSubCatId) {
+        if (selectedSubCatId != null && subCategories.none { it.id == selectedSubCatId }) {
+            selectedSubCatId = null
+        }
+    }
+
+    val effectiveCategoryId = selectedSubCatId ?: selectedMainCatId
+    val isDirty = remember(
+        direction, name, kind, amount, hasInterest, interestRateStr, ratePeriod, interestMethod,
+        autoPost, frequency, intervalCount, nextDueDate, dueTime, accountId, toAccountId,
+        effectiveCategoryId, totalInstallments, note
+    ) {
+        direction != initialDirectionVal ||
+            name != (editing?.name ?: "") ||
+            kind != initialKindVal ||
+            amount != initialAmountVal ||
+            hasInterest != initialHasInterestVal ||
+            interestRateStr != initialInterestRateVal ||
+            ratePeriod != initialRatePeriodVal ||
+            interestMethod != initialInterestMethodVal ||
+            autoPost != initialAutoPostVal ||
+            frequency != initialFrequencyVal ||
+            intervalCount != initialIntervalCountVal ||
+            nextDueDate != initialNextDueDateVal ||
+            dueTime != initialDueTimeVal ||
+            accountId != initialAccountIdVal ||
+            toAccountId != initialToAccountIdVal ||
+            effectiveCategoryId != (initialSubCategoryId ?: initialMainCategoryId) ||
+            totalInstallments != initialTotalInstallmentsVal ||
+            note != initialNoteVal
+    }
+
+    val attemptDismiss: () -> Unit = {
+        focusManager.clearFocus()
+        keyboardController?.hide()
+        if (isDirty) showDiscardDialog = true else onDismiss()
+    }
+
+    BackHandler(enabled = !showDiscardDialog) {
+        attemptDismiss()
+    }
+
     val principalPaise = remember(amount) {
         InterestDepositEngine.toMinorUnits(amount.toDoubleOrNull() ?: 0.0)
     }
@@ -132,7 +225,7 @@ fun RecurringIncomeFormSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = attemptDismiss,
         sheetState = sheetState,
         containerColor = EmeraldBg,
         contentColor = Color.White,
@@ -150,6 +243,8 @@ fun RecurringIncomeFormSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 28.dp),
@@ -186,10 +281,13 @@ fun RecurringIncomeFormSheet(
                         color = MintSoft.copy(alpha = 0.8f)
                     )
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = attemptDismiss,
+                    modifier = Modifier.testTag("recurring_sheet_close_btn")
+                ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Close",
+                        contentDescription = stringResource(R.string.sheet_close_cd),
                         tint = MintSoft,
                         modifier = Modifier.size(20.dp)
                     )
@@ -218,10 +316,14 @@ fun RecurringIncomeFormSheet(
                             .weight(1f)
                             .testTag("recurring_dir_expense_btn"),
                         onClick = {
-                            direction = "expense"
-                            hasInterest = false
-                            autoPost = false
-                            if (kind == "deposit" || kind == "income") kind = "subscription"
+                            if (direction != "expense") {
+                                direction = "expense"
+                                hasInterest = false
+                                autoPost = false
+                                if (kind == "deposit" || kind == "income") kind = "subscription"
+                                selectedMainCatId = null
+                                selectedSubCatId = null
+                            }
                         }
                     )
                     DirectionTogglePill(
@@ -233,8 +335,12 @@ fun RecurringIncomeFormSheet(
                             .weight(1f)
                             .testTag("recurring_dir_income_btn"),
                         onClick = {
-                            direction = "income"
-                            if (kind == "subscription" || kind == "bill" || kind == "emi") kind = "deposit"
+                            if (direction != "income") {
+                                direction = "income"
+                                if (kind == "subscription" || kind == "bill" || kind == "emi") kind = "deposit"
+                                selectedMainCatId = null
+                                selectedSubCatId = null
+                            }
                         }
                     )
                 }
@@ -535,6 +641,47 @@ fun RecurringIncomeFormSheet(
                     )
                 }
             }
+            // Default Category & optional Sub-category (dynamically filtered by direction)
+            val noneCategoryLabel = stringResource(R.string.recurring_category_none)
+            val mainCatOptions = remember(mainCategories, noneCategoryLabel) {
+                listOf(SelectOption<Int?>(null, noneCategoryLabel)) +
+                    mainCategories.map { SelectOption<Int?>(it.id, it.name) }
+            }
+            PocketField(label = stringResource(R.string.recurring_category_label)) {
+                PocketSelect(
+                    value = selectedMainCatId,
+                    onValueChange = { nextId ->
+                        selectedMainCatId = nextId
+                        selectedSubCatId = null
+                    },
+                    options = mainCatOptions,
+                    modifier = Modifier.testTag("recurring_category_select")
+                )
+            }
+            if (hadDeletedCategory && selectedMainCatId == null) {
+                Text(
+                    text = stringResource(R.string.recurring_category_deleted_hint),
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 11.sp,
+                    color = AmberAccent
+                )
+            }
+            if (subCategories.isNotEmpty()) {
+                val noneSubLabel = stringResource(R.string.recurring_subcategory_none)
+                val subCatOptions = remember(subCategories, noneSubLabel) {
+                    listOf(SelectOption<Int?>(null, noneSubLabel)) +
+                        subCategories.map { SelectOption<Int?>(it.id, it.name) }
+                }
+                PocketField(label = stringResource(R.string.recurring_subcategory_label)) {
+                    PocketSelect(
+                        value = selectedSubCatId,
+                        onValueChange = { selectedSubCatId = it },
+                        options = subCatOptions,
+                        modifier = Modifier.testTag("recurring_subcategory_select")
+                    )
+                }
+            }
+
             if (!isIncome) {
                 val noneLabel = stringResource(R.string.recurring_to_account_none)
                 val targetOptions = remember(state.accounts, accountId, noneLabel) {
@@ -578,7 +725,7 @@ fun RecurringIncomeFormSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
-                    onClick = onDismiss,
+                    onClick = attemptDismiss,
                     border = BorderStroke(1.dp, EmeraldBorder),
                     shape = RoundedCornerShape(13.dp),
                     modifier = Modifier
@@ -622,7 +769,7 @@ fun RecurringIncomeFormSheet(
                             dueTime = dueTime,
                             alertDaysBefore = editing?.alertDaysBefore ?: 3,
                             accountId = accountId,
-                            categoryId = categoryId,
+                            categoryId = effectiveCategoryId,
                             totalInstallments = totalInstallments.toIntOrNull(),
                             note = note,
                             hasInterest = hasInterest,
@@ -653,6 +800,58 @@ fun RecurringIncomeFormSheet(
                 }
             }
         }
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            containerColor = EmeraldCard,
+            title = {
+                Text(
+                    text = stringResource(R.string.sheet_discard_title),
+                    fontFamily = SoraFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            },
+            text = {
+                Text(
+                    text = stringResource(R.string.sheet_discard_body),
+                    fontFamily = PlusJakartaFontFamily,
+                    color = MintSoft.copy(alpha = 0.85f)
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDiscardDialog = false
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("recurring_discard_confirm_btn")
+                ) {
+                    Text(
+                        text = stringResource(R.string.sheet_discard_confirm_btn),
+                        fontFamily = SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = CoralAccent
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDiscardDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.sheet_discard_keep_btn),
+                        fontFamily = PlusJakartaFontFamily,
+                        color = MintSoft
+                    )
+                }
+            }
+        )
     }
 }
 

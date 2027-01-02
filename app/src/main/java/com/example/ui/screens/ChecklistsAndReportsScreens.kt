@@ -14,13 +14,20 @@ import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -106,6 +113,21 @@ fun ChecklistsScreen(
     var convertCategoryId by remember { mutableStateOf<Int?>(null) }
     var convertAmountInput by remember { mutableStateOf("") }
     var convertAmountError by remember { mutableStateOf(false) }
+
+    val pinnedWidgetChecklistId by viewModel.pinnedWidgetChecklistId.collectAsStateWithLifecycle()
+    val pendingOpenChecklistId by viewModel.pendingOpenChecklistId.collectAsStateWithLifecycle()
+
+    // Deep-link from Home Widget tap directly to that checklist
+    LaunchedEffect(pendingOpenChecklistId, state.checklists) {
+        val targetId = pendingOpenChecklistId ?: return@LaunchedEffect
+        if (state.checklists.any { it.id == targetId && !it.isArchived }) {
+            newItemText = ""
+            newItemQty = ""
+            newItemCost = ""
+            selectedChecklistId = targetId
+        }
+        viewModel.consumePendingOpenChecklistId()
+    }
 
     // Safely return to Overview if the currently open checklist is deleted
     LaunchedEffect(state.checklists, selectedChecklistId) {
@@ -252,6 +274,8 @@ fun ChecklistsScreen(
                                 checklist = cl,
                                 categoryLabel = catOptions.find { it.first == cl.category }?.second ?: cl.category,
                                 isCompleted = false,
+                                isPinnedToWidget = cl.id == pinnedWidgetChecklistId,
+                                onTogglePinWidget = { viewModel.togglePinChecklistToWidget(cl.id, cl.title) },
                                 onOpen = {
                                     newItemText = ""
                                     newItemQty = ""
@@ -294,6 +318,8 @@ fun ChecklistsScreen(
                                 checklist = cl,
                                 categoryLabel = catOptions.find { it.first == cl.category }?.second ?: cl.category,
                                 isCompleted = true,
+                                isPinnedToWidget = cl.id == pinnedWidgetChecklistId,
+                                onTogglePinWidget = { viewModel.togglePinChecklistToWidget(cl.id, cl.title) },
                                 onOpen = {
                                     newItemText = ""
                                     newItemQty = ""
@@ -399,6 +425,12 @@ fun ChecklistsScreen(
                                     selectedChecklist.checkedCount == selectedChecklist.totalCount
                                 ) BadgeTone.GOOD else BadgeTone.BRAND
                             )
+                            if (selectedChecklist.id == pinnedWidgetChecklistId) {
+                                PocketBadge(
+                                    text = stringResource(R.string.checklist_widget_badge),
+                                    tone = BadgeTone.GOOD
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
@@ -411,6 +443,19 @@ fun ChecklistsScreen(
                             fontFamily = PlusJakartaFontFamily,
                             fontSize = 11.5.sp,
                             color = c.ink600
+                        )
+                    }
+                    val detailPinned = selectedChecklist.id == pinnedWidgetChecklistId
+                    IconButton(
+                        onClick = { viewModel.togglePinChecklistToWidget(selectedChecklist.id, selectedChecklist.title) },
+                        modifier = Modifier.testTag("checklist_detail_pin_widget_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (detailPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                            contentDescription = stringResource(
+                                if (detailPinned) R.string.checklist_widget_unpin else R.string.checklist_widget_pin
+                            ),
+                            tint = if (detailPinned) c.brand600 else c.ink600
                         )
                     }
                     IconButton(
@@ -939,12 +984,15 @@ private fun ChecklistOverviewCard(
     checklist: ChecklistDetail,
     categoryLabel: String,
     isCompleted: Boolean,
+    isPinnedToWidget: Boolean,
+    onTogglePinWidget: () -> Unit,
     onOpen: () -> Unit,
     onEdit: (() -> Unit)?,
     onDelete: () -> Unit
 ) {
     val c = PocketTheme.colors
     val accent = parseHexColor(checklist.color)
+    var menuExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -952,8 +1000,12 @@ private fun ChecklistOverviewCard(
             .clip(RoundedCornerShape(16.dp))
             .background(if (isCompleted) c.paper100.copy(alpha = 0.85f) else c.paper50)
             .border(
-                width = 1.dp,
-                color = if (isCompleted) c.brand400.copy(alpha = 0.25f) else c.ink900.copy(alpha = 0.1f),
+                width = if (isPinnedToWidget) 1.25.dp else 1.dp,
+                color = when {
+                    isPinnedToWidget -> c.brand500.copy(alpha = 0.65f)
+                    isCompleted -> c.brand400.copy(alpha = 0.25f)
+                    else -> c.ink900.copy(alpha = 0.1f)
+                },
                 shape = RoundedCornerShape(16.dp)
             )
             .clickable(onClick = onOpen)
@@ -981,6 +1033,12 @@ private fun ChecklistOverviewCard(
                         text = categoryLabel,
                         tone = if (isCompleted) BadgeTone.GOOD else BadgeTone.BRAND
                     )
+                    if (isPinnedToWidget) {
+                        PocketBadge(
+                            text = stringResource(R.string.checklist_widget_badge),
+                            tone = BadgeTone.GOOD
+                        )
+                    }
                     if (isCompleted) {
                         PocketBadge(
                             text = stringResource(R.string.checklist_completed_pill),
@@ -1006,29 +1064,93 @@ private fun ChecklistOverviewCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (onEdit != null) {
+            Box {
                 IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier.testTag("checklist_card_edit_${checklist.id}")
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.testTag("checklist_card_menu_${checklist.id}")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = stringResource(R.string.checklist_edit_cd),
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = stringResource(R.string.checklist_more_options_cd),
                         tint = c.ink600,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-            }
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier.testTag("checklist_card_delete_${checklist.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = stringResource(R.string.checklist_delete_cd),
-                    tint = c.coral,
-                    modifier = Modifier.size(19.dp)
-                )
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(
+                                    if (isPinnedToWidget) R.string.checklist_widget_unpin
+                                    else R.string.checklist_widget_pin
+                                ),
+                                fontFamily = PlusJakartaFontFamily
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isPinnedToWidget) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                contentDescription = null,
+                                tint = if (isPinnedToWidget) c.brand600 else c.ink600,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onTogglePinWidget()
+                        },
+                        modifier = Modifier.testTag("checklist_card_pin_widget_${checklist.id}")
+                    )
+                    if (onEdit != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = stringResource(R.string.checklist_edit_menu_item),
+                                    fontFamily = PlusJakartaFontFamily
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = null,
+                                    tint = c.ink600,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onEdit()
+                            },
+                            modifier = Modifier.testTag("checklist_card_edit_${checklist.id}")
+                        )
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(R.string.checklist_delete_menu_item),
+                                fontFamily = PlusJakartaFontFamily,
+                                color = c.coral
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = c.coral,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        },
+                        modifier = Modifier.testTag("checklist_card_delete_${checklist.id}")
+                    )
+                }
             }
         }
 
